@@ -42,6 +42,22 @@ if "$work/pvpoke" battle missing charizard > "$work/out" 2> "$work/err"; then
 fi
 grep -q 'unknown species missing' "$work/err"
 
+# The CLI must keep the full diagnostic from each file reader.
+printf '\357\273\277{\r\n"雪":,}' > "$work/bad.json"
+if PVPOKE_DATA="$work/bad.json" "$work/pvpoke" > "$work/out" 2> "$work/err"; then
+  echo "unexpected success for malformed game data" >&2
+  exit 1
+fi
+test ! -s "$work/out"
+printf '%s\n' 'gamemaster: expected value at line 2 column 7' | cmp - "$work/err"
+printf '[{"speciesId":"\377"}]' > "$work/bad.json"
+if "$work/pvpoke" trim "$work/bad.json" > "$work/out" 2> "$work/err"; then
+  echo "unexpected success for malformed ranking data" >&2
+  exit 1
+fi
+test ! -s "$work/out"
+printf '%s\n' 'gamemaster: invalid unicode code point at line 1 column 16' | cmp - "$work/err"
+
 "$work/reference" battles tests/battle-input.json > "$work/battles.txt"
 "$work/reference" varied > "$work/varied.txt"
 test "$(wc -l < "$work/battles.txt")" -eq 19200

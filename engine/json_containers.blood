@@ -1,0 +1,171 @@
+namespace pvpoke
+
+// A visitor error without its own position gets the enclosing reader's
+// position after it tries to finish that sequence or map.
+priv fn json_finish_error(text: str, start: u64, close: u8) -> u64 {
+    let at = start
+    json_space(text, mut at)
+    if at < text.len() {
+        if text.byte(at) == close { at += 1 }
+        else if close == ']' && text.byte(at) == ',' { at += 1; json_space(text, mut at) }
+    }
+    at
+}
+
+priv fn json_read_child(mut r: JsonReader, text: str, kind: str, depth: u64, close: u8) fails { JsonIssue } {
+    json_read_value(mut r, text, kind, depth) catch {
+        JsonIssue { at, reason, deferred } => {
+            let pos = if deferred { json_finish_error(text, at, close) } else { at }
+            fail JsonIssue { at: pos, reason }
+        },
+    }
+}
+
+priv fn json_separator(text: str, mut at: u64, close: u8) fails { JsonIssue } {
+    if text.byte(at) != ',' {
+        let end = if close == ']' { "]" } else { "}" }
+        fail json_peek(text, at, "expected `,` or `$end`")
+    }
+    at += 1
+    json_space(text, mut at)
+    if at == text.len() { fail JsonIssue { at, reason: "EOF while parsing a value" } }
+    if text.byte(at) == close { fail json_peek(text, at, "trailing comma") }
+}
+
+priv fn json_field(schema: JsonSchema, key: str, mut seen: Vec<bool>, text: str, at: u64) -> Option<u64> fails { JsonIssue } {
+    for i in 0..schema.fields.len() {
+        if schema.fields[i].name != key { continue }
+        if seen[i] {
+            fail JsonIssue { at: json_finish_error(text, at, '}'), reason: "duplicate field `$key`" }
+        }
+        seen[i] = true
+        return .Some(i)
+    }
+    if schema.deny_unknown {
+        let names: Vec<str> = []
+        for field in schema.fields { names.push(field.name.clone()) }
+        fail JsonIssue { at: json_finish_error(text, at, '}'), reason: "unknown field `$key`, expected ${json_expected(names)}" }
+    }
+    .None
+}
+
+priv fn json_read_object(mut r: JsonReader, text: str, kind: str, schema: JsonSchema, depth: u64) fails { JsonIssue } {
+    let seen = Vec.filled<bool>(schema.fields.len(), false)
+    r.at += 1
+    let first = true
+    loop {
+        json_space(text, mut r.at)
+        if r.at == text.len() { fail JsonIssue { at: r.at, reason: "EOF while parsing an object" } }
+        if text.byte(r.at) == '}' { r.at += 1; break }
+        if !first { json_separator(text, mut r.at, '}')? }
+        first = false
+        if text.byte(r.at) != '"' { fail json_peek(text, r.at, "key must be a string") }
+        let start = r.at
+        let key = json_read_string(text, mut r.at, r.original)?
+        let index = json_field(schema, key, mut seen, text, r.at)?
+        json_colon(text, mut r.at)?
+        if index is .Some(i) { json_read_child(mut r, text, schema.fields[i].kind, depth, '}')? }
+        else if kind == "Value" { json_read_child(mut r, text, "Value", depth, '}')? }
+        else if kind.starts_with("Map:") { json_read_child(mut r, text, kind[4..kind.len()], depth, '}')? }
+        else {
+            skip_unknown_json(text, mut r.at)?
+            // A discarded value can contain lone surrogates or be deeper than
+            // the typed decoder permits. Do not decode the value a second time.
+            if kind != "Cup" || key != "partySize" { json_read_replace(mut r, text, start, r.at, "\"\":null") }
+        }
+    }
+    for i in 0..seen.len() {
+        if !seen[i] && schema.fields[i].required {
+            fail JsonIssue { at: r.at, reason: "missing field `${schema.fields[i].name}`" }
+        }
+    }
+}
+
+priv fn json_excess(text: str, mut at: u64) -> JsonIssue {
+    if text.byte(at) == ',' {
+        at += 1
+        json_space(text, mut at)
+        if at < text.len() && text.byte(at) == ']' { return json_peek(text, at, "trailing comma") }
+    }
+    json_peek(text, at, "trailing characters")
+}
+
+priv fn json_read_sequence(mut r: JsonReader, text: str, kind: str, schema: JsonSchema, depth: u64) fails { JsonIssue } {
+    let record = !schema.fields.is_empty()
+    let fixed = kind.starts_with("Array:")
+    let count = if fixed { (kind.byte(6) - '0').to_u64() } else { schema.fields.len() }
+    let element = if fixed { kind[8..kind.len()].clone() }
+        else if kind.starts_with("Vec:") { kind[4..kind.len()].clone() } else { "Value" }
+    if record { json_read_replace(mut r, text, r.at, r.at + 1, "{") }
+    r.at += 1
+    let i = 0u64
+    loop {
+        json_space(text, mut r.at)
+        if r.at == text.len() { fail JsonIssue { at: r.at, reason: "EOF while parsing a list" } }
+        if text.byte(r.at) == ']' { break }
+        if (record || fixed) && i == count { fail json_excess(text, mut r.at) }
+        if i > 0 { json_separator(text, mut r.at, ']')? }
+        if record {
+            let field = schema.fields[i]
+            json_read_replace(mut r, text, r.at, r.at, "\"${field.name}\":")
+            json_read_child(mut r, text, field.kind, depth, ']')?
+        } else { json_read_child(mut r, text, element, depth, ']')? }
+        i += 1
+    }
+    if record {
+        for j in i..count {
+            if schema.fields[j].positional {
+                fail JsonIssue { at: r.at + 1, reason: "invalid length $i, expected struct $kind with $count elements" }
+            }
+        }
+        json_read_replace(mut r, text, r.at, r.at + 1, "}")
+    } else if fixed && i < count {
+        fail JsonIssue { at: r.at + 1, reason: "invalid length $i, expected an array of length $count" }
+    }
+    r.at += 1
+}
+
+priv fn json_document(text: str, kind: str, move original: Vec<u8>) -> str fails { JsonError } {
+    let r = JsonReader { original: move original }
+    let prefix = if kind == "Vec:ArchetypeFile" { "training: aiArchetypes.json: " } else { "gamemaster: " }
+    json_read_value(mut r, text, kind, 0) catch {
+        JsonIssue { at, reason, deferred } => fail json_problem(text, prefix, JsonIssue { at, reason, deferred }),
+    }
+    json_space(text, mut r.at)
+    if r.at < text.len() { fail json_problem(text, prefix, json_peek(text, r.at, "trailing characters")) }
+    if r.copied == 0 { return text.clone() }
+    r.output.push(text[r.copied..text.len()])
+    move r.output
+}
+
+priv fn decoder_error(text: str, kind: str, at: u64, expected: str) -> JsonError {
+    let prefix = if kind == "Vec:ArchetypeFile" { "training: aiArchetypes.json: " } else { "gamemaster: " }
+    json_problem(text, prefix, JsonIssue { at: std.num.min(at, text.len()), reason: "expected $expected" })
+}
+
+// Invalid UTF-8 is reported when a decoded string closes. An earlier syntax
+// error takes precedence. Keep byte offsets, punctuation and valid scalars.
+priv fn json_bytes(source: [u8], kind: str) -> str fails { JsonError } {
+    let bom = kind != "Vec:ArchetypeFile" && source.len() >= 3 &&
+        source[0] == 0xef && source[1] == 0xbb && source[2] == 0xbf
+    let bytes = source[(if bom { 3u64 } else { 0u64 })..source.len()]
+    if (try std.text.from_utf8_slice(bytes)) is .Ok(text) { return json_document(text, kind, [])? }
+    let original: Vec<u8> = []
+    for b in bytes { original.push(b) }
+    let safe = original.clone()
+    let at = 0u64
+    while at < bytes.len() {
+        let width = std.bytes.utf8_step(bytes, at) ?? 0
+        if width == 0 { safe[at] = '?'; at += 1 }
+        else { at += width }
+    }
+    let text = safe.to_str() ?? fail JsonError { reason: "invalid unicode code point" }
+    json_document(text, kind, move original)?
+}
+
+priv fn read_json<T: std.Json>(source: [u8], kind: str) -> T fails { JsonError } {
+    let checked = json_bytes(source, kind)?
+    std.json.decode<T>(checked) catch {
+        std.json.Bad { at, expected, .. } => fail decoder_error(checked, kind, at, expected),
+    }
+}

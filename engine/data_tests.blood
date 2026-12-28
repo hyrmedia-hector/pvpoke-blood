@@ -16,7 +16,7 @@ priv fn sample_data(species: str, moves: str) -> str {
 priv const TEST_SPECIES: str = r#"{"speciesId":"test","speciesName":"Test","types":["fire","none"]}"#
 priv const TEST_MOVE: str = r#"{"moveId":"TEST","type":"normal"}"#
 
-priv fn invalid_master(source: str) -> Invalid fails { std.json.Bad } {
+priv fn invalid_master(source: str) -> Invalid fails { JsonError } {
     let _ = parse(source) catch {
         Invalid { reason, problems } => return Invalid { reason, problems },
         _ => ?,

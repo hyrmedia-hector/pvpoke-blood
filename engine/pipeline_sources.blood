@@ -2,30 +2,29 @@ namespace pvpoke
 
 pub fn overall_path(cup: str, cp: i64) -> str { ranking_path(cup, "overall", cp) }
 
-priv fn source_text(root: str, path: str) -> Option<str> needs { std.sys.Fs } fails { Invalid } {
+priv fn source_bytes(root: str, path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Invalid } {
     let file = std.path.join(root, path)
-    let text = std.sys.Fs.read_text(file) catch {
+    let text = std.sys.Fs.read(file) catch {
         std.sys.IoError { kind: .NotFound, .. } => return .None,
         std.sys.IoError { .. } => fail Invalid { reason: "ranker: cannot read $file" },
-        std.Malformed { .. } => fail Invalid { reason: "ranker: $file: invalid UTF-8" },
     }
     .Some(move text)
 }
 
 pub fn overall_file(root: str, cup: str, cp: i64) -> Option<Vec<Entry>> needs { std.sys.Fs } fails { Invalid } {
     let path = overall_path(cup, cp)
-    let .Some(text) = source_text(root, path)? else { return .None }
+    let .Some(text) = source_bytes(root, path)? else { return .None }
     let entries = rankings(text) catch {
-        std.json.Bad { at, expected, .. } => fail Invalid { reason: "ranker: $path: expected $expected at byte $at" },
+        JsonError { reason, .. } => fail Invalid { reason },
     }
     .Some(move entries)
 }
 
 priv fn read_overrides(root: str, name: str, cp: i64, mut sets: Vec<OverrideSet>) needs { std.sys.Fs } fails { Invalid } {
     let path = override_path(name, cp)
-    let .Some(text) = source_text(root, path)? else { return }
+    let .Some(text) = source_bytes(root, path)? else { return }
     let entries = overrides(text) catch {
-        std.json.Bad { at, expected, .. } => fail Invalid { reason: "ranker: $path: expected $expected at byte $at" },
+        JsonError { reason, .. } => fail Invalid { reason },
     }
     sets.push(OverrideSet { league: cp, cup: name.clone(), pokemon: move entries })
 }

@@ -1,0 +1,53 @@
+namespace pvpoke_cli.verify_json
+
+@derive(std.Json)
+priv struct Case { kind: str, bytes: Vec<u8>, error: str }
+
+priv fn load_case(c: Case) fails { pvpoke.JsonError, pvpoke.Invalid } {
+    match c.kind {
+        "master" => { let _ = pvpoke.parse(c.bytes)? },
+        "rankings" => { let _ = pvpoke.rankings(c.bytes)? },
+        "group" => { let _ = pvpoke.group(c.bytes)? },
+        "overrides" => { let _ = pvpoke.overrides(c.bytes)? },
+        "rows" => { let _ = pvpoke.ranking_rows(c.bytes)? },
+        "trim" => { let _ = pvpoke.trim_rankings(c.bytes)? },
+        "rules" => { let _ = pvpoke.parse_team_rules("all", c.bytes)? },
+        "archetypes" => { let _ = pvpoke.parse_archetypes(c.bytes)? },
+        _ => { assert false },
+    }
+}
+
+priv fn diagnostic(c: Case) -> str {
+    load_case(c) catch {
+        pvpoke.JsonError { reason, line, column } => {
+            if line > 0 { assert reason.ends_with(" at line $line column $column") }
+            return reason
+        },
+        pvpoke.Invalid { reason, .. } => return reason,
+    }
+    ""
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { std.sys.Stdio.eprintln("usage: verify_json cases.jsonl"); return 2 }
+        let cases = std.sys.Fs.read_text(args[0])?
+        let count = 0u64
+        let failed = 0u64
+        let rejected = 0u64
+        for line in cases.lines() {
+            if line.is_empty() { continue }
+            let c = std.json.decode<Case>(line)?
+            let actual = diagnostic(c)
+            count += 1
+            if !c.error.is_empty() { rejected += 1 }
+            if actual != c.error {
+                failed += 1
+                std.sys.Stdio.eprintln("${c.kind} ${std.json.encode(c)}\nRust   ${c.error}\nBlood  $actual")
+            }
+        }
+        std.sys.Stdio.write_out("${count - failed} of $count JSON reads match Rust ($rejected diagnostics).\n")?
+        if failed == 0 && rejected > 0 { 0 } else { 1 }
+    }
+}

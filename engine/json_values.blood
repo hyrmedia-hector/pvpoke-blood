@@ -1,0 +1,183 @@
+namespace pvpoke
+
+// Only change the copy passed to the typed Blood decoder. All diagnostic
+// positions refer to the original input, including escaped field names.
+priv struct JsonReader {
+    at: u64 = 0,
+    copied: u64 = 0,
+    original: Vec<u8> = [],
+    output: str = "",
+}
+
+priv fn json_read_replace(mut r: JsonReader, text: str, start: u64, end: u64, replacement: str) {
+    r.output.push(text[r.copied..start])
+    r.output.push(replacement)
+    r.copied = end
+}
+
+priv fn json_integer(raw: str) -> bool {
+    if raw == "-0" { return false }
+    if raw.starts_with("-") { let _ = std.num.parse_i64(raw) ?? return false }
+    else { let _ = std.num.parse_u64(raw) ?? return false }
+    true
+}
+
+priv fn json_i32(raw: str) -> bool {
+    let n = std.num.parse_i64(raw) ?? return false
+    n >= -2147483648 && n <= 2147483647 && raw != "-0"
+}
+
+priv fn json_float_label(raw: str) -> str {
+    let number = std.num.parse_f64(raw) ?? 0.0
+    let label = std.text.show(number)
+    if label.ends_with("e-5") { return team_number(number) }
+    if label.contains("e") {
+        if label.contains("e-") || label.contains("e+") { return label }
+        return label.replace("e", "e+")
+    }
+    if !label.contains(".") { label.push(".0") }
+    move label
+}
+
+priv fn json_unexpected(text: str, mut at: u64, expected: str, original: [u8]) -> JsonIssue fails { JsonIssue } {
+    let start = at
+    let c = text.byte(at)
+    if c != '[' && c != '{' { json_atom(text, mut at, false, original)? }
+    let raw = text[start..at]
+    let what = match c {
+        '[' => "sequence",
+        '{' => "map",
+        'n' => "null",
+        't' | 'f' => "boolean `$raw`",
+        '"' => "string ${rust_quoted(std.json.decode<str>(raw) ?? "")}",
+        _ => if json_integer(raw) { "integer `$raw`" } else { "floating point `${json_float_label(raw)}`" },
+    }
+    JsonIssue { at, reason: "invalid type: $what, expected $expected" }
+}
+
+priv fn json_scalar(text: str, mut at: u64, kind: str, original: [u8]) fails { JsonIssue } {
+    let c = text.byte(at)
+    if kind == "String" {
+        if c != '"' { fail json_unexpected(text, mut at, "a string", original)? }
+        json_string(text, mut at, false, original)?
+    } else if kind == "bool" {
+        if c != 'f' && c != 't' { fail json_unexpected(text, mut at, "a boolean", original)? }
+        json_atom(text, mut at, false, original)?
+    } else if kind == "unit" {
+        if c != 'n' { fail json_unexpected(text, mut at, "unit", original)? }
+        json_literal(text, mut at, "null")?
+    } else {
+        if c != '-' && !json_number_digit(text, at) { fail json_unexpected(text, mut at, kind, original)? }
+        let start = at
+        json_number(text, mut at, false)?
+        if kind == "f64" { return }
+        let raw = text[start..at]
+        if !json_integer(raw) {
+            fail JsonIssue { at, reason: "invalid type: floating point `${json_float_label(raw)}`, expected $kind" }
+        }
+        if !json_i32(raw) {
+            fail JsonIssue { at, reason: "invalid value: integer `$raw`, expected $kind" }
+        }
+    }
+}
+
+priv fn json_read_string(text: str, mut at: u64, original: [u8]) -> str fails { JsonIssue } {
+    let start = at
+    json_string(text, mut at, false, original)?
+    let raw = text[start..at]
+    if !raw.contains("\\") { return text[start + 1..at - 1].clone() }
+    std.json.decode<str>(raw) ?? fail JsonIssue { at, reason: "invalid unicode code point" }
+}
+
+priv fn json_read_variant(mut r: JsonReader, text: str, names: Vec<str>, depth: u64) fails { JsonIssue } {
+    let start = r.at
+    let object = text.byte(r.at) == '{'
+    if object {
+        if depth >= 127 { fail json_peek(text, r.at, "recursion limit exceeded") }
+        r.at += 1
+        json_space(text, mut r.at)
+        if r.at == text.len() { fail JsonIssue { at: r.at, reason: "EOF while parsing an object" } }
+    }
+    if r.at == text.len() { fail JsonIssue { at: r.at, reason: "EOF while parsing a value" } }
+    if text.byte(r.at) != '"' {
+        if object && text.byte(r.at) != '}' { fail json_peek(text, r.at, "key must be a string") }
+        fail json_peek(text, r.at, "expected value")
+    }
+    let value = json_read_string(text, mut r.at, r.original)?
+    if !names.contains(value) && !names.contains("other") {
+        fail JsonIssue { at: r.at, reason: "unknown variant `$value`, expected ${json_expected(names)}" }
+    }
+    if object {
+        json_colon(text, mut r.at)?
+        json_space(text, mut r.at)
+        if r.at == text.len() { fail JsonIssue { at: r.at, reason: "EOF while parsing a value" } }
+        json_scalar(text, mut r.at, "unit", r.original)?
+        json_space(text, mut r.at)
+        if r.at == text.len() { fail JsonIssue { at: r.at, reason: "EOF while parsing an object" } }
+        if text.byte(r.at) != '}' { fail JsonIssue { at: r.at, reason: "expected value" } }
+        r.at += 1
+        json_read_replace(mut r, text, start, r.at, std.json.encode(value))
+    }
+}
+
+priv fn json_accepts(kind: str, raw: str) -> bool {
+    let c = raw.byte(0)
+    let numeric = c == '-' || json_number_digit(raw, 0)
+    match kind {
+        "Flag" => numeric || c == 't' || c == 'f',
+        "ThirdMoveCost" => c == 't' || c == 'f' || (numeric && json_i32(raw)),
+        "FilterValue" => c == '"' || numeric,
+        "MoveIdValue" => {
+            if c == '"' { return true }
+            if c != '[' { return false }
+            let items = std.json.decode<Vec<str>>(raw) ?? return false
+            items.len() == 1
+        },
+        _ => false,
+    }
+}
+
+priv fn json_read_value(mut r: JsonReader, text: str, kind: str, depth: u64) fails { JsonIssue } {
+    json_space(text, mut r.at)
+    if r.at == text.len() { fail JsonIssue { at: r.at, reason: "EOF while parsing a value" } }
+    let start = r.at
+    let c = text.byte(start)
+    if kind.starts_with("Option:") {
+        if c == 'n' { json_literal(text, mut r.at, "null")? }
+        else { json_read_value(mut r, text, kind[7..kind.len()], depth)? }
+        return
+    }
+    if kind == "String" || kind == "f64" || kind == "i32" || kind == "bool" {
+        json_scalar(text, mut r.at, kind, r.original)?
+        return
+    }
+    if kind == "Flag" || kind == "ThirdMoveCost" || kind == "FilterValue" || kind == "MoveIdValue" {
+        json_read_value(mut r, text, "Value", depth)?
+        if !json_accepts(kind, text[start..r.at]) {
+            fail JsonIssue { at: r.at, reason: "data did not match any variant of untagged enum $kind", deferred: true }
+        }
+        return
+    }
+    if master_variants(kind) is .Some(names) { json_read_variant(mut r, text, names, depth)?; return }
+    let schema = master_schema(kind) ?? files_schema(kind) ?? JsonSchema { fields: [] }
+    let record = !schema.fields.is_empty()
+    let array = kind.starts_with("Array:")
+    let sequence = kind.starts_with("Vec:")
+    let map = kind.starts_with("Map:")
+    if c == '[' && (kind == "Value" || record || sequence || array) {
+        if depth >= 127 { fail json_peek(text, start, "recursion limit exceeded") }
+        json_read_sequence(mut r, text, kind, schema, depth + 1)?
+    } else if c == '{' && (kind == "Value" || record || map) {
+        if depth >= 127 { fail json_peek(text, start, "recursion limit exceeded") }
+        json_read_object(mut r, text, kind, schema, depth + 1)?
+    } else if kind == "Value" {
+        json_atom(text, mut r.at, false, r.original)?
+    } else {
+        let desc = if sequence { "a sequence" } else if map { "a map" }
+            else if array { "an array of length ${kind[6..7]}" } else { "struct $kind" }
+        fail json_unexpected(text, mut r.at, desc, r.original)?
+    }
+    if master_conversion(kind, text[start..r.at]) is .Some(reason) {
+        fail JsonIssue { at: r.at, reason, deferred: true }
+    }
+}

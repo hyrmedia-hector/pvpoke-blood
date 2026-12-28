@@ -69,8 +69,8 @@ pub struct Archetype {
 pub fn Archetype.has(a: Archetype, s: Strategy) -> bool { a.strategies.contains(s) }
 
 /// The position in the file sets the difficulty. Ignore names that have no rule.
-pub fn parse_archetypes(text: str) -> Vec<Archetype> fails { Invalid, std.json.Bad } {
-    let levels = std.json.decode<Vec<ArchetypeFile>>(text)?
+pub fn parse_archetypes(text: [u8]) -> Vec<Archetype> fails { Invalid, JsonError } {
+    let levels = read_json<Vec<ArchetypeFile>>(text, "Vec:ArchetypeFile")?
     if levels.is_empty() { fail Invalid { reason: "training: no AI archetypes" } }
     let result: Vec<Archetype> = []
     for a in levels {

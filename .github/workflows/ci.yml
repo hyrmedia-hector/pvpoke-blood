@@ -9,6 +9,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Install Blood 0.0.25
         run: |
           curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/bc5fced090729d298400a6cc34c7c87608102f0c/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
@@ -16,4 +17,8 @@ jobs:
           sh "$RUNNER_TEMP/install.sh" --version 0.0.25
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: scripts/verify.sh
+      - name: Compare JSON diagnostics with Rust
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          scripts/compare-json.sh
       - run: scripts/verify-rankings.sh

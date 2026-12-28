@@ -20,7 +20,14 @@ priv fn move_id_value(value: std.json.Value) -> str fails { std.json.Bad } {
     fail std.json.Bad { at: 0, expected: "a move ID or a single-item string array", found: .Other }
 }
 
-pub fn decode_moveset(text: str) -> DecodedMoveset fails { std.json.Bad } {
+pub fn decode_moveset(text: [u8]) -> DecodedMoveset fails { JsonError } {
+    let checked = json_bytes(text, "Vec:MoveIdValue")?
+    read_moveset(checked) catch {
+        std.json.Bad { at, expected, .. } => fail decoder_error(checked, "Vec:MoveIdValue", at, expected),
+    }
+}
+
+priv fn read_moveset(text: str) -> DecodedMoveset fails { std.json.Bad } {
     let values = std.json.decode<Vec<std.json.Value>>(text)?
     let result = DecodedMoveset { fast_array: !values.is_empty() && values[0].is_array() }
     for value in values { result.ids.push(move_id_value(value)?) }
@@ -65,7 +72,7 @@ impl std.Json for Entry {
     }
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
         let input: RankingJson = std.Json.from_json_at(bytes, mut at, depth)?
-        let moveset = decode_moveset(input.moveset)?
+        let moveset = read_moveset(input.moveset)?
         Entry {
             id: input.id, name: input.name, score: std.json.decode<f64>(input.score)?,
             scores: input.scores, moveset: moveset.ids, moves: input.moves,
@@ -86,8 +93,8 @@ impl std.Json for Entry {
     }
 }
 
-pub fn rankings(text: str) -> Vec<Entry> fails { std.json.Bad } {
-    std.json.decode<Vec<Entry>>(without_bom(text))?
+pub fn rankings(text: [u8]) -> Vec<Entry> fails { JsonError } {
+    read_json<Vec<Entry>>(text, "Vec:RankingEntry")?
 }
 
 priv fn trim_usage(mut moves: Vec<MoveId>, count: u64) {
@@ -123,8 +130,8 @@ priv struct InputEntry {
     moves: InputMoves = InputMoves {},
 }
 
-pub fn trim_rankings(text: str) -> str fails { std.json.Bad } {
-    let entries = std.json.decode<Vec<InputEntry>>(without_bom(text))?
+pub fn trim_rankings(text: [u8]) -> str fails { JsonError } {
+    let entries = read_json<Vec<InputEntry>>(text, "Vec:InputEntry")?
     for e in mut entries {
         e.moves.fast.truncate(1)
         e.moves.charged.truncate(2)
@@ -155,8 +162,8 @@ priv struct GroupJson {
     ivs: Option<Vec<f64>>,
 }
 
-pub fn group(text: str) -> Vec<GroupEntry> fails { std.json.Bad } {
-    let input = std.json.decode<Vec<GroupJson>>(without_bom(text))?
+pub fn group(text: [u8]) -> Vec<GroupEntry> fails { JsonError } {
+    let input = read_json<Vec<GroupJson>>(text, "Vec:GroupJson")?
     let entries: Vec<GroupEntry> = Vec.with_capacity(input.len())
     for row in mut input {
         let fast = std.mem.take(mut row.fast) ?? ""
@@ -192,11 +199,11 @@ priv struct OverrideJson {
     @std.Json(rename: "editorNotes") editor_notes: Option<str>,
 }
 
-pub fn overrides(text: str) -> Vec<Override> fails { std.json.Bad } {
-    let input = std.json.decode<Vec<OverrideJson>>(without_bom(text))?
+pub fn overrides(text: [u8]) -> Vec<Override> fails { JsonError } {
+    let input = read_json<Vec<OverrideJson>>(text, "Vec:OverrideJson")?
     let entries: Vec<Override> = Vec.with_capacity(input.len())
     for row in mut input {
-        let fast = if row.fast.is_null() { "" } else { move_id_value(row.fast)? }
+        let fast = if row.fast.is_null() { "" } else { move_id_value(row.fast) ?? fail JsonError { reason: "gamemaster: invalid move ID" } }
         entries.push(Override {
             id: std.mem.take(mut row.id), fast_array: !fast.is_empty() && row.fast.is_array(),
             fast: if fast.is_empty() { .None } else { .Some(fast) },

@@ -1,0 +1,80 @@
+namespace pvpoke
+
+priv fn master_issue(input: [u8]) -> JsonError fails { Invalid } {
+    let _ = parse(input) catch {
+        JsonError { reason, line, column } => return JsonError { reason, line, column },
+        _ => ?,
+    }
+    fail Invalid { reason: "expected a JSON error" }
+}
+
+test "JSON locations count UTF-8 bytes, strip one BOM and retain column zero at EOF" {
+    let empty = master_issue("\u{feff} \r\n")?
+    assert empty.reason == "gamemaster: EOF while parsing a value at line 2 column 0"
+    assert empty.line == 2 && empty.column == 0
+    let e = master_issue("\u{feff}{\r\n\"雪\":,}")?
+    assert e.reason == "gamemaster: expected value at line 2 column 7"
+    assert e.line == 2 && e.column == 7
+    let twice = master_issue("\u{feff}\u{feff}{}")?
+    assert twice.reason == "gamemaster: expected value at line 1 column 1"
+    let .Err(bad) = try rankings("{") else { assert false; return }
+    assert bad.reason == "gamemaster: invalid type: map, expected a sequence at line 1 column 0"
+}
+
+test "the first schema error takes precedence over later syntax errors" {
+    let .Err(duplicate) = try rankings(r#"[{"speciesId":"a","speciesId":?}]"#) else { assert false; return }
+    assert duplicate.reason == "gamemaster: duplicate field `speciesId` at line 1 column 29"
+    let .Err(missing) = try trim_rankings("[{},") else { assert false; return }
+    assert missing.reason == "gamemaster: missing field `speciesId` at line 1 column 3"
+    let .Err(item) = try rankings(r#"[{"moveset":[1.5]}]"#) else { assert false; return }
+    assert item.reason == "gamemaster: data did not match any variant of untagged enum MoveIdValue at line 1 column 17"
+    let e = master_issue(r#"{"moves":[{"type":{zero}}]}"#)?
+    assert e.reason == "gamemaster: key must be a string at line 1 column 20"
+}
+
+test "JSON conversion errors use the parent delimiter and Rust scalar formatting" {
+    let e = master_issue(r#"{"moves":[{"moveId":"A","type":"water","buffs":[1,0]}]}"#)?
+    assert e.reason == "gamemaster: move A: buffs without buffTarget at line 1 column 54"
+    let number = master_issue("1e-5")?
+    assert number.reason == "gamemaster: invalid type: floating point `0.00001`, expected struct GameMasterJson at line 1 column 4"
+    let chars = master_issue(r#""\u3000\uFE0F\u0000""#)?
+    assert chars.reason == r#"gamemaster: invalid type: string "\u{3000}\u{fe0f}\0", expected struct GameMasterJson at line 1 column 20"#
+}
+
+test "invalid UTF-8 is checked when the string closes, after any escape errors" {
+    let bytes = std.bytes.of_str(r#"{"formats":[{"title":"X"}]}"#)
+    bytes[22] = 255
+    assert master_issue(bytes)?.reason == "gamemaster: invalid unicode code point at line 1 column 23"
+    let bad_escape = std.bytes.of_str(r#"{"formats":[{"title":"X\q"}]}"#)
+    bad_escape[22] = 255
+    assert master_issue(bad_escape)?.reason == "gamemaster: invalid escape at line 1 column 25"
+    let ignored = std.bytes.of_str(r#"[{"speciesId":"a","x":"X"}]"#)
+    ignored[23] = 255
+    assert rankings(ignored)?[0].id == "a"
+}
+
+test "known fields and ignored fields have different parsing rules" {
+    let unknown = master_issue(r#"{"unknown":[1,]}"#)?
+    assert unknown.reason == "gamemaster: expected value at line 1 column 15"
+    let known = master_issue(r#"{"moves":[{},]}"#)?
+    assert known.reason.contains("missing field `moveId`")
+    let nested = "${std.text.repeat("[", 256)}0${std.text.repeat("]", 256)}"
+    assert rankings("[{\"speciesId\":\"a\",\"unused\":$nested}]")?[0].id == "a"
+    let .Err(depth) = try trim_rankings("[{\"score\":$nested}]") else { assert false; return }
+    assert depth.reason.contains("recursion limit exceeded")
+    assert rankings(r#"[["abc","Abc",2.5]]"#)?[0].score == 2.5
+    assert ranking_rows(r#"[{"rating":3,"moves":"unused"}]"#)?[0].rating == 3
+    assert parse_move(r#"{"moveId":"B","type":{"fire":null}}"#)?.element == "fire"
+}
+
+test "training rejects unknown keys while malformed team documents use defaults" {
+    let _ = parse_archetypes(r#"[{"speciesId":false}]"#) catch {
+        JsonError { reason, .. } => {
+            assert reason == "training: aiArchetypes.json: unknown field `speciesId`, expected one of `name`, `level`, `chargedMoveCount`, `energyGuessRange`, `moveGuessCertainty`, `reactionTime`, `ivComboRange`, `strategies` at line 1 column 13"
+            assert parse_team_rules("all", "{")?.unique_species
+            return
+        },
+        _ => ?
+    }
+    assert false
+}

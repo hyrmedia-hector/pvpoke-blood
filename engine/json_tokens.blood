@@ -1,0 +1,148 @@
+namespace pvpoke
+
+// Positions count consumed UTF-8 bytes. The slice reader checks all four
+// bytes of a Unicode escape before it reports a bad hex digit.
+priv fn json_hex_unit(text: str, mut at: u64) -> u64 fails { JsonIssue } {
+    if text.len() - at < 4 { fail JsonIssue { at: text.len(), reason: "EOF while parsing a string" } }
+    let start = at
+    at += 4
+    let value: u64 = 0
+    for i in start..at {
+        let c = text.byte(i)
+        let digit = if c >= '0' && c <= '9' { c - '0' }
+            else if c >= 'A' && c <= 'F' { c - 'A' + 10 }
+            else if c >= 'a' && c <= 'f' { c - 'a' + 10 }
+            else { fail JsonIssue { at, reason: "invalid escape" } }
+        value = 16 * value + digit.to_u64()
+    }
+    value
+}
+
+priv fn json_escape_byte(text: str, mut at: u64) -> u8 fails { JsonIssue } {
+    if at == text.len() { fail JsonIssue { at, reason: "EOF while parsing a string" } }
+    let c = text.byte(at)
+    at += 1
+    c
+}
+
+priv fn json_escape(text: str, mut at: u64, ignored: bool) fails { JsonIssue } {
+    match json_escape_byte(text, mut at)? {
+        '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' => return,
+        'u' => {},
+        _ => fail JsonIssue { at, reason: "invalid escape" },
+    }
+    let unit = json_hex_unit(text, mut at)?
+    // Ignored fields check the syntax, but do not decode UTF-16 pairs.
+    if ignored || unit < 0xd800 || unit > 0xdfff { return }
+    if unit >= 0xdc00 { fail JsonIssue { at, reason: "lone leading surrogate in hex escape" } }
+    if json_escape_byte(text, mut at)? != '\\' || json_escape_byte(text, mut at)? != 'u' {
+        fail JsonIssue { at, reason: "unexpected end of hex escape" }
+    }
+    let second = json_hex_unit(text, mut at)?
+    if second < 0xdc00 || second > 0xdfff {
+        fail JsonIssue { at, reason: "lone leading surrogate in hex escape" }
+    }
+}
+
+// The slice reader discovers invalid UTF-8 only after decoding escapes.
+// It measures back from the closing quote by the decoded suffix length.
+priv fn invalid_string_at(text: str, original: [u8], start: u64, end: u64) -> u64 {
+    let bad = start + 1
+    while bad < end - 1 {
+        let width = std.bytes.utf8_step(original, bad) ?? break
+        bad += width
+    }
+    let suffix = text[bad..end - 1]
+    if !suffix.contains("\\") { return bad + 1 }
+    let decoded = std.json.decode<str>("\"$suffix\"") ?? return bad + 1
+    end - decoded.len()
+}
+
+priv fn json_string(text: str, mut at: u64, ignored: bool, original: [u8]) fails { JsonIssue } {
+    let start = at
+    at += 1
+    while at < text.len() {
+        let c = text.byte(at)
+        if c < 0x20 {
+            // The ignored-string reader leaves the control byte in the input.
+            if !ignored { at += 1 }
+            fail JsonIssue { at, reason: "control character (\\u0000-\\u001F) found while parsing a string" }
+        }
+        at += 1
+        if c == '"' {
+            if !original.is_empty() && !std.bytes.is_valid_utf8(original[start..at]) {
+                fail JsonIssue { at: invalid_string_at(text, original, start, at), reason: "invalid unicode code point" }
+            }
+            return
+        }
+        if c == '\\' { json_escape(text, mut at, ignored)? }
+    }
+    fail JsonIssue { at, reason: "EOF while parsing a string" }
+}
+
+priv fn json_literal(text: str, mut at: u64, literal: str) fails { JsonIssue } {
+    for i in 0..literal.len() {
+        if at == text.len() { fail JsonIssue { at, reason: "EOF while parsing a value" } }
+        let c = text.byte(at)
+        at += 1
+        if c != literal.byte(i) { fail JsonIssue { at, reason: "expected ident" } }
+    }
+}
+
+priv fn json_number_digit(text: str, at: u64) -> bool {
+    at < text.len() && text.byte(at) >= '0' && text.byte(at) <= '9'
+}
+
+priv fn json_require_digit(text: str, at: u64, ignored: bool) fails { JsonIssue } {
+    if at == text.len() {
+        if ignored { fail JsonIssue { at, reason: "invalid number" } }
+        fail JsonIssue { at, reason: "EOF while parsing a value" }
+    }
+    if !json_number_digit(text, at) { fail JsonIssue { at: at + 1, reason: "invalid number" } }
+}
+
+priv fn json_exponent(text: str, mut at: u64, ignored: bool, nonzero: bool) fails { JsonIssue } {
+    at += 1
+    let negative = at < text.len() && text.byte(at) == '-'
+    if negative || (at < text.len() && text.byte(at) == '+') { at += 1 }
+    json_require_digit(text, at, ignored)?
+    let exponent: u64 = 0
+    while json_number_digit(text, at) {
+        let d = text.byte(at) - '0'
+        at += 1
+        // Exponent overflow fails at the first digit that exceeds i32.
+        // Negative exponents and a zero significand still yield finite values.
+        if !ignored && !negative && nonzero {
+            exponent = exponent * 10 + d.to_u64()
+            if exponent > 2147483647 { fail JsonIssue { at, reason: "number out of range" } }
+        }
+    }
+}
+
+priv fn json_number(text: str, mut at: u64, ignored: bool) fails { JsonIssue } {
+    let start = at
+    if text.byte(at) == '-' { at += 1 }
+    json_require_digit(text, at, ignored)?
+    let nonzero = text.byte(at) != '0'
+    if !nonzero {
+        at += 1
+        if json_number_digit(text, at) { fail JsonIssue { at: at + 1, reason: "invalid number" } }
+    } else {
+        while json_number_digit(text, at) { at += 1 }
+    }
+    if at < text.len() && text.byte(at) == '.' {
+        at += 1
+        json_require_digit(text, at, ignored)?
+        while json_number_digit(text, at) {
+            if text.byte(at) != '0' { nonzero = true }
+            at += 1
+        }
+    }
+    if at < text.len() && (text.byte(at) == 'e' || text.byte(at) == 'E') {
+        json_exponent(text, mut at, ignored, nonzero)?
+    }
+    if !ignored && nonzero {
+        let value = std.num.parse_f64(text[start..at]) ?? std.f64.INFINITY
+        if value.is_infinite() { fail JsonIssue { at, reason: "number out of range" } }
+    }
+}

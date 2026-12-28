@@ -28,26 +28,26 @@ pub fn example(g: pvpoke.Game) -> str fails { pvpoke.Invalid } {
     move out
 }
 
-priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { pvpoke.Invalid } {
-    std.sys.Fs.read_text(path) ?? fail pvpoke.Invalid { reason: "cannot read $path as UTF-8" }
+priv fn read_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { pvpoke.Invalid } {
+    std.sys.Fs.read(path) ?? fail pvpoke.Invalid { reason: "cannot read $path" }
 }
 
-priv fn ranked(g: pvpoke.Game, ids: [str], cp: i64, cap: f64) -> Vec<pvpoke.Fighter> needs { std.sys.Fs, std.sys.Env } fails { pvpoke.Invalid } {
+priv fn ranked(g: pvpoke.Game, ids: [str], cp: i64, cap: f64) -> Vec<pvpoke.Fighter> needs { std.sys.Fs, std.sys.Env } fails { pvpoke.Invalid, pvpoke.JsonError } {
     let previous: Vec<pvpoke.Entry> = []
     let overrides: Vec<pvpoke.Override> = []
     if std.sys.Env.var("PVPOKE_RANKINGS") is .Some(path) {
-        previous = pvpoke.rankings(read_text(path)?) ?? fail pvpoke.Invalid { reason: "invalid rankings in $path" }
+        previous = pvpoke.rankings(read_bytes(path)?)?
     }
     if std.sys.Env.var("PVPOKE_OVERRIDES") is .Some(path) {
-        overrides = pvpoke.overrides(read_text(path)?) ?? fail pvpoke.Invalid { reason: "invalid overrides in $path" }
+        overrides = pvpoke.overrides(read_bytes(path)?)?
     }
     pvpoke.prepare_ranked(g, ids, cp, cap, previous, overrides)?
 }
 
-pub fn command(g: pvpoke.Game, args: [str]) -> str needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { pvpoke.Invalid } {
+pub fn command(g: pvpoke.Game, args: [str]) -> str needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { pvpoke.Invalid, pvpoke.JsonError } {
     if args.is_empty() { return example(g)? }
     if args[0] == "trim" && args.len() == 2 {
-        return pvpoke.trim_rankings(read_text(args[1])?) ?? fail pvpoke.Invalid { reason: "invalid ranking file" }
+        return pvpoke.trim_rankings(read_bytes(args[1])?)?
     }
     if (args[0] == "counters" || args[0] == "check-team") && args.len() == 4 {
         let cp = number(args, 2, 1500)?
@@ -97,12 +97,12 @@ pub fn command(g: pvpoke.Game, args: [str]) -> str needs { std.sys.Fs, std.sys.E
             pvpoke.sources_config(g, args[1], cp, root)?
         } else { pvpoke.Config { cp, cup: cup.clone(), ranking_data: .Some([]) } }
         if std.sys.Env.var("PVPOKE_RANKINGS") is .Some(path) {
-            let data = pvpoke.rankings(read_text(path)?) ?? fail pvpoke.Invalid { reason: "invalid rankings in $path" }
+            let data = pvpoke.rankings(read_bytes(path)?)?
             if cup.ranking_cup() == "all" { cfg.all_overall = .Some(data.clone()) }
             cfg.ranking_data = .Some(move data)
         }
         if std.sys.Env.var("PVPOKE_OVERRIDES") is .Some(path) {
-            let edits = pvpoke.overrides(read_text(path)?) ?? fail pvpoke.Invalid { reason: "invalid overrides in $path" }
+            let edits = pvpoke.overrides(read_bytes(path)?)?
             cfg.overrides.push(pvpoke.OverrideSet { league: cp, cup: cup.name.clone(), pokemon: move edits })
         }
         if args.len() > 4 {
@@ -144,12 +144,12 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         let path = std.sys.Env.var("PVPOKE_DATA") ?? "data/gamemaster.json"
         let g = pvpoke.load(path) catch {
             pvpoke.Invalid { reason, .. } => { std.sys.Stdio.eprintln(reason); return 1 },
-            std.Malformed { .. } => { std.sys.Stdio.eprintln("invalid UTF-8 in $path"); return 1 },
-            std.json.Bad { .. } => { std.sys.Stdio.eprintln("invalid game master at $path"); return 1 },
+            pvpoke.JsonError { reason, .. } => { std.sys.Stdio.eprintln(reason); return 1 },
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("cannot read $path"); return 1 }
         }
         let output = command(g, args) catch {
-            pvpoke.Invalid { reason, .. } => { std.sys.Stdio.eprintln(reason); return 2 }
+            pvpoke.Invalid { reason, .. } => { std.sys.Stdio.eprintln(reason); return 2 },
+            pvpoke.JsonError { reason, .. } => { std.sys.Stdio.eprintln(reason); return 2 }
         }
         std.sys.Stdio.write_out(output)?
         if !output.ends_with("\n") { std.sys.Stdio.write_out("\n")? }

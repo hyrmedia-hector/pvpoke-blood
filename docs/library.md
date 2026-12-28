@@ -21,7 +21,7 @@ Pass the contents of the game master to `parse`. Use the same game master for bo
 ```blood
 namespace example
 
-pub fn play(text: str) -> i64 fails { pvpoke.Invalid, std.json.Bad } {
+pub fn play(text: str) -> i64 fails { pvpoke.Invalid, pvpoke.JsonError } {
     let g = pvpoke.parse(text)?
     let a = pvpoke.fighter(g, "venusaur", 1500, 50.0, false)?
     let b = pvpoke.fighter(g, "charizard", 1500, 50.0, false)?
@@ -43,6 +43,14 @@ Use `battle.winner()` for the winning side. Read `battle.result` for the winner 
 Read `battle.events` for the complete timeline. Each event has the type, actor, time, turn, forms, values, and edit flag. Set `battle.taps` to false to omit taps and swipes. Implement [Observer](../engine/battle_observer.blood) and call `simulate_observed` to receive each start, action, event, and step.
 
 Read `battle.timeline` for damage, shields, and energy. Look up each event with `g.data.moves[event.move_index]`. To control actions, call `pvpoke.step(g, mut battle, choices, shields)?`. Set each choice to −1 to wait, 0 for a fast move, or 1 through 3 for a charged move. Wait while a fast move is in progress. The shield flags apply to the defending sides.
+
+## Read a JSON error
+
+Pass a string or a byte slice to the file readers. Use `std.sys.Fs.read(path)?` for files that can contain invalid UTF-8. The readers report `pvpoke.JsonError` for syntax and field errors. The `reason` field contains the full message. The `line` and `column` fields give the location. The first line is 1. The column counts bytes from the last line feed. An error before the first byte of a line has column 0.
+
+The game master, ranking, group, and override readers remove one leading UTF-8 byte order mark. The training reader keeps it. The team rule reader uses default rules for malformed documents. It reports an invalid rule in a valid document as `pvpoke.Invalid`.
+
+Use `pvpoke.JsonError` in place of `std.json.Bad` in the failure list of a caller. Keep `pvpoke.Invalid` for game data validation errors.
 
 ## Reuse a list
 

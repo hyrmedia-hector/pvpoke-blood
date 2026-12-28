@@ -20,13 +20,20 @@ The first command checks the tools and the game master. The second command runs 
 | Great League winner, HP, energy, ratings, and turn count | 19,200 of 19,200 battles |
 | Varied starting conditions and random decisions | 14,040 of 14,040 cases, including 63 rejected setups |
 | Seeded training battles | 150 of 150 battles |
+| JSON reads, including 8,314 error messages | 10,639 of 10,639 inputs |
 | Ranking output for 39 published formats and one custom cup | 280 of 280 files, byte for byte |
 
 The [Great League input](../tests/battle-input.json) contains the first 80 species and their movesets from the [upstream ranking](https://github.com/pvpoke/pvpoke/blob/2b9adddd7822643eb81a606d2669f2cdca561c84/src/data/rankings/all/overall/rankings-1500.json). The test plays each ordered pair with zero, one, and two shields. The varied cases use all species at 500, 1500, 2500, and 10000 CP. They include initial energy, stat changes, cooldowns, and unequal shields.
 
 The [training tests](../training_tests.blood) replay [144 teams](../tests/training.json) across four AI levels. They check HP, shields, switches, faint order, turns, time, and random draws. The [engine tests](../engine/training_tests.blood) cover six more battles. The ranking runs include 74,066,861 battles and produce 170,618 entries.
 
-These results apply to the listed inputs. Blood uses its own JSON parser. For invalid JSON syntax, the error text and location can differ from Rust.
+## Compare JSON diagnostics
+
+Run `scripts/compare-json.sh` with a full Git checkout, rustup, and Rust 1.100.1. The script builds the [reference program](../tests/oracle/json.rs) with the locked Rust dependencies in a temporary directory. It also checks the [Unicode escape table](../engine/json_unicode.blood) against the pinned compiler. The Blood library and CLI do not need Rust.
+
+The [Blood test program](../verify_json.blood) reads the same bytes through eight APIs. These APIs read the game master, ranking entries, ranking rows, trimmed rankings, overrides, groups, training archetypes, and team rules. The test compares acceptance and the complete first error message. Inputs include truncated files, invalid UTF-8, escaped keys, duplicate fields, incorrect types, overflow, and deep nesting. It also checks the default rules for malformed cup documents.
+
+These results apply to the listed inputs.
 
 ## Compare with a local Rust run
 

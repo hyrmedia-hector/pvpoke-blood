@@ -1,0 +1,212 @@
+namespace pvpoke
+
+// Keep the wire names and declaration order from the Rust game master.
+// Serde checks for missing fields in this order when it reaches the end.
+priv fn master_schema(name: str) -> Option<JsonSchema> {
+    match name {
+        "GameMasterJson" => .Some(JsonSchema { fields: [
+            jf("settings", "Option:Settings"),
+            jf("rankingScenarios", "Vec:Scenario"),
+            jf("cups", "Vec:Cup"),
+            jf("formats", "Vec:Format"),
+            jf("greatLeagueIneligible", "Vec:String"),
+            jf("pokemon", "Vec:PokemonJson"),
+            jf("moves", "Vec:MoveJson"),
+        ] }),
+        "Settings" => .Some(JsonSchema { fields: [
+            jf("maxBuffStages", "i32"),
+            jf("buffDivisor", "f64"),
+        ] }),
+        "Scenario" => .Some(JsonSchema { fields: [
+            required_field("slug", "String"),
+            required_field("shields", "Array:2:i32"),
+            required_field("energy", "Array:2:i32"),
+        ] }),
+        "Format" => .Some(JsonSchema { fields: [
+            jf("title", "String"),
+            jf("cup", "String"),
+            jf("cp", "i32"),
+            jf("meta", "String"),
+        ] }),
+        "Cup" => .Some(JsonSchema { fields: [
+            jf("name", "String"),
+            jf("rankingAlias", "Option:String"),
+            jf("include", "Vec:FilterJson"),
+            jf("exclude", "Vec:FilterJson"),
+            jf("levelCap", "Option:f64"),
+            jf("excludeLowPokemon", "Flag"),
+            jf("filterTargets", "Flag"),
+            jf("includeLowStatProduct", "Flag"),
+            jf("teamRules", "Option:Value"),
+            jf("tierRules", "Option:Value"),
+            jf("restrictedPokemon", "Option:Value"),
+            jf("restrictedPicks", "Option:Value"),
+            jf("slots", "Option:Value"),
+        ] }),
+        "FilterJson" => .Some(JsonSchema { fields: [
+            required_field("filterType", "FilterType"),
+            jf("values", "Vec:FilterValue"),
+            jf("leagues", "Vec:i32"),
+            jf("includeShadows", "Flag"),
+        ] }),
+        "PokemonJson" => .Some(pokemon_schema()),
+        "MoveJson" => .Some(move_schema()),
+        "Stats" => .Some(JsonSchema { fields: [
+            jf("atk", "f64"),
+            jf("def", "f64"),
+            jf("hp", "f64"),
+        ] }),
+        "Family" => .Some(JsonSchema { fields: [
+            required_field("id", "String"),
+            optional_field("parent", "Option:String"),
+            jf("evolutions", "Vec:String"),
+        ] }),
+        "FormChange" => .Some(JsonSchema { fields: [
+            required_field("type", "FormChangeType"),
+            required_field("trigger", "Trigger"),
+            optional_field("effect", "Option:FormChangeEffect"),
+            optional_field("moveId", "Option:String"),
+            jf("moveIDs", "Vec:String"),
+            optional_field("alternativeFormId", "Option:String"),
+            optional_field("defaultFormId", "Option:String"),
+            jf("resetOnSwitch", "bool"),
+            optional_field("amount", "Option:f64"),
+            jf("animationTime", "i32"),
+        ] }),
+        _ => .None,
+    }
+}
+
+priv fn pokemon_schema() -> JsonSchema {
+    JsonSchema { fields: [
+        jf("dex", "i32"),
+        required_field("speciesId", "String"),
+        required_field("speciesName", "String"),
+        optional_field("aliasId", "Option:String"),
+        optional_field("originalFormId", "Option:String"),
+        jf("baseStats", "Stats"),
+        required_field("types", "Array:2:Type"),
+        jf("fastMoves", "Vec:String"),
+        jf("chargedMoves", "Vec:String"),
+        jf("extraChargedMoves", "Vec:String"),
+        jf("legacyMoves", "Vec:String"),
+        jf("eliteMoves", "Vec:String"),
+        jf("tags", "Vec:String"),
+        jf("nicknames", "Vec:String"),
+        jf("defaultIVs", "Map:Array:4:f64"),
+        optional_field("level25CP", "Option:i32"),
+        optional_field("levelCap", "Option:f64"),
+        optional_field("levelFloor", "Option:f64"),
+        jf("buddyDistance", "i32"),
+        optional_field("thirdMoveCost", "Option:ThirdMoveCost"),
+        jf("released", "Flag"),
+        optional_field("family", "Option:Family"),
+        optional_field("formChange", "Option:FormChange"),
+        jf("nativeStatBuffs", "Array:2:i32"),
+    ] }
+}
+
+priv fn move_schema() -> JsonSchema {
+    JsonSchema { fields: [
+        required_field("moveId", "String"),
+        jf("name", "String"),
+        required_field("type", "Type"),
+        optional_field("abbreviation", "Option:String"),
+        optional_field("archetype", "Option:String"),
+        optional_field("category", "Option:MoveCategory"),
+        optional_field("damageMethod", "Option:DamageMethod"),
+        jf("power", "i32"),
+        jf("energy", "i32"),
+        jf("energyGain", "i32"),
+        jf("cooldown", "i32"),
+        jf("turns", "i32"),
+        optional_field("buffs", "Option:Array:2:i32"),
+        jf("buffsSelf", "Array:2:i32"),
+        jf("buffsOpponent", "Array:2:i32"),
+        optional_field("buffTarget", "Option:BuffTarget"),
+        optional_field("buffApplyChance", "Option:String"),
+        jf("isMegaMove", "Flag"),
+        jf("unlisted", "Flag"),
+        jf("tags", "Vec:String"),
+    ] }
+}
+
+priv fn master_variants(name: str) -> Option<Vec<str>> {
+    match name {
+        "Type" => {
+            let names: Vec<str> = Vec.with_capacity(NUM_TYPES + 1)
+            for t in TYPE_NAMES { names.push(t.clone()) }
+            names.push("none")
+            .Some(move names)
+        },
+        "FormChangeType" => .Some(["set", "toggle"]),
+        "Trigger" => .Some([
+            "battle_start", "hp", "activate_shield", "activate_charged",
+            "charged_move", "charged_move_damage", "none", "other",
+        ]),
+        "FormChangeEffect" => .Some(["protect", "other"]),
+        "MoveCategory" => .Some(["fast", "charged"]),
+        "DamageMethod" => .Some(["default", "percentMaxHP"]),
+        "BuffTarget" => .Some(["self", "opponent", "both"]),
+        "FilterType" => .Some([
+            "type", "dex", "tag", "cost", "distance", "evolution",
+            "id", "move", "moveType", "other",
+        ]),
+        _ => .None,
+    }
+}
+
+// Rust converts these two records after deserialization. Read only the fields
+// needed for the conversion so its error occurs at the closing delimiter.
+@derive(std.Json)
+priv struct CostFields {
+    @std.Json(rename: "speciesId") id: str,
+    @std.Json(rename: "thirdMoveCost", raw: true) cost: str = "null",
+}
+
+@derive(std.Json)
+priv struct BuffFields {
+    @std.Json(rename: "moveId") id: str,
+    @std.Json(raw: true) buffs: str = "null",
+    @std.Json(rename: "buffTarget", raw: true) target: str = "null",
+    @std.Json(rename: "buffApplyChance") chance: Option<str>,
+}
+
+priv fn buff_conversion(id: str, target: bool, chance: str) -> Option<str> {
+    if !target { return .Some("move $id: buffs without buffTarget") }
+    if (try std.num.parse_f64(chance)).is_ok() { return .None }
+    let why = if chance.is_empty() { "cannot parse float from empty string" } else { "invalid float literal" }
+    .Some("move $id: buffApplyChance ${rust_quoted(chance)}: $why")
+}
+
+priv fn sequence_conversion(name: str, raw: str) -> Option<str> {
+    let items = std.json.decode<Vec<std.json.Value>>(raw) ?? return .None
+    if name == "PokemonJson" {
+        if items.len() > 19 && items[19].as_bool() == .Some(true) {
+            let id = items[1].as_str() ?? return .None
+            return .Some("pokemon ${rust_quoted(id)}: thirdMoveCost true is not a cost")
+        }
+        return .None
+    }
+    if items.len() <= 12 || items[12].is_null() { return .None }
+    let id = items[0].as_str() ?? return .None
+    let target = items.len() > 15 && !items[15].is_null()
+    let chance = if items.len() > 16 { items[16].as_str() ?? "" } else { "" }
+    buff_conversion(id, target, chance)
+}
+
+priv fn master_conversion(name: str, raw: str) -> Option<str> {
+    if name != "PokemonJson" && name != "MoveJson" { return .None }
+    if raw.starts_with("[") { return sequence_conversion(name, raw) }
+    if name == "PokemonJson" {
+        if !raw.contains("true") { return .None }
+        let fields = std.json.decode<CostFields>(raw) ?? return .None
+        if fields.cost == "true" {
+            return .Some("pokemon ${rust_quoted(fields.id)}: thirdMoveCost true is not a cost")
+        }
+        return .None
+    }
+    let fields = std.json.decode<BuffFields>(raw) ?? return .None
+    if fields.buffs == "null" { return .None }
+    buff_conversion(fields.id, fields.target != "null", fields.chance ?? "")
+}

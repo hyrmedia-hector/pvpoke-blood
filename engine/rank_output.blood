@@ -74,7 +74,7 @@ priv fn rank_moveset_json(row: Row) -> str {
 }
 
 priv fn from_rank_file(move wire: RankFileRow) -> Row fails { std.json.Bad } {
-    let decoded = decode_moveset(wire.moveset)?
+    let decoded = read_moveset(wire.moveset)?
     let scores: Vec<f64> = []
     for v in wire.scores { scores.push(v ?? std.f64.NAN) }
     Row {
@@ -108,6 +108,6 @@ impl std.Json for Row {
     fn absent() -> Self fails { std.json.Bad } { from_rank_file(RankFileRow {})? }
 }
 
-pub fn ranking_rows(text: str) -> Vec<Row> fails { std.json.Bad } {
-    std.json.decode<Vec<Row>>(without_bom(text))?
+pub fn ranking_rows(text: [u8]) -> Vec<Row> fails { JsonError } {
+    read_json<Vec<Row>>(text, "Vec:RankingRow")?
 }

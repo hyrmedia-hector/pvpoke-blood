@@ -1,7 +1,7 @@
 namespace pvpoke_cli.reference
 
 // Emit the same text as the Rust API tests for each set of inputs.
-pub fn main() fails { pvpoke.Invalid, std.sys.IoError, std.Malformed, std.json.Bad } {
+pub fn main() fails { pvpoke.Invalid, std.sys.IoError, std.Malformed, pvpoke.JsonError } {
     provide { std.sys.Host } {
         let g = pvpoke.load("data/gamemaster.json")?
         let args = std.os.args()
@@ -54,7 +54,7 @@ pub fn main() fails { pvpoke.Invalid, std.sys.IoError, std.Malformed, std.json.B
 }
 
 // Reproduce the ordered 80 by 80 matchups used by the Rust API driver.
-pub fn battles(g: pvpoke.Game, text: str) -> str fails { pvpoke.Invalid, std.json.Bad } {
+pub fn battles(g: pvpoke.Game, text: str) -> str fails { pvpoke.Invalid, pvpoke.JsonError } {
     let entries = pvpoke.rankings(text)?
     entries.truncate(80)
     let team: Vec<pvpoke.Fighter> = []

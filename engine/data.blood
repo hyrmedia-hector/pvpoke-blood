@@ -68,8 +68,6 @@ pub fn strip_bom(source: str) -> view str {
     if source.starts_with("\u{feff}") { source[3..source.len()] } else { source }
 }
 
-priv fn without_bom(source: str) -> view str { strip_bom(source) }
-
 priv fn remove_first(id: str, part: str) -> str {
     let pos = id.find(part) ?? return id.clone()
     let result = id[0..pos].clone()
@@ -94,7 +92,7 @@ priv fn add_problem(mut problems: Vec<str>, move message: str) {
 priv fn validate_pool(mut problems: Vec<str>, moves: Map<str, u64>, species: str, pool: [str]) {
     for id in pool {
         if !moves.contains(id) {
-            add_problem(mut problems, "pokemon $species: pool move ${std.json.encode(id)} is not in moves")
+            add_problem(mut problems, "pokemon $species: pool move ${rust_quoted(id)} is not in moves")
         }
     }
 }
@@ -113,7 +111,7 @@ priv fn validate_master(data: Master) -> Map<str, u64> fails { Invalid } {
     for i in 0..data.moves.len() {
         let m = data.moves[i]
         if m.id.is_empty() { add_problem(mut problems, "moves[$i] has no moveId") }
-        if moves.contains(m.id) { add_problem(mut problems, "duplicate moveId ${std.json.encode(m.id)}") }
+        if moves.contains(m.id) { add_problem(mut problems, "duplicate moveId ${rust_quoted(m.id)}") }
         if m.gain != 0 && m.cooldown <= 0 {
             add_problem(mut problems, "move ${m.id}: a fast move needs a positive cooldown, not ${m.cooldown}")
         }
@@ -123,9 +121,9 @@ priv fn validate_master(data: Master) -> Map<str, u64> fails { Invalid } {
     for i in 0..data.pokemon.len() {
         let s = data.pokemon[i]
         if !valid_species_id(s.id) {
-            add_problem(mut problems, "pokemon[$i]: speciesId ${std.json.encode(s.id)} is not [a-z0-9_]+")
+            add_problem(mut problems, "pokemon[$i]: speciesId ${rust_quoted(s.id)} is not [a-z0-9_]+")
         }
-        if !ids.insert(s.id.clone()) { add_problem(mut problems, "duplicate speciesId ${std.json.encode(s.id)}") }
+        if !ids.insert(s.id.clone()) { add_problem(mut problems, "duplicate speciesId ${rust_quoted(s.id)}") }
         validate_pool(mut problems, moves, s.id, s.fast)
         validate_pool(mut problems, moves, s.id, s.charged)
         validate_pool(mut problems, moves, s.id, s.extra)
@@ -162,8 +160,16 @@ priv fn check_element(value: str) fails { std.json.Bad } {
     if value != "none" && type_index(value).is_none() { fail bad_data("type", "Pokemon type") }
 }
 
-pub fn parse_with_rules(source: str, rules: SiteRules) -> Game fails { std.json.Bad, Invalid } {
-    let file = std.json.decode<MasterFile>(strip_bom(source))?
+pub fn parse_with_rules(source: [u8], rules: SiteRules) -> Game fails { JsonError, Invalid } {
+    let text = json_bytes(source, "GameMasterJson")?
+    decode_master(text, rules) catch {
+        std.json.Bad { at, expected, .. } => fail decoder_error(text, "GameMasterJson", at, expected),
+        _ => ?
+    }
+}
+
+priv fn decode_master(text: str, rules: SiteRules) -> Game fails { std.json.Bad, Invalid } {
+    let file = std.json.decode<MasterFile>(text)?
     let data = Master {
         settings: file.settings ?? Settings {},
         pokemon: Vec.with_capacity(file.pokemon.len()), moves: Vec.with_capacity(file.moves.len()),
@@ -190,15 +196,15 @@ pub fn parse_with_rules(source: str, rules: SiteRules) -> Game fails { std.json.
     Game { data: move data, species: move species, moves: move moves, entries: move entries, rules }
 }
 
-pub fn parse(source: str) -> Game fails { std.json.Bad, Invalid } {
+pub fn parse(source: [u8]) -> Game fails { JsonError, Invalid } {
     parse_with_rules(source, .PvPoke)?
 }
 
-pub fn load_with_rules(path: str, rules: SiteRules) -> Game needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Invalid } {
-    parse_with_rules(std.sys.Fs.read_text(path)?, rules)?
+pub fn load_with_rules(path: str, rules: SiteRules) -> Game needs { std.sys.Fs } fails { std.sys.IoError, JsonError, Invalid } {
+    parse_with_rules(std.sys.Fs.read(path)?, rules)?
 }
 
-pub fn load(path: str) -> Game needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Invalid } {
+pub fn load(path: str) -> Game needs { std.sys.Fs } fails { std.sys.IoError, JsonError, Invalid } {
     load_with_rules(path, .PvPoke)?
 }
 

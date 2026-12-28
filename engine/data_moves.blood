@@ -121,7 +121,7 @@ priv fn decode_move(move r: MoveFile) -> MoveData fails { std.json.Bad } {
         check_pair(stages, "buffs")?
         let .Some(target) = r.buff_target else { fail bad_data("buffTarget", "move ${r.move_id}: buffs without buffTarget") }
         let chance = r.buff_apply_chance ?? ""
-        let value = std.num.parse_f64(chance) ?? fail bad_data("buffApplyChance", "move ${r.move_id}: buffApplyChance ${std.json.encode(chance)}: invalid float literal")
+        let value = std.num.parse_f64(chance) ?? fail bad_data("buffApplyChance", "move ${r.move_id}: buffApplyChance ${rust_quoted(chance)}: invalid float literal")
         buffs = .Some(MoveBuffs {
             buffs: [stages[0], stages[1]], target, apply_chance: value,
             buffs_self: [r.buffs_self[0], r.buffs_self[1]],
@@ -183,6 +183,11 @@ pub fn build_move_template(m: MoveData) -> Move {
     move t
 }
 
-pub fn parse_move(text: str) -> MoveData fails { std.json.Bad } {
-    decode_move(std.json.decode<MoveFile>(strip_bom(text))?)?
+pub fn parse_move(text: [u8]) -> MoveData fails { JsonError } {
+    let input = json_bytes(text, "MoveJson")?
+    try {
+        decode_move(std.json.decode<MoveFile>(input)?)?
+    } catch {
+        std.json.Bad { at, expected, .. } => fail decoder_error(input, "MoveJson", at, expected),
+    }
 }

@@ -1,0 +1,91 @@
+namespace pvpoke
+
+// Keep the declaration order for sequence inputs and lists of expected fields.
+priv fn files_schema(name: str) -> Option<JsonSchema> {
+    match name {
+        "RankingEntry" => .Some(JsonSchema { fields: [
+            required_field("speciesId", "String"),
+            jf("speciesName", "String"),
+            jf("score", "f64"),
+            jf("scores", "Vec:f64"),
+            jf("moveset", "Vec:MoveIdValue"),
+            jf("moves", "MoveUsageBlock"),
+        ] }),
+        "MoveUsageBlock" => .Some(JsonSchema { fields: [
+            jf("fastMoves", "Vec:MoveUse"),
+            jf("chargedMoves", "Vec:MoveUse"),
+            jf("extraChargedMoves", "Vec:MoveUse"),
+        ] }),
+        "MoveUse" => .Some(JsonSchema { fields: [
+            required_field("moveId", "String"),
+            optional_field("uses", "Option:f64"),
+        ] }),
+        "GroupJson" => .Some(JsonSchema { fields: [
+            required_field("speciesId", "String"),
+            optional_field("fastMove", "Option:String"),
+            optional_field("fastMoves", "Option:String"),
+            jf("chargedMoves", "Vec:String"),
+            optional_field("weight", "Option:f64"),
+            optional_field("shadowType", "Option:String"),
+            optional_field("level", "Option:f64"),
+            optional_field("ivs", "Option:Vec:f64"),
+        ] }),
+        "OverrideJson" => .Some(JsonSchema { fields: [
+            required_field("speciesId", "String"),
+            optional_field("fastMove", "Option:MoveIdValue"),
+            optional_field("chargedMoves", "Option:Vec:String"),
+            jf("extraChargedMoves", "Vec:String"),
+            optional_field("weight", "Option:f64"),
+            optional_field("editorScore", "Option:f64"),
+            optional_field("editorNotes", "Option:String"),
+        ] }),
+        // Trimming keeps scores and moveset elements as arbitrary JSON values.
+        "InputEntry" => .Some(JsonSchema { fields: [
+            required_field("speciesId", "String"),
+            required_field("score", "Value"),
+            jf("moveset", "Vec:Value"),
+            jf("moves", "InputMoves"),
+        ] }),
+        "InputMoves" => .Some(JsonSchema { fields: [
+            jf("fastMoves", "Vec:InputMove"),
+            jf("chargedMoves", "Vec:InputMove"),
+            jf("extraChargedMoves", "Vec:InputMove"),
+        ] }),
+        "InputMove" => .Some(JsonSchema { fields: [
+            required_field("moveId", "String"),
+        ] }),
+        "RankingRow" => .Some(JsonSchema { fields: [
+            jf("speciesId", "String"),
+            jf("speciesName", "String"),
+            jf("rating", "i32"),
+            jf("matchups", "Vec:MatchupOut"),
+            jf("counters", "Vec:MatchupOut"),
+            jf("moveset", "Vec:MoveIdValue"),
+            jf("score", "Option:f64"),
+            jf("scores", "Vec:Option:f64"),
+            jf("stats", "Option:OverallStats"),
+        ] }),
+        "MatchupOut" => .Some(JsonSchema { fields: [
+            required_field("opponent", "String"),
+            required_field("rating", "i32"),
+            optional_field("opRating", "Option:i32"),
+        ] }),
+        "OverallStats" => .Some(JsonSchema { fields: [
+            required_field("product", "i32"),
+            required_field("atk", "f64"),
+            required_field("def", "f64"),
+            required_field("hp", "i32"),
+        ] }),
+        "ArchetypeFile" => .Some(JsonSchema { deny_unknown: true, fields: [
+            jf("name", "String"),
+            jf("level", "i32"),
+            jf("chargedMoveCount", "i32"),
+            jf("energyGuessRange", "i32"),
+            jf("moveGuessCertainty", "i32"),
+            jf("reactionTime", "i32"),
+            jf("ivComboRange", "i32"),
+            jf("strategies", "Vec:String"),
+        ] }),
+        _ => .None,
+    }
+}

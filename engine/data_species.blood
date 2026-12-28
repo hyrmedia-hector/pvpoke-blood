@@ -168,7 +168,7 @@ priv fn decode_species(move r: SpeciesFile) -> Species fails { std.json.Bad } {
     let cost: Option<i64> = .None
     if r.third_move_cost != "null" && r.third_move_cost != "false" {
         if r.third_move_cost == "true" {
-            fail bad_data("thirdMoveCost", "pokemon ${std.json.encode(r.species_id)}: thirdMoveCost true is not a cost")
+            fail bad_data("thirdMoveCost", "pokemon ${rust_quoted(r.species_id)}: thirdMoveCost true is not a cost")
         }
         let value = std.json.decode<i64>(r.third_move_cost)?
         check_int(value, "thirdMoveCost")?
@@ -200,6 +200,11 @@ priv fn decode_species(move r: SpeciesFile) -> Species fails { std.json.Bad } {
     }
 }
 
-pub fn parse_species(text: str) -> Species fails { std.json.Bad } {
-    decode_species(std.json.decode<SpeciesFile>(strip_bom(text))?)?
+pub fn parse_species(text: [u8]) -> Species fails { JsonError } {
+    let input = json_bytes(text, "PokemonJson")?
+    try {
+        decode_species(std.json.decode<SpeciesFile>(input)?)?
+    } catch {
+        std.json.Bad { at, expected, .. } => fail decoder_error(input, "PokemonJson", at, expected),
+    }
 }

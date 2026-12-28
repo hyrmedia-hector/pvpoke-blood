@@ -76,7 +76,7 @@ impl std.Json for Filter {
     }
 }
 
-pub fn parse_filter(text: str) -> Filter fails { std.json.Bad } { std.json.decode<Filter>(text)? }
+pub fn parse_filter(text: [u8]) -> Filter fails { JsonError } { read_json<Filter>(text, "FilterJson")? }
 
 pub struct Cup {
     pub alias: str = "",
@@ -162,4 +162,4 @@ impl std.Json for Cup {
     }
 }
 
-pub fn parse_cup(text: str) -> Cup fails { std.json.Bad } { std.json.decode<Cup>(without_bom(text))? }
+pub fn parse_cup(text: [u8]) -> Cup fails { JsonError } { read_json<Cup>(text, "Cup")? }

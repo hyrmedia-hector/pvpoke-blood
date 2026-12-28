@@ -16,7 +16,7 @@ priv fn write_rows(out: str, cup: str, cp: i64, category: str, rows: Vec<pvpoke.
     std.sys.write_text(path, std.json.encode(rows))?
 }
 
-priv fn verify(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { pvpoke.Invalid, std.sys.IoError, std.Malformed, std.json.Bad } {
+priv fn verify(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { pvpoke.Invalid, std.sys.IoError, pvpoke.JsonError } {
     if args.len() < 3 { fail pvpoke.Invalid { reason: "usage: verify_rank <data> <output> <cup/cp>..." } }
     let g = pvpoke.load(std.path.join(args[0], "gamemaster.json"))?
     for i in 2..args.len() {
@@ -40,7 +40,7 @@ priv fn verify(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
     }
 }
 
-pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+pub fn main() -> u8 fails { std.sys.IoError, pvpoke.JsonError } {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         verify(std.os.args()) catch {
             pvpoke.Invalid { reason } => { std.sys.Stdio.eprintln(reason); return 1 },

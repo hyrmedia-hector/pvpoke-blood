@@ -38,14 +38,12 @@ priv fn rule_fields(record: str) -> Vec<str> {
 
 priv fn wrong_rule_type(v: std.json.Value, expected: str) -> Invalid {
     let found = match v {
-        .Str { .. } => "string ${v.encode()}",
+        .Str { .. } => "string ${rust_quoted(v.as_str() ?? "")}",
         .Number { .. } => {
             if v.as_u64().is_some() || (v.as_i64().is_some() && v.encode() != "-0") {
                 "integer `${v.encode()}`"
             } else {
-                let decimal = team_number(v.as_f64() ?? 0.0)
-                if !decimal.contains(".") { decimal.push(".0") }
-                "floating point `$decimal`"
+                "floating point `${json_float_label(v.encode())}`"
             }
         },
         .Bool { .. } => "boolean `${v.encode()}`",
@@ -115,15 +113,7 @@ priv fn validate_rule_record(record: str, v: std.json.Value) fails { Invalid } {
         let key = names[i]
         if i > 0 && names[i - 1] == key { continue }
         if !fields.contains(key) {
-            let options = ""
-            for j in 0..fields.len() {
-                if j > 0 {
-                    options.push(if fields.len() == 2 { " or " } else { ", " })
-                }
-                options.push("`${fields[j]}`")
-            }
-            let prefix = if fields.len() > 2 { "one of " } else { "" }
-            fail team_error("unknown field `$key`, expected $prefix$options")
+            fail team_error("unknown field `$key`, expected ${json_expected(fields)}")
         }
         if v.get_view(key) is .Some(value) { validate_rule_field(record, key, value)? }
     }
@@ -136,7 +126,7 @@ priv fn prepare_team_filter(value: std.json.Value, path: str) -> TeamFilter fail
         "tag" => .Tag,
         "id" => .Id,
         "dex" => .Dex,
-        _ => fail team_error("$path: filterType is type, tag, id or dex, not ${std.json.encode(found)}"),
+        _ => fail team_error("$path: filterType is type, tag, id or dex, not ${rust_quoted(found)}"),
     }
     let values = team_field(value, "values", 1)
     let filter = TeamFilter { kind: move kind }
@@ -194,7 +184,7 @@ priv fn read_team_points(value: std.json.Value) -> Points fails { Invalid } {
 priv fn read_team_limit(value: std.json.Value, index: u64) -> Limit fails { Invalid } {
     let pool = prepare_team_pool(value, "limits[$index]")?
     if pool.name == LIMIT_MEGA || pool.name == LIMIT_RESTRICTED {
-        fail team_error("limits[$index]: the name ${std.json.encode(pool.name)} is taken (use maxMegas or restrictedPicks)")
+        fail team_error("limits[$index]: the name ${rust_quoted(pool.name)} is taken (use maxMegas or restrictedPicks)")
     }
     let minimum = team_field(value, "min", 2).as_i64() ?? 0
     let maximum = team_field(value, "max", 3).as_i64() ?? -1
@@ -344,8 +334,8 @@ priv fn valid_team_document(v: std.json.Value, depth: u64) -> bool {
     true
 }
 
-pub fn parse_team_rules(cup_name: str, json: str) -> Rules fails { Invalid } {
-    let cup = std.json.Value.parse(json) ?? std.json.Value.Null
+pub fn parse_team_rules(cup_name: str, json: [u8]) -> Rules fails { Invalid } {
+    let cup = std.json.decode_bytes<std.json.Value>(json) ?? std.json.Value.Null
     if !valid_team_document(cup, 0) { cup = .Null }
     read_team_fields(cup_name, cup.get("tierRules") ?? .Null, cup.get("restrictedPokemon") ?? .Null,
         cup.get("restrictedPicks") ?? .Null, cup.get("slots") ?? .Null, cup.get("teamRules") ?? .Null)?

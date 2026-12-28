@@ -1,0 +1,183 @@
+namespace pvpoke
+
+// The reference reader counts bytes after the last LF. Its cursor points
+// between bytes, so an empty line and an empty document have column zero.
+pub struct JsonError {
+    pub reason: str,
+    pub line: u64 = 0,
+    pub column: u64 = 0,
+}
+
+priv struct JsonIssue {
+    at: u64,
+    reason: str,
+    deferred: bool = false,
+}
+
+priv struct JsonField {
+    name: str,
+    kind: str,
+    required: bool = false,
+    positional: bool = false,
+}
+
+priv struct JsonSchema {
+    fields: Vec<JsonField>,
+    deny_unknown: bool = false,
+}
+
+priv fn jf(name: str, kind: str) -> JsonField {
+    JsonField { name: name.clone(), kind: kind.clone() }
+}
+
+priv fn optional_field(name: str, kind: str) -> JsonField {
+    JsonField { name: name.clone(), kind: kind.clone(), positional: true }
+}
+
+priv fn required_field(name: str, kind: str) -> JsonField {
+    JsonField { name: name.clone(), kind: kind.clone(), positional: true, required: true }
+}
+
+priv fn json_space(text: str, mut at: u64) {
+    while at < text.len() {
+        let c = text.byte(at)
+        if c != ' ' && c != '\t' && c != '\n' && c != '\r' { break }
+        at += 1
+    }
+}
+
+priv fn json_peek(text: str, at: u64, reason: str) -> JsonIssue {
+    JsonIssue { at: std.num.min(at + 1, text.len()), reason: reason.clone() }
+}
+
+priv fn json_problem(text: str, prefix: str, issue: JsonIssue) -> JsonError {
+    if issue.deferred { return JsonError { reason: "$prefix${issue.reason}" } }
+    let line = 1u64
+    let start = 0u64
+    for i in 0..issue.at {
+        if text.byte(i) == '\n' { line += 1; start = i + 1 }
+    }
+    JsonError { reason: "$prefix${issue.reason} at line $line column ${issue.at - start}", line, column: issue.at - start }
+}
+
+priv fn json_escape_scalar(c: u32) -> bool {
+    let lo = 0u64
+    let hi = ESCAPE_EDGES.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if ESCAPE_EDGES[mid] <= c { lo = mid + 1 }
+        else { hi = mid }
+    }
+    lo % 2 == 1
+}
+
+priv fn rust_quoted(text: str) -> str {
+    let result = "\""
+    for (i, ch) in text.char_indices() {
+        let c: u32 = ch
+        match c {
+            0 => result.push("\\0"),
+            9 => result.push("\\t"),
+            10 => result.push("\\n"),
+            13 => result.push("\\r"),
+            34 => result.push("\\\""),
+            92 => result.push("\\\\"),
+            _ => {
+                if json_escape_scalar(c) {
+                    result.push("\\u{${std.text.fmt_hex_u64(c.to_u64(), 1)}}")
+                } else {
+                    result.push(text[i..i + json_char_len(text.byte(i))])
+                }
+            },
+        }
+    }
+    result.push("\"")
+    move result
+}
+
+priv fn json_expected(names: [str]) -> str {
+    if names.len() == 1 { return "`${names[0]}`" }
+    if names.len() == 2 { return "`${names[0]}` or `${names[1]}`" }
+    let result = "one of "
+    for i in 0..names.len() {
+        if i > 0 { result.push(", ") }
+        result.push("`${names[i]}`")
+    }
+    move result
+}
+
+priv fn json_atom(text: str, mut at: u64, ignored: bool, original: [u8]) fails { JsonIssue } {
+    if at == text.len() { fail JsonIssue { at, reason: "EOF while parsing a value" } }
+    let c = text.byte(at)
+    match c {
+        '"' => json_string(text, mut at, ignored, original)?,
+        'n' => json_literal(text, mut at, "null")?,
+        't' => json_literal(text, mut at, "true")?,
+        'f' => json_literal(text, mut at, "false")?,
+        _ => {
+            if c == '-' || (c >= '0' && c <= '9') { json_number(text, mut at, ignored)? }
+            else { fail json_peek(text, at, "expected value") }
+        },
+    }
+}
+
+priv fn json_colon(text: str, mut at: u64) fails { JsonIssue } {
+    json_space(text, mut at)
+    if at == text.len() { fail JsonIssue { at, reason: "EOF while parsing an object" } }
+    if text.byte(at) != ':' { fail json_peek(text, at, "expected `:`") }
+    at += 1
+}
+
+// Unknown fields use serde's ignored-value grammar. This path has no
+// recursion limit and does not interpret escape pairs or numeric values.
+priv fn skip_unknown_json(text: str, mut at: u64) fails { JsonIssue } {
+    let closes: Vec<u8> = []
+    let after_value = false
+    loop {
+        json_space(text, mut at)
+        if !after_value {
+            if at == text.len() { fail JsonIssue { at, reason: "EOF while parsing a value" } }
+            let c = text.byte(at)
+            if c == '[' || c == '{' {
+                closes.push(if c == '[' { ']' } else { '}' })
+                at += 1
+            } else {
+                json_atom(text, mut at, true, [])?
+                after_value = true
+            }
+        }
+        if closes.is_empty() { return }
+        let close = closes[closes.len() - 1]
+        json_space(text, mut at)
+        if at == text.len() {
+            let what = if close == ']' { "a list" } else { "an object" }
+            fail JsonIssue { at, reason: "EOF while parsing $what" }
+        }
+        if text.byte(at) == close {
+            at += 1
+            let _ = closes.try_pop()
+            if closes.is_empty() { return }
+            after_value = true
+            continue
+        }
+        if after_value {
+            if text.byte(at) != ',' {
+                let end = if close == ']' { "]" } else { "}" }
+                fail json_peek(text, at, "expected `,` or `$end`")
+            }
+            at += 1
+        }
+        if close == '}' {
+            json_space(text, mut at)
+            if at == text.len() { fail JsonIssue { at, reason: "EOF while parsing an object" } }
+            if text.byte(at) != '"' { fail json_peek(text, at, "key must be a string") }
+            json_string(text, mut at, true, [])?
+            json_colon(text, mut at)?
+        }
+        after_value = false
+    }
+}
+
+priv fn json_char_len(c: u8) -> u64 {
+    if c < 128 { 1 } else if c < 224 { 2 } else if c < 240 { 3 } else { 4 }
+}
