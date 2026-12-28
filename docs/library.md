@@ -36,6 +36,8 @@ pub fn play(text: str) -> i64 fails { pvpoke.Invalid, std.json.Bad } {
 
 The result is 89 for the included data. The last argument of `fighter` selects automatic moves when true. For a specific moveset, call `pvpoke.select_moveset(g, mut a, ["VINE_WHIP", "FRENZY_PLANT", "SLUDGE"])?` before you create the sides. The arguments after the fighter in `side` are the shield count and start energy. Call `start_hp` on a side to set its HP fraction.
 
+Call `a.reset_for_battle(g, .Some(d))?` to restore side `a` and calculate move damage against side `d`. Use `a.reset(g, true, .Some(d))?` for a switch. Pass `.None` for neutral damage. Use `full_reset(g, mut a, .Some(d))?` to clear the start values and keep the starting shield count.
+
 Use `battle.winner()` for the winning side. Read `battle.result` for the winner values and `battle.battle_ratings` for both ratings. The time unit is one millisecond. One turn is 500 ms. A charged move adds time for its animation. Use `battle.turns` for the Rust turn counter and `battle.duration` for the battle time.
 
 Read `battle.events` for the complete timeline. Each event has the type, actor, time, turn, forms, values, and edit flag. Set `battle.taps` to false to omit taps and swipes. Implement [Observer](../engine/battle_observer.blood) and call `simulate_observed` to receive each start, action, event, and step.

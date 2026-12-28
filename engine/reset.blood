@@ -207,6 +207,17 @@ pub fn reset_moves(g: Game, mut a: Side, opponent: Option<view Side>) {
     if opponent is .Some(d) { reset_active(g, mut a, d) } else { reset_neutral(g, mut a) }
 }
 
+// Pool moves are evaluated on demand by initialize_move. Both reset paths
+// restore the selected moves against the supplied defender.
+pub fn Side.reset(mut a: Side, g: Game, is_switch: bool, opponent: Option<view Side>) fails { Invalid } {
+    reset_side(g, mut a, is_switch)?
+    reset_moves(g, mut a, opponent)
+}
+
+pub fn Side.reset_for_battle(mut a: Side, g: Game, opponent: Option<view Side>) fails { Invalid } {
+    a.reset(g, false, opponent)?
+}
+
 pub fn full_reset(g: Game, mut a: Side, opponent: Option<view Side>) fails { Invalid } {
     a.starting_hp = a.fighter.stats.hp
     a.start_energy = 0
@@ -214,6 +225,5 @@ pub fn full_reset(g: Game, mut a: Side, opponent: Option<view Side>) fails { Inv
     a.start_attack = 0
     a.start_defense = 0
     a.start_form = .None
-    reset_side(g, mut a, false)?
-    reset_moves(g, mut a, opponent)
+    a.reset_for_battle(g, opponent)?
 }

@@ -59,8 +59,7 @@ priv fn restore_scenario_side(g: Game, mut p: Side, saved: Side, opponent: Side)
     p.starting_hp = saved.starting_hp
     p.start_energy = saved.start_energy
     p.start_cooldown = saved.start_cooldown
-    reset_side(g, mut p, false)?
-    reset_active(g, mut p, opponent)
+    p.reset_for_battle(g, .Some(opponent))?
     p.index = saved.index
     p.real_time = saved.real_time
     p.farm_energy = false

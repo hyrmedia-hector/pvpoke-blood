@@ -140,3 +140,35 @@ test "cached reset restores the pair or leaves the side intact" {
         assert a.active.best == initial.best && a.active.fastest == initial.fastest
     }
 }
+
+test "public resets restore the start values and recalculate moves for the new opponent" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "venusaur", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["VINE_WHIP", "FRENZY_PLANT", "SLUDGE_BOMB"])?
+        let a = side(p, 2, 23)
+        let water = side(fighter(g, "blastoise", 1500, 50.0, false)?, 0, 0)
+        let fire = side(fighter(g, "charizard", 1500, 50.0, false)?, 0, 0)
+        a.starting_hp = 41
+        a.start_cooldown = 1000
+        a.start_attack = 1
+        a.reset(g, true, .Some(water))?
+        let first = a.active.charged_damage[0]
+        assert first == damage(g, a, water, g.data.moves[p.charged[0]])
+        a.hp = 0
+        a.energy = 0
+        a.cooldown = 0
+        a.attack = -2
+        a.shields = 0
+        a.fainted_by_charged = true
+        a.reset_for_battle(g, .Some(fire))?
+        assert a.hp == 41 && a.energy == 23 && a.shields == 2 && a.cooldown == 1000
+        assert a.attack == 1 && !a.fainted_by_charged
+        assert a.active.charged_damage[0] < first
+        assert a.active.charged_damage[0] == damage(g, a, fire, g.data.moves[p.charged[0]])
+        full_reset(g, mut a, .None)?
+        assert a.hp == p.stats.hp && a.energy == 0 && a.shields == 2
+        assert a.attack == 0 && a.cooldown == 0
+        assert a.active.fast_damage == initialize_move(g, a, p.fast, .None).damage
+    }
+}
