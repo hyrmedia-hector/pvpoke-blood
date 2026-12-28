@@ -18,7 +18,7 @@ priv fn sort_scores(mut order: Vec<u64>, start: u64, keys: [f64]) {
 }
 
 priv fn rank_indices(n: u64) -> Vec<u64> {
-    let order: Vec<u64> = []
+    let order: Vec<u64> = Vec.with_capacity(n)
     for i in 0..n { order.push(i) }
     move order
 }
@@ -37,53 +37,95 @@ priv fn scaled_score(value: f64, high: f64) -> f64 {
     (value / high * 1000.0).floor() / 10.0
 }
 
-// Targets read the previous score by column, even when the list is filtered.
-// The cutoff drops a target's weight only after its score has been added.
-priv fn score_line(i: u64, mut cells: Vec<Cell>, targets: [u64], weights: [f64], prior: [f64],
-                   high: f64, pass: u64, switches: bool) -> f64 {
+// Each target reads the previous score by column, even for a filtered list.
+// All rows share the same weight unless the cell is a mirror or a switch loss.
+@derive(Copy)
+priv struct ScoreColumn {
+    target: u64,
+    weight: f64,
+    opponent_factor: f64,
+    cut: bool,
+}
+
+priv fn score_columns(targets: [u64], weights: [f64], prior: [f64], pass: u64, final_pass: bool) -> Vec<ScoreColumn> {
+    let high = best_score(prior)
     let cutoff = 0.1 + 0.06 * pass.to_f64()
+    let columns: Vec<ScoreColumn> = Vec.with_capacity(targets.len())
+    for j in 0..targets.len() {
+        let ratio = if high.is_nan() || prior[j].is_infinite() { std.f64.NAN } else { prior[j] / high }
+        let base = if targets.len() != prior.len() { 1.0 }
+            else if ratio.is_nan() { std.f64.NAN }
+            else { std.num.max(0.0, ratio - cutoff).pow(1.65) }
+        let weight = base * weights[j]
+        columns.push(ScoreColumn {
+            target: targets[j], weight, cut: ratio < cutoff,
+            opponent_factor: if final_pass { 4.0f64.pow(weight) } else { 0.0 },
+        })
+    }
+    move columns
+}
+
+priv fn score_line(i: u64, mut cells: Vec<Cell>, columns: [ScoreColumn], switches: bool, final_pass: bool) -> f64 {
     let sum = 0.0
     let total = 0.0
-    let defined = true
     for j in 0..cells.len() {
-        let ratio = if high.is_nan() || prior[j].is_infinite() { std.f64.NAN } else { prior[j] / high }
-        let weight: f64 = 1.0
-        if targets[j] == i {
-            weight = 0.0
-        } else if targets.len() == prior.len() {
-            weight = if ratio.is_nan() { std.f64.NAN } else { std.num.max(0.0, ratio - cutoff).pow(1.65) }
-        }
-        weight *= weights[j]
+        let col = columns[j]
+        let mirror = col.target == i
+        let weight = if mirror { 0.0 } else { col.weight }
         let value = cells[j].adjusted
         if value > 700.0 { value = 700.0 + (value - 700.0).sqrt() }
         if value < 300.0 { value = 300.0f64.pow((300.0 + value) / 600.0) }
-        if switches && value < 500.0 { weight *= 1.0 + (500.0 - value).pow(2.0) / 20000.0 }
+        let penalty = switches && value < 500.0
+        if penalty { weight *= 1.0 + (500.0 - value).pow(2.0) / 20000.0 }
+        let score = value * weight
         cells[j].adjusted = value
-        cells[j].score = value * weight
-        cells[j].op_score = cells[j].op_adjusted * 4.0f64.pow(weight)
-        if weight.is_nan() { defined = false }
-        if !ratio.is_nan() && ratio < cutoff { weight = 0.0 }
-        total += weight
-        sum += cells[j].score
+        if final_pass {
+            let factor = if mirror { 1.0 } else if penalty { 4.0f64.pow(weight) } else { col.opponent_factor }
+            cells[j].score = score
+            cells[j].op_score = cells[j].op_adjusted * factor
+        }
+        // Apply the cutoff only to the denominator. Keep the column order of both sums.
+        if !col.cut { total += weight }
+        sum += score
     }
-    if !defined { return std.f64.NAN }
     if total == 0.0 { return if sum > 0.0 { std.f64.INFINITY } else { std.f64.NAN } }
     (sum / total).floor()
 }
 
-priv fn charger(g: Game, p: Fighter) -> f64 {
+// Keep only the fields used for a later row name, moveset or charger
+// score. The game master owns the move data for the entire run.
+priv struct RankReadout {
+    name: str,
+    species: u64,
+    fast: u64,
+    fast_selected: bool,
+    charged: ChargedSlots,
+    shadow: f64,
+    attack: f64,
+}
+
+priv fn rank_readout(p: Fighter) -> RankReadout {
+    RankReadout {
+        name: p.name.clone(), species: p.species, fast: p.fast, fast_selected: p.fast_selected,
+        charged: p.charged_slots(), shadow: p.shadow_attack(), attack: p.stats.atk,
+    }
+}
+
+priv fn charger(g: Game, p: RankReadout) -> f64 {
     let m = g.data.moves[p.fast]
-    let shadow = p.shadow_attack()
-    let dpt = m.power.to_f64() * stab(g.data.pokemon[p.species], m) * shadow * (p.stats.atk / 100.0) / (m.cooldown.to_f64() / 500.0)
-    let cheapest = g.data.moves[p.charged[0]].energy
-    for i in 1..p.count { cheapest = std.num.min(cheapest, g.data.moves[p.charged[i]].energy) }
+    let dpt = m.power.to_f64() * stab(g.data.pokemon[p.species], m) * p.shadow * (p.attack / 100.0) / (m.cooldown.to_f64() / 500.0)
+    let cheapest = std.i64.MAX
+    for i in 0..p.charged.len() {
+        if p.charged.get(i) is .Some(index) { cheapest = std.num.min(cheapest, g.data.moves[index].energy) }
+    }
     (((100 - cheapest).to_f64() / 100.0).sqrt() * (dpt / 5.0).pow(1.0 / 6.0)).pow(1.0 / 6.0)
 }
 
-priv fn key_matchups(ids: [str], cells: [Cell], bidoof: bool) -> (Vec<Matchup>, Vec<Matchup>) {
+// A missing key separates stable runs. Use the full ordering for those rows.
+priv fn sorted_matchups(ids: [str], cells: [Cell], bidoof: bool) -> (Vec<Matchup>, Vec<Matchup>) {
     let order = rank_indices(cells.len())
-    let scores: Vec<f64> = []
-    let opponents: Vec<f64> = []
+    let scores: Vec<f64> = Vec.with_capacity(cells.len())
+    let opponents: Vec<f64> = Vec.with_capacity(cells.len())
     for c in cells {
         scores.push(c.score)
         opponents.push(c.op_score)
@@ -117,16 +159,69 @@ priv fn key_matchups(ids: [str], cells: [Cell], bidoof: bool) -> (Vec<Matchup>, 
     (move matchups, move counters)
 }
 
+// A smaller original index wins a tie in opponent score order. On the
+// unvisited suffix the score comes first, then the full opponent order.
+priv fn earlier(cells: [Cell], a: u64, b: u64, by_score: bool) -> bool {
+    if by_score && cells[a].score != cells[b].score { return cells[a].score > cells[b].score }
+    if cells[a].op_score != cells[b].op_score { return cells[a].op_score > cells[b].op_score }
+    a < b
+}
+
+priv fn keep_five(mut picks: Vec<u64>, cells: [Cell], j: u64, by_score: bool) {
+    if picks.len() == 5 && !earlier(cells, j, picks[4], by_score) { return }
+    if picks.len() < 5 { picks.push(j) }
+    let i = picks.len() - 1
+    while i > 0 && earlier(cells, j, picks[i - 1], by_score) {
+        picks[i] = picks[i - 1]
+        i -= 1
+    }
+    picks[i] = j
+}
+
+priv fn selected_matches(ids: [str], cells: [Cell], picks: [u64], keep: bool, mut out: Vec<Matchup>) {
+    for j in picks {
+        if out.len() == 5 { break }
+        out.push(Matchup { opponent: ids[j].clone(), rating: cells[j].rating,
+            op_rating: if keep { .Some(cells[j].opponent) } else { .None } })
+    }
+}
+
+// The fifth loss marks the end of the counter search. Every earlier
+// win precedes every later win, even when its own score is lower.
+priv fn key_matchups(ids: [str], cells: [Cell], bidoof: bool) -> (Vec<Matchup>, Vec<Matchup>) {
+    let losses: Vec<u64> = Vec.with_capacity(5)
+    for j in 0..cells.len() {
+        if cells[j].op_score.is_nan() || cells[j].score.is_nan() { return sorted_matchups(ids, cells, bidoof) }
+        if bidoof || cells[j].rating < 500 { keep_five(mut losses, cells, j, false) }
+    }
+    let visited: Vec<u64> = Vec.with_capacity(5)
+    let rest: Vec<u64> = Vec.with_capacity(5)
+    for j in 0..cells.len() {
+        if !bidoof && cells[j].rating <= 500 { continue }
+        if losses.len() < 5 || !earlier(cells, losses[4], j, false) {
+            keep_five(mut visited, cells, j, false)
+        } else if visited.len() < 5 { keep_five(mut rest, cells, j, true) }
+    }
+    let counters: Vec<Matchup> = Vec.with_capacity(5)
+    let wins: Vec<Matchup> = Vec.with_capacity(5)
+    selected_matches(ids, cells, losses, false, mut counters)
+    selected_matches(ids, cells, visited, false, mut wins)
+    selected_matches(ids, cells, rest, true, mut wins)
+    counters.sort_by { a, b => a.rating.cmp(b.rating) }
+    wins.sort_by { a, b => b.rating.cmp(a.rating) }
+    (move wins, move counters)
+}
+
 test "rank cutoff reads the row at the target column" {
     let cells: Vec<Cell> = [
         Cell { rating: 600, adjusted: 600.0, opponent: 400, op_adjusted: 400.0 },
         Cell { rating: 400, adjusted: 400.0, opponent: 600, op_adjusted: 600.0 },
     ]
-    assert score_line(0, mut cells, [1, 2], [1.0, 1.0], [10.0, 1000.0, 1000.0], 1000.0, 0, false) == 1000.0
-    assert score_line(0, mut cells, [1, 2], [1.0, 1.0], [1000.0, 1000.0, 1000.0], 1000.0, 0, false) == 500.0
-    let inf = score_line(0, mut cells, [1, 2], [1.0, 1.0], [10.0, 10.0, 1000.0], 1000.0, 0, false)
+    assert score_line(0, mut cells, score_columns([1, 2], [1.0, 1.0], [10.0, 1000.0, 1000.0], 0, true), false, true) == 1000.0
+    assert score_line(0, mut cells, score_columns([1, 2], [1.0, 1.0], [1000.0, 1000.0, 1000.0], 0, true), false, true) == 500.0
+    let inf = score_line(0, mut cells, score_columns([1, 2], [1.0, 1.0], [10.0, 10.0, 1000.0], 0, true), false, true)
     assert inf.is_infinite()
-    assert score_line(0, mut cells, [1, 2], [1.0, 1.0], [inf, inf, inf], inf, 1, false) == 500.0
+    assert score_line(0, mut cells, score_columns([1, 2], [1.0, 1.0], [inf, inf, inf], 1, true), false, true) == 500.0
     assert scaled_score(500.0, inf) == 0.0 && scaled_score(inf, inf).is_nan()
 }
 
@@ -137,7 +232,7 @@ test "missing scores partition the stable ranking" {
 }
 
 priv fn pool_usage(g: Game, pool: [u64], totals: [f64], offset: u64) -> Vec<MoveUse> {
-    let list: Vec<MoveUse> = []
+    let list: Vec<MoveUse> = Vec.with_capacity(pool.len())
     for i in 0..pool.len() {
         let v = totals[offset + i]
         list.push(MoveUse { id: g.data.moves[pool[i]].id.clone(), uses: if v.is_nan() { .None } else { .Some(v) } })
@@ -154,11 +249,12 @@ priv fn totals_out(g: Game, p: Fighter, totals: [f64]) -> MoveUsage {
     }
 }
 
-priv fn rank_moveset(g: Game, p: Fighter, id: str, overrides: [Override]) -> (Vec<str>, bool) fails { Invalid } {
-    let first = p.charged_slot(0) ?? fail Invalid { reason: "ranker: $id: no fast move or first charged move" }
+priv fn rank_moveset(g: Game, p: RankReadout, id: str, overrides: [Override]) -> (Vec<str>, bool) fails { Invalid } {
+    if !p.fast_selected { fail Invalid { reason: "ranker: $id: no fast move or first charged move" } }
+    let first = p.charged.get(0) ?? fail Invalid { reason: "ranker: $id: no fast move or first charged move" }
     let ids: Vec<str> = [g.data.moves[p.fast].id.clone(), g.data.moves[first].id.clone(), "none"]
-    if p.charged_slot(1) is .Some(second) { ids[2] = g.data.moves[second].id.clone() }
-    if p.charged_slot(2) is .Some(third) { ids.push(g.data.moves[third].id.clone()) }
+    if p.charged.get(1) is .Some(second) { ids[2] = g.data.moves[second].id.clone() }
+    if p.charged.get(2) is .Some(third) { ids.push(g.data.moves[third].id.clone()) }
     let array = false
     for entry in overrides {
         if entry.id != id { continue }
@@ -185,18 +281,18 @@ priv fn rank_moveset(g: Game, p: Fighter, id: str, overrides: [Override]) -> (Ve
 // A pass reads one immutable score vector and writes to disjoint runs of
 // rows. The next pass can read the results only after all runs finish.
 priv fn score_pass(mut lines: [RankLine], targets: [u64], weights: [f64], prior: [f64],
-                   pass: u64, switches: bool, width: u64) needs { std.tasks.Tasks } {
-    let high = best_score(prior)
+                   pass: u64, switches: bool, width: u64, final_pass: bool) needs { std.tasks.Tasks } {
+    let columns = score_columns(targets, weights, prior, pass, final_pass)
     std.tasks.par_for_chunks_mut(mut lines, width, |part: u64, mut chunk: [RankLine]| -> () {
         for j in 0..chunk.len() {
             let i = part * width + j
-            let value = score_line(i, mut chunk[j].cells, targets, weights, prior, high, pass, switches)
+            let value = score_line(i, mut chunk[j].cells, columns, switches, final_pass)
             chunk[j].next_score = value
         }
     })
 }
 
-priv fn finish_lines(g: Game, team: [Fighter], shape: RankShape, lines: [RankLine], reads: [Fighter],
+priv fn finish_lines(g: Game, team: [Fighter], shape: RankShape, lines: [RankLine], reads: [RankReadout],
                      names: [str], chargers: bool, bidoof: bool, overrides: [Override],
                      start: u64, end: u64) -> Vec<Row> fails { Invalid } {
     let rows: Vec<Row> = Vec.with_capacity(end - start)
@@ -216,7 +312,7 @@ priv fn finish_lines(g: Game, team: [Fighter], shape: RankShape, lines: [RankLin
 
 // Collect each run in list order. This selects the same first error and
 // preserves the order of rows tied on score at every worker count.
-priv fn final_rows(g: Game, team: [Fighter], shape: RankShape, lines: [RankLine], reads: [Fighter],
+priv fn final_rows(g: Game, team: [Fighter], shape: RankShape, lines: [RankLine], reads: [RankReadout],
                    names: [str], chargers: bool, bidoof: bool, overrides: [Override],
                    width: u64) -> Vec<Row> needs { std.tasks.Tasks } fails { Invalid } {
     let runs = (lines.len() - 1) / width + 1
@@ -236,22 +332,24 @@ priv fn final_rows(g: Game, team: [Fighter], shape: RankShape, lines: [RankLine]
 }
 
 priv fn finish_scenario(g: Game, team: [Fighter], targets: [u64], shape: RankShape,
-                        mut board: RankBoard, mut reads: Vec<Fighter>, sc: Scenario, cup: str,
+                        mut board: RankBoard, mut reads: Vec<RankReadout>, sc: Scenario, cup: str,
                         overrides: [Override], matrix_enabled: bool, workers: u64) -> ScenarioResult needs { std.tasks.Tasks } fails { Invalid } {
     if team.is_empty() { fail Invalid { reason: "ranker: empty pokemon list" } }
     let matrix = Matrix {}
     if matrix_enabled {
         matrix.rows = shape.ids.clone()
         matrix.cols = shape.cols.clone()
+        matrix.ratings = Vec.with_capacity(team.len())
     }
-    let scores: Vec<f64> = []
-    let names: Vec<str> = []
+    let scores: Vec<f64> = Vec.with_capacity(team.len())
+    let names: Vec<str> = Vec.with_capacity(team.len())
     for i in 0..team.len() {
+        names.push(board.lines[i].start.take() ?? reads[i].name.clone())
+        let last = board.lines[i].last.take()
+        if move last is .Some(p) { reads[i] = move p }
         let line = board.lines[i]
-        names.push(line.start.clone() ?? reads[i].name.clone())
-        if line.last is .Some(p) { reads[i] = p.clone() }
         if matrix_enabled {
-            let ratings: Vec<i64> = []
+            let ratings: Vec<i64> = Vec.with_capacity(line.cells.len())
             for c in line.cells { ratings.push(c.rating) }
             matrix.ratings.push(move ratings)
         }
@@ -260,15 +358,16 @@ priv fn finish_scenario(g: Game, team: [Fighter], targets: [u64], shape: RankSha
     let passes: u64 = if cup == "custom" { 7 } else { 1 }
     let width = (team.len() - 1) / workers + 1
     for pass in 0..passes {
-        score_pass(mut board.lines.view_of_mut(), targets, shape.weights, scores, pass, sc.slug == "switches", width)
+        score_pass(mut board.lines.view_of_mut(), targets, shape.weights, scores, pass, sc.slug == "switches", width, pass + 1 == passes)
         for i in 0..team.len() { scores[i] = board.lines[i].next_score }
     }
     let rows = final_rows(g, team, shape, board.lines, reads, names, sc.slug == "chargers", cup == "bidoof", overrides, width)?
+    board.lines.clear()
     for i in 0..team.len() { scores[i] = rows[i].score }
     let order = rank_indices(team.len())
     sort_scores(mut order, 0, scores)
     let high = scores[order[0]]
-    let result = ScenarioResult { slug: sc.slug.clone(), entries: [] }
+    let result = ScenarioResult { slug: sc.slug.clone(), entries: Vec.with_capacity(team.len()) }
     if matrix_enabled { result.matrix = .Some(move matrix) }
     for i in order {
         let row = std.mem.replace(mut rows[i], Row { id: "", name: "", rating: 0, moveset: [], score: 0.0 })

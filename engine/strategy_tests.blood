@@ -36,19 +36,21 @@ test "the move timing rule counts queued fast moves and refreshes both damage li
         reset_active(g, mut a, d)
         reset_active(g, mut d, a)
         let ttl = TurnsToLive {}
+        let table = DamageTable {}
         let values = decision_values(a, d)
-        assert optimize_timing(g, a, d, ttl, mut values)
+        assert optimize_timing(g, a, d, ttl, mut values, mut table)
         a.queued_fast_moves = 1
         values.own[0] = 0
         values.opponent[0] = 0
-        assert !optimize_timing(g, a, d, ttl, mut values)
+        assert !optimize_timing(g, a, d, ttl, mut values, mut table)
         assert values.own[0] == charge_hit(g, a, d, 0)
         assert values.opponent[0] == charge_hit(g, d, a, 0)
         a.hp = d.active.fast_damage
         d.cooldown = 1000
-        assert turns_to_live(g, a, d).turns == 1.0
+        let planning = Planning {}
+        assert turns_to_live(g, a, d, mut planning.stack, mut table).turns == 1.0
         d.hp = a.active.fast_damage
-        assert turns_to_live(g, a, d).turns == 2.0
+        assert turns_to_live(g, a, d, mut planning.stack, mut table).turns == 2.0
     }
 }
 
@@ -61,19 +63,20 @@ test "a fast-only plan can use a boost and two self-debuffing moves can stack" {
         let d = side(fighter(g, "registeel", 1500, 50.0, false)?, 0, 0)
         reset_active(g, mut a, d)
         reset_active(g, mut d, a)
+        let table = DamageTable {}
         let values = decision_values(a, d)
         assert plan_boost(g, a) == .Some(1)
         // The efficiency rule prefers Power-Up Punch against Steel.
         assert a.active.dpe[0] > a.active.dpe[1]
-        assert select_from_plan(g, a, d, [], mut values) == 1
+        assert select_from_plan(g, a, d, [], mut values, mut table) == 1
         select_moveset(g, mut a.fighter, ["PSYCHO_CUT", "SUPER_POWER"])?
         reset_active(g, mut a, d)
         values = decision_values(a, d)
         d.shields = 1
         a.energy = 79
-        assert select_from_plan(g, a, d, [0], mut values) == 0
+        assert select_from_plan(g, a, d, [0], mut values, mut table) == 0
         a.energy = 80
-        assert select_from_plan(g, a, d, [0], mut values) == 1
+        assert select_from_plan(g, a, d, [0], mut values, mut table) == 1
     }
 }
 

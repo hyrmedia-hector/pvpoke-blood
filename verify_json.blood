@@ -1,24 +1,25 @@
 namespace pvpoke_cli.verify_json
 
 @derive(std.Json)
-priv struct Case { kind: str, bytes: Vec<u8>, error: str }
+priv struct Case { kind: str, bytes: Vec<u8>, error: str, output: str }
 
-priv fn load_case(c: Case) fails { pvpoke.JsonError, pvpoke.Invalid } {
+priv fn load_case(c: Case) -> str fails { pvpoke.JsonError, pvpoke.Invalid } {
     match c.kind {
         "master" => { let _ = pvpoke.parse(c.bytes)? },
         "rankings" => { let _ = pvpoke.rankings(c.bytes)? },
         "group" => { let _ = pvpoke.group(c.bytes)? },
         "overrides" => { let _ = pvpoke.overrides(c.bytes)? },
         "rows" => { let _ = pvpoke.ranking_rows(c.bytes)? },
-        "trim" => { let _ = pvpoke.trim_rankings(c.bytes)? },
+        "trim" => return pvpoke.trim_rankings(c.bytes)?,
         "rules" => { let _ = pvpoke.parse_team_rules("all", c.bytes)? },
         "archetypes" => { let _ = pvpoke.parse_archetypes(c.bytes)? },
         _ => { assert false },
     }
+    ""
 }
 
-priv fn diagnostic(c: Case) -> str {
-    load_case(c) catch {
+priv fn diagnostic(c: Case, mut output: str) -> str {
+    output = load_case(c) catch {
         pvpoke.JsonError { reason, line, column } => {
             if line > 0 { assert reason.ends_with(" at line $line column $column") }
             return reason
@@ -36,18 +37,21 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad } {
         let count = 0u64
         let failed = 0u64
         let rejected = 0u64
+        let trimmed = 0u64
         for line in cases.lines() {
             if line.is_empty() { continue }
             let c = std.json.decode<Case>(line)?
-            let actual = diagnostic(c)
+            let output = ""
+            let actual = diagnostic(c, mut output)
             count += 1
             if !c.error.is_empty() { rejected += 1 }
-            if actual != c.error {
+            if c.kind == "trim" && c.error.is_empty() { trimmed += 1 }
+            if actual != c.error || output != c.output {
                 failed += 1
-                std.sys.Stdio.eprintln("${c.kind} ${std.json.encode(c)}\nRust   ${c.error}\nBlood  $actual")
+                std.sys.Stdio.eprintln("${c.kind} ${std.json.encode(c)}\nRust   ${c.error}${c.output}\nBlood  $actual$output")
             }
         }
-        std.sys.Stdio.write_out("${count - failed} of $count JSON reads match Rust ($rejected diagnostics).\n")?
-        if failed == 0 && rejected > 0 { 0 } else { 1 }
+        std.sys.Stdio.write_out("${count - failed} of $count JSON reads match Rust ($rejected diagnostics, $trimmed trimmed outputs).\n")?
+        if failed == 0 && rejected > 0 && trimmed > 0 { 0 } else { 1 }
     }
 }

@@ -112,6 +112,8 @@ priv struct SpeciesFile {
 }
 
 pub struct Species {
+    type_ids: [u64; 2] = [NUM_TYPES; 2],
+    type_eff: [f64; 18] = [1.0; 18],
     pub id: str,
     pub name: str,
     pub dex_value: i64 = 0,
@@ -187,6 +189,8 @@ priv fn decode_species(move r: SpeciesFile) -> Species fails { std.json.Bad } {
     let form: Option<FormChange> = .None
     if r.form_change is .Some(f) { form = .Some(decode_form(f)?) }
     Species {
+        type_ids: [type_index(r.types[0]) ?? NUM_TYPES, type_index(r.types[1]) ?? NUM_TYPES],
+        type_eff: effectiveness_table(r.types),
         id: move r.species_id, name: move r.species_name, dex_value: r.dex,
         alias_id: move r.alias_id, original_form_id: move r.original_form_id,
         base: r.base_stats, types: move r.types, fast: move r.fast_moves, charged: move r.charged_moves,

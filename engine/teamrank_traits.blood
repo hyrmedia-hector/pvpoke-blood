@@ -61,7 +61,7 @@ priv fn TraitPressure.charged(q: TraitPressure, s: Species, m: Move, eff: f64) -
 priv fn one_charged_type(g: Game, p: Fighter) -> bool fails { Invalid } {
     let .Some(second) = p.charged_slot(1) else { return true }
     if p.slot_count() != 2 { return false }
-    let .Some(first) = p.charged_slot(0) else { fail Invalid { reason: "a required charged move slot is empty" } }
+    let .Some(first) = p.charged_slot(0) else { fail Invalid { reason: "teamranker: a required charged move slot is empty" } }
     move_type(g, p, g.data.moves[first]) == move_type(g, p, g.data.moves[second])
 }
 
@@ -87,7 +87,7 @@ priv fn coverage_traits(g: Game, mut t: Traits, p: Fighter, q: TraitPressure) fa
     if resisted == 0 && super_effective >= 5 && power >= 200.0 {
         t.pros.push("Flexible")
         if one { t.cons.push("Inflexible") }
-    } else if one || (resisted >= 2 && power <= 240.0 && g.data.pokemon[p.original].id != "mew") {
+    } else if one || (resisted >= 2 && power <= 240.0 && p.species_id(g) != "mew") {
         t.cons.push("Inflexible")
     }
 }
@@ -99,7 +99,7 @@ priv fn pressure_traits(g: Game, mut t: Traits, p: Fighter, q: TraitPressure, be
     if dpt >= 4.0 { t.pros.push("Fast Move Pressure") }
     else if dpt <= 2.0 { t.cons.push("Low Fast Move Pressure") }
     let shield = q.charged(s, best, 1.0)
-    if shield >= 210.0 || g.data.pokemon[p.original].id == "aegislash_shield" { t.pros.push("Shield Pressure") }
+    if shield >= 210.0 || p.species_id(g) == "aegislash_shield" { t.pros.push("Shield Pressure") }
     else if shield <= 150.0 { t.cons.push("Low Shield Pressure") }
 }
 
@@ -141,7 +141,7 @@ priv fn move_traits(g: Game, mut t: Traits, a: Side, driven: bool) {
 // A duplicate species uses the last entry for traits. Move selection uses the first.
 pub fn generate_traits(g: Game, p: Fighter, cp: i64, entries: [Entry]) -> Traits fails { Invalid } {
     let fast = g.data.moves[team_fast(g, p)?]
-    if p.count == 0 { fail Invalid { reason: "a required charged move slot is empty" } }
+    if p.count == 0 { fail Invalid { reason: "teamranker: a required charged move slot is empty" } }
     let a = side(p, 0, 0)
     reset_neutral(g, mut a)
     let fastest = p.pre_auto_fastest ?? p.charged[a.active.fastest]
@@ -160,7 +160,7 @@ pub fn generate_traits(g: Game, p: Fighter, cp: i64, entries: [Entry]) -> Traits
     let i = entries.len()
     while i > 0 {
         i -= 1
-        if entries[i].id != g.data.pokemon[p.original].id { continue }
+        if entries[i].id != p.species_id(g) { continue }
         let scores = entries[i].scores
         if driven && ((scores.len() > 2 && scores[2] >= 90.0) || (scores.len() > 3 && scores[3] >= 90.0)) {
             t.pros.push("Dynamic")
@@ -210,7 +210,7 @@ pub fn Similarity.calculate(
 ) -> f64 fails { Invalid } {
     if index >= list.len() { fail Invalid { reason: "unknown candidate index $index" } }
     let p = list[index]
-    if strip_first(g.data.pokemon[p.original].id, "_shadow") == strip_first(g.data.pokemon[own.original].id, "_shadow") { return -1.0 }
+    if strip_first(p.species_id(g).to_owned(), "_shadow") == strip_first(own.species_id(g).to_owned(), "_shadow") { return -1.0 }
     let score: f64 = 0.0
     for element in g.data.pokemon[p.species].types {
         if element != "none" && g.data.pokemon[own.species].types.contains(element) { score += 400.0 }

@@ -34,15 +34,19 @@ pub struct Side {
 }
 
 pub fn side(p: Fighter, shields: i64, energy: i64) -> Side {
+    side_from_fighter(p.clone(), shields, energy)
+}
+
+priv fn side_from_fighter(move p: Fighter, shields: i64, energy: i64) -> Side {
     let hp = p.start_hp ?? p.stats.hp
     let e = std.num.min(energy, 100)
     Side {
-        fighter: p.clone(), hp, energy: e, shields,
+        hp, energy: e, shields,
         starting_hp: hp, start_energy: e, starting_shields: shields,
         attack: p.start_stat_buffs[0], defense: p.start_stat_buffs[1],
         start_attack: p.start_stat_buffs[0], start_defense: p.start_stat_buffs[1],
         cooldown: p.start_cooldown, start_cooldown: p.start_cooldown,
-        bait_shields: p.bait_shields, optimize_move_timing: p.optimize_move_timing,
+        bait_shields: p.bait_shields, optimize_move_timing: p.optimize_move_timing, fighter: move p,
     }
 }
 
@@ -111,6 +115,7 @@ pub struct Battle {
     pub decision_method: DecisionMethod = .Default,
     pub policy: Option<Policy> = .None,
     pub damage_table: DamageTable = DamageTable {},
+    planning: Planning = Planning {},
 }
 
 pub fn Battle.shared_slot(b: Battle) -> bool {

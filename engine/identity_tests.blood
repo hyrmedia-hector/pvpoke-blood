@@ -1,0 +1,112 @@
+namespace pvpoke
+
+test "the fighter and game master each remove only the first XL marker" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        assert g.pokemon_by_id("charizard_xl_xl").is_none()
+        let base = g.find("charizard")?
+        for id in ["charizard", "charizard_xl", "char_xlizard"] {
+            let p = new_fighter(g, id, 1500, 50.0)?
+            assert p.species_id(g) == "charizard" && p.original == base
+        }
+        let p = fighter(g, "charizard_xl_xl", 1500, 50.0, false)?
+        assert p.original == base && p.species_id(g) == "charizard_xl"
+        assert p.canonical_id(g) == "charizard_xl"
+        assert original_form_id(g, p) == "charizard"
+        assert p.alias_id(g) == "charizard"
+        let .Err(bad) = try new_fighter(g, "charizard_xl_xl_xl", 1500, 50.0) else { assert false; return }
+        assert bad.reason == "pokemon: charizard_xl_xl not found"
+        let .Err(missing) = try fighter(g, "missing_xl", 1500, 50.0, false) else { assert false; return }
+        assert missing.reason == "pokemon: missing not found"
+        let .Err(roster_error) = try list_exclusions(g, g.cup("all")?, 1500, ListOptions {}, "missing_xl") else { assert false; return }
+        assert roster_error.reason == "roster: pokemon: missing not found"
+    }
+}
+
+test "constructor errors identify the missing required move in pool order" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let i = g.find("charizard")?
+        g.data.pokemon[i].fast.clear()
+        g.data.pokemon[i].charged.clear()
+        g.data.pokemon[i].level25 = 100
+        g.data.pokemon[i].tags = ["shadoweligible", "shadow"]
+        for id in ["SPLASH", "STRUGGLE", "RETURN", "FRUSTRATION"] {
+            let .Some(index) = g.moves.remove(id) else { assert false; return }
+            let .Err(e) = try new_fighter(g, "charizard", 1500, 50.0) else { assert false; return }
+            assert e.reason == "pokemon: move $id not found"
+            g.moves.insert(id.clone(), index)
+        }
+    }
+}
+
+test "a species alias keeps its identity for filters, recommendations and overrides" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let alias = g.data.pokemon[g.find("charizard")?].clone()
+        alias.id = "charizard_xl_xl"
+        g.data.pokemon.push(move alias)
+        let cp = 1500i64
+        let cup = Cup { name: "custom", include: [Filter { kind: "id", strings: ["charizard_xl"] }] }
+        let edits: Vec<OverrideSet> = [OverrideSet { league: cp, cup: "custom", pokemon: [
+            Override { id: "charizard", weight: .Some(3.0) },
+            Override { id: "charizard_xl", weight: .Some(2.0) },
+        ] }]
+        let opts = ListOptions { include: cup.include.clone(), overrides: edits.clone() }
+        let team = filtered_list(g, cup, cp, opts)?
+        assert team.len() == 1 && team[0].species_id(g) == "charizard_xl"
+        assert team[0].weight == 2.0
+        let p = team[0].clone()
+        select_recommended_moveset(g, mut p, .Some([
+            Entry { id: "charizard", score: 11.0 },
+            Entry { id: "charizard_xl", score: 12.0, moveset: ["FIRE_SPIN", "BLAST_BURN"] },
+        ]))?
+        assert p.overall == 12.0 && std.text.join(moveset(g, p), ",") == "FIRE_SPIN,BLAST_BURN"
+        let cfg = Config { cp, cup, species: .Some(["charizard_xl"]), ranking_data: .Some([]), overrides: edits }
+        assert std.text.join(pokemon_list(g, cfg)?, ",") == "charizard_xl"
+    }
+}
+
+test "move selection distinguishes missing, restricted and unknown IDs" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "charizard", 1500, 50.0, false)?
+        let initial = std.text.join(moveset(g, p), ",")
+        select_moveset(g, mut p, ["NOT_A_MOVE"])?
+        select_optional_moveset(g, mut p, .Some("NOT_A_MOVE"), .None)?
+        assert std.text.join(moveset(g, p), ",") == initial
+        let .Err(e) = try select_move(g, mut p, .Fast, "NOT_A_MOVE", 0, true) else { assert false; return }
+        assert e.reason == "pokemon: select an unknown move id"
+        select_move(g, mut p, .Charged, "NOT_A_MOVE", 2, true)?
+        let bad = Override { id: "charizard", fast: .Some("VINE_WHIP"), extra: ["NOT_A_MOVE"] }
+        let .Err(edit_error) = try apply_override(g, mut p, bad) else { assert false; return }
+        assert edit_error.reason == e.reason && std.text.join(moveset(g, p), ",") == initial
+        let .Err(list_error) = try prepare_ranked(g, ["charizard"], 1500, 50.0, [], [bad]) else { assert false; return }
+        assert list_error.reason == "roster: override charizard: pokemon: select an unknown move id"
+        select_moveset(g, mut p, ["VINE_WHIP"])?
+        assert p.count == 2 && g.data.moves[p.fast].id == "VINE_WHIP"
+        select_optional_moveset(g, mut p, .None, .Some([]))?
+        assert p.count == 1
+        let .Err(slot) = try select_moveset(g, mut p, ["FIRE_SPIN", "BLAST_BURN", "DRAGON_CLAW", "SURF", "ICE_BEAM"]) else { assert false; return }
+        assert slot.reason == "pokemon: charged slot 3 is past the third slot"
+        assert std.text.join(moveset(g, p), ",") == "FIRE_SPIN,BLAST_BURN,DRAGON_CLAW,SURF"
+    }
+}
+
+test "species flags follow form changes, name changes and direct form index writes" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "melmetal", 1500, 50.0, false)?
+        assert is_melmetal(g, side(p, 0, 0))
+        set_shadow_type(g, mut p, .Shadow)?
+        assert !is_melmetal(g, side(p, 0, 0))
+        set_shadow_type(g, mut p, .Normal)?
+        assert is_melmetal(g, side(p, 0, 0))
+        let bird = side(fighter(g, "cramorant", 1500, 50.0, false)?, 0, 0)
+        assert is_cramorant(g, bird) && is_cramorant_active(g, bird)
+        change_form(g, mut bird, "cramorant_gulping")?
+        assert is_cramorant(g, bird) && is_cramorant_gulp(g, bird) && !is_cramorant_active(g, bird)
+        bird.fighter.species = g.find("cramorant")?
+        assert is_cramorant_active(g, bird) && !is_cramorant_gulp(g, bird)
+    }
+}

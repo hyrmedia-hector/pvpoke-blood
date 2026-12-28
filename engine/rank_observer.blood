@@ -1,0 +1,24 @@
+namespace pvpoke
+
+// Workers and the caller can check cancellation at the same time.
+// Only the caller reports progress, in row and scenario order.
+pub trait RunObserver {
+    fn canceled(obs: Self) -> bool
+    fn progress(obs: Self, scenario: str, done: u64, total: u64)
+}
+
+@derive(Copy)
+priv struct NoRunObserver {}
+
+impl RunObserver for NoRunObserver {
+    fn canceled(obs: NoRunObserver) -> bool { false }
+    fn progress(obs: NoRunObserver, scenario: str, done: u64, total: u64) {}
+}
+
+pub fn run_with_observer<O: ?Discard + RunObserver + std.Shareable>(g: Game, cfg: Config, opt: RunOptions, obs: O) -> RunResult needs { std.tasks.Tasks } fails { Invalid } {
+    if obs.canceled() { fail Invalid { reason: "ranker: run canceled" } }
+    let s = setup(g, cfg)?
+    let lists = build_lists(g, s, cfg)?
+    rank_lists(obs, g, s, move lists, opt, false,
+        { => obs.canceled() }, { slug, done, total => obs.progress(slug, done, total) })?
+}

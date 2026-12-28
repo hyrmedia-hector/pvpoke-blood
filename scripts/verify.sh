@@ -40,7 +40,7 @@ if "$work/pvpoke" battle missing charizard > "$work/out" 2> "$work/err"; then
   echo "unexpected success for an unknown species" >&2
   exit 1
 fi
-grep -q 'unknown species missing' "$work/err"
+grep -q 'pokemon: missing not found' "$work/err"
 
 # The CLI must keep the full diagnostic from each file reader.
 printf '\357\273\277{\r\n"雪":,}' > "$work/bad.json"

@@ -2,7 +2,7 @@
 
 A [Blood](https://github.com/anomalyco/blood) library and command-line tool for Pokémon GO PvP battles, IVs, teams, and cup rankings. This fork starts at [pvpoke-rust 2419423](https://github.com/HYRMedia-LLC/pvpoke-rust/tree/2419423a84657426c4c47f61d2dabcf6bd6e3835). It uses the [PvPoke](https://github.com/pvpoke/pvpoke) game master in this repository.
 
-> **Experimental.** The Blood engine matches the pinned Rust results for all 19,200 Great League battles and all 280 ranking files. The checks also cover 14,040 varied battle cases, 150 seeded team battles, and 10,639 JSON inputs. See [verification](docs/verification.md) for the inputs and scope.
+> **Experimental.** The Blood engine matches the pinned Rust results for all 19,200 Great League battles and all 280 ranking files. The checks also cover 505,440 varied battle cases, 150 seeded team battles, 21,060 move usage cases, 116,260 IV spreads, and 10,647 JSON inputs. See [verification](docs/verification.md) for the inputs and scope.
 
 ## Run the example
 
@@ -45,6 +45,7 @@ Use `PVPOKE_DATA` to select another game master. For `rank` and `counters`, set 
 
 - [Use the Blood library](docs/library.md)
 - [Build, verify, and update the data](docs/verification.md)
+- [Compare release performance with Rust](docs/verification.md#compare-release-performance)
 - [Read the engine source](engine/)
 
 This independent port retains the [MIT license](LICENSE). Copyright © 2019 pvpoke.

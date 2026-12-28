@@ -107,7 +107,7 @@ pub fn Battle.random(mut b: Battle) -> f64 {
 }
 
 pub fn Battle.set_up_simulated_players(mut b: Battle, move players: [Player; 2], list_len: u64) fails { Invalid } {
-    if !b.players.is_empty() { fail Invalid { reason: "the battle is not new" } }
+    if !b.players.is_empty() { fail Invalid { reason: "battle: players: the battle is not new" } }
     for p in players {
         let player = p.clone()
         player.reset()

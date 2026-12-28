@@ -1,0 +1,44 @@
+namespace pvpoke
+
+// A list and its battle both expose the current sides. Copy into their existing
+// buffers so that a repeated matchup does not allocate new move pools.
+priv fn copy_pool(mut out: Vec<u64>, source: Vec<u64>) {
+    out.clear()
+    out.append_copy(source)
+}
+
+priv fn copy_fighter(mut dest: Fighter, source: Fighter) {
+    copy_pool(mut dest.fast_pool, source.fast_pool)
+    copy_pool(mut dest.charged_pool, source.charged_pool)
+    copy_pool(mut dest.extra_pool, source.extra_pool)
+    copy_pool(mut dest.forms, source.forms)
+    copy_pool(mut dest.form_moves, source.form_moves)
+    copy_pool(mut dest.custom_moves, source.custom_moves)
+    std.text.clear(mut dest.name)
+    dest.name.push(source.name)
+    std.text.clear(mut dest.lookup_alias)
+    dest.lookup_alias.push(source.lookup_alias)
+    dest = Fighter {
+        name: move dest.name, lookup_alias: move dest.lookup_alias,
+        fast_pool: move dest.fast_pool, charged_pool: move dest.charged_pool,
+        extra_pool: move dest.extra_pool, forms: move dest.forms,
+        form_moves: move dest.form_moves, custom_moves: move dest.custom_moves,
+        ..source
+    }
+}
+
+priv fn copy_side(mut dest: Side, source: Side) {
+    copy_fighter(mut dest.fighter, source.fighter)
+    dest = Side { fighter: move dest.fighter, active: source.active.clone(), ..source }
+}
+
+priv fn sync_shared_side(mut b: Battle) {
+    let copy = std.mem.replace(mut b.sides[0], vacant_side())
+    copy_side(mut copy, b.sides[1])
+    b.sides[0] = move copy
+}
+
+priv fn prepare_side(mut dest: Side, source: Fighter, shields: i64, energy: i64) {
+    copy_fighter(mut dest.fighter, source)
+    dest = side_from_fighter(move dest.fighter, shields, energy)
+}

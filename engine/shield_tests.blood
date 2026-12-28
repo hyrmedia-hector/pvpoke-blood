@@ -1,5 +1,20 @@
 namespace pvpoke
 
+priv fn would_shield(g: Game, a: Side, d: Side, slot: u64) -> bool {
+    let table = DamageTable {}
+    shield_decision(g, a, d, slot, mut table, false).protect
+}
+
+priv fn should_shield(g: Game, a: Side, d: Side, choice: i64) -> bool {
+    let table = DamageTable {}
+    should_shield_cached(g, a, d, choice, mut table, false)
+}
+
+priv fn random_shield(g: Game, a: Side, d: Side, choice: i64, draw: f64) -> bool {
+    let table = DamageTable {}
+    random_shield_cached(g, a, d, choice, draw, mut table, false)
+}
+
 test "shield prediction uses temporary stages and the current energy balance" {
     provide { std.sys.Host } {
         let g = load("data/gamemaster.json")?
@@ -131,7 +146,8 @@ test "an Attack drop can justify a shield even with weak fast damage" {
         d.hp = hit * 100 / 55
         if hit * 100 == d.hp * 55 { d.hp -= 1 }
         assert would_shield(g, a, d, 0)
-        assert shield_decision(g, a, d, 0).weight == 4.0
+        let table = DamageTable {}
+        assert shield_decision(g, a, d, 0, mut table, false).weight == 4.0
         d.hp += 1
         assert !would_shield(g, a, d, 0)
     }
@@ -234,5 +250,26 @@ test "random shields consume one draw even when the move forces a shield" {
         use_move_shielded(g, mut b, 0, .Charged(.Slot(0)), .None)?
         assert b.sides[1].hp == 1 && b.sides[1].shields == 0
         assert b.rng is .Some(rng) && rng.draws == 1
+    }
+}
+
+test "a shared slot applies both temporary stat changes when it predicts a shield" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "poliwag", 1500, 50.0, false)?
+        let members: Vec<Side> = [side(p, 2, 54)]
+        let b = Battle.new()
+        b.set_new_pokemon(g, mut members, 0, 0)?
+        b.set_new_pokemon(g, mut members, 0, 1)?
+        members[0].start_cooldown = 1500
+        members[0].bait_shields = 2
+        members[0].optimize_move_timing = true
+        b.decision_method = .Random
+        b.rng = .Some(Mulberry32.new(1920))
+        b.simulate(g, mut members)?
+        assert b.turns == 27 && b.duration == 51000
+        assert b.rng is .Some(rng) && rng.draws == 31
+        assert members[0].hp == 0 && members[0].energy == 39 && members[0].shields == 0
+        assert members[0].attack == -2 && members[0].defense == 0
     }
 }

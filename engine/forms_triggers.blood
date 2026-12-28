@@ -89,20 +89,51 @@ pub fn hp_form_change(g: Game, mut s: Side) -> Option<i64> fails { Invalid } {
     .Some(fc.animation_time)
 }
 
-pub fn is_mega(g: Game, s: Side) -> bool { g.data.pokemon[s.fighter.original].tags.contains("mega") }
-pub fn is_aegislash_shield(g: Game, s: Side) -> bool { g.data.pokemon[s.fighter.species].id == "aegislash_shield" }
-pub fn is_cramorant(g: Game, s: Side) -> bool { g.data.pokemon[s.fighter.original].id == "cramorant" }
-pub fn is_cramorant_active(g: Game, s: Side) -> bool { g.data.pokemon[s.fighter.species].id == "cramorant" }
-pub fn is_cramorant_gulp(g: Game, s: Side) -> bool {
-    let id = g.data.pokemon[s.fighter.species].id
-    id == "cramorant_gorging" || id == "cramorant_gulping"
-}
-pub fn is_minior_meteor(g: Game, s: Side) -> bool { g.data.pokemon[s.fighter.species].id == "minior_meteor" }
+// The battle loop checks these flags on every turn. Read tags, species
+// and names once at construction and after a change of form or name.
+priv const MEGA: u8 = 1
+priv const AEGISLASH_SHIELD: u8 = 2
+priv const CRAMORANT: u8 = 4
+priv const CRAMORANT_ACTIVE: u8 = 8
+priv const CRAMORANT_GULP: u8 = 16
+priv const MINIOR_METEOR: u8 = 32
+priv const MELMETAL: u8 = 64
+priv const CRESSELIA: u8 = 128
 
-priv fn species_named(g: Game, s: Side, name: str) -> bool {
-    if s.fighter.name.is_empty() { return g.data.pokemon[s.fighter.species].name == name }
-    s.fighter.name == name
+priv fn special_flags(g: Game, p: Fighter) -> u8 {
+    let flags: u8 = 0
+    if g.data.pokemon[p.original].tags.contains("mega") { flags |= MEGA }
+    if p.species_id(g) == "cramorant" { flags |= CRAMORANT }
+    let form = g.data.pokemon[p.species]
+    flags |= match form.id {
+        "aegislash_shield" => AEGISLASH_SHIELD,
+        "cramorant" => CRAMORANT_ACTIVE,
+        "cramorant_gorging" | "cramorant_gulping" => CRAMORANT_GULP,
+        "minior_meteor" => MINIOR_METEOR,
+        _ => 0,
+    }
+    let name = if p.name.is_empty() { form.name } else { p.name }
+    if name == "Melmetal" { flags |= MELMETAL }
+    if name == "Cresselia" { flags |= CRESSELIA }
+    flags
 }
 
-pub fn is_melmetal(g: Game, s: Side) -> bool { species_named(g, s, "Melmetal") }
-pub fn is_cresselia(g: Game, s: Side) -> bool { species_named(g, s, "Cresselia") }
+pub fn refresh_special(g: Game, mut p: Fighter) {
+    p.special = special_flags(g, p)
+    p.special_form = p.species
+}
+
+priv fn special(g: Game, p: Fighter, flag: u8) -> bool {
+    // A caller can change the public form index without calling change_form.
+    let bits = if p.special_form == p.species { p.special } else { special_flags(g, p) }
+    bits & flag != 0
+}
+
+pub fn is_mega(g: Game, s: Side) -> bool { special(g, s.fighter, MEGA) }
+pub fn is_aegislash_shield(g: Game, s: Side) -> bool { special(g, s.fighter, AEGISLASH_SHIELD) }
+pub fn is_cramorant(g: Game, s: Side) -> bool { special(g, s.fighter, CRAMORANT) }
+pub fn is_cramorant_active(g: Game, s: Side) -> bool { special(g, s.fighter, CRAMORANT_ACTIVE) }
+pub fn is_cramorant_gulp(g: Game, s: Side) -> bool { special(g, s.fighter, CRAMORANT_GULP) }
+pub fn is_minior_meteor(g: Game, s: Side) -> bool { special(g, s.fighter, MINIOR_METEOR) }
+pub fn is_melmetal(g: Game, s: Side) -> bool { special(g, s.fighter, MELMETAL) }
+pub fn is_cresselia(g: Game, s: Side) -> bool { special(g, s.fighter, CRESSELIA) }

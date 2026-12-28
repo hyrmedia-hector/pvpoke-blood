@@ -1,0 +1,74 @@
+namespace pvpoke
+
+priv struct ReadyRow {
+    index: u64,
+    outputs: Vec<PlayedRow>,
+}
+
+// Keep borrowed callbacks on their owner's thread. Check for cancellation before
+// each dispatch and each receive. A worker can take its next row as soon as
+// it finishes. Only the commit waits for the next row in reference order.
+priv fn collect_rows(shape: RankShape, plans: [RankPlan], targets: [u64], scenarios: [Scenario],
+                     workers: u64, observed: bool, jobs: std.sync.Channel<u64>, ready: std.sync.Channel<ReadyRow>,
+                     mut boards: Vec<RankBoard>, canceled: || -> bool,
+                     progress: |str, u64, u64| -> ()) -> u64 fails { Invalid } {
+    let n = shape.ids.len()
+    let inbox: Vec<Option<Vec<PlayedRow>>> = Vec.filled(n, .None)
+    let next = 0u64
+    let played = 0u64
+    let pending = 0u64
+    for i in 0..n {
+        while inbox[i].is_none() {
+            while observed && pending < workers && next < n {
+                if canceled() || jobs.send(next).is_err() { fail Invalid { reason: "ranker: run canceled" } }
+                pending += 1
+                next += 1
+            }
+            if canceled() { fail Invalid { reason: "ranker: run canceled" } }
+            let row = ready.recv() ?? fail Invalid { reason: "ranker: run canceled" }
+            if observed { pending -= 1 }
+            inbox[row.index] = .Some(move row.outputs)
+        }
+        let .Some(outputs) = std.mem.take(mut inbox[i]) else { fail Invalid { reason: "ranker: run canceled" } }
+        played += commit_outputs(shape, plans, targets, scenarios, i, move outputs, mut boards, progress)?
+    }
+    played
+}
+
+priv fn parallel_rows<O: ?Discard + RunObserver + std.Shareable>(obs: O, g: Game, team: [Fighter], targets: [u64], shape: RankShape, plans: [RankPlan],
+                      scenarios: [Scenario], auto: bool, workers: u64, observed: bool, mut boards: Vec<RankBoard>,
+                      canceled: || -> bool, progress: |str, u64, u64| -> ()) -> u64 needs { std.tasks.Tasks } fails { Invalid } {
+    // With a shared observer each worker claims a row and checks cancellation
+    // independently. Only borrowed closures require the jobs channel.
+    let next = std.sync.Atomic.new(0u64)
+    let jobs = std.sync.Channel.new<u64>(workers)
+    let ready = std.sync.Channel.unbounded<ReadyRow>()
+    let result = scope {
+        let producers = fork {
+            let _ = std.tasks.run_workers(workers) { _ =>
+                let worker = rank_worker(team)
+                loop {
+                    let i = if observed {
+                        if jobs.is_closed() { break }
+                        jobs.recv() ?? break
+                    } else { next.fetch_add(1, .Relaxed) }
+                    if i >= team.len() || obs.canceled() { break }
+                    let outputs = play_rank_job(g, team, targets, shape, plans, i, scenarios, auto, mut worker)
+                    if ready.send(ReadyRow { index: i, outputs: move outputs }).is_err() { break }
+                }
+            }
+            ready.close()
+        }
+        let status = try collect_rows(shape, plans, targets, scenarios, workers, observed, jobs, ready, mut boards, canceled, progress)
+        jobs.close()
+        ready.close()
+        producers.join_ok()
+        move status
+    }
+    let _ = std.sync.Channel.into_vec(move jobs)
+    let _ = std.sync.Channel.into_vec(move ready)
+    match result {
+        .Ok(value) => value,
+        .Err(e) => fail e,
+    }
+}

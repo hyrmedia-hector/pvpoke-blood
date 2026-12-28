@@ -1,13 +1,14 @@
 namespace pvpoke
 
 // Each charged move points to the preceding move. States with the same
-// opening sequence share its nodes. Keep the net debuff count in the state.
+// opening sequence share its nodes. Store the net debuff count once per node.
 @derive(Copy)
-priv struct SearchNode { slot: u64, parent: u64 }
+priv struct SearchNode { slot: u8, debuffs: i16, parent: u32 }
 
 priv struct PlanSearch {
     queue: SearchQueue = SearchQueue {},
     nodes: Vec<SearchNode> = [],
+    plan: Vec<u64> = [],
     best_finish: f64 = std.f64.INFINITY,
 }
 
@@ -15,8 +16,8 @@ priv struct PlanSearch {
 priv struct SearchMove {
     slot: u64 = 0,
     cost: f64 = 0.0,
-    attack_delta: i64 = 0,
-    debuff_delta: i64 = 0,
+    attack_delta: i32 = 0,
+    debuff_delta: i16 = 0,
     stackable: bool = false,
     melmetal_factor: f64 = 0.0,
 }
@@ -27,7 +28,7 @@ priv fn search_moves(g: Game, a: Side, d: Side) -> [SearchMove; 3] {
     for i in 0..a.fighter.count {
         if !a.active.debuff[i] { alternative = true }
     }
-    let melmetal = a.fighter.name == "Melmetal" && d.fighter.name == "Cresselia" && alternative
+    let melmetal = is_melmetal(g, a) && is_cresselia(g, d) && alternative
     for i in 0..a.fighter.count {
         let slot = a.active.order[i]
         let m = g.data.moves[a.fighter.charged[slot]]
@@ -42,10 +43,10 @@ priv fn search_moves(g: Game, a: Side, d: Side) -> [SearchMove; 3] {
         }
         if !a.active.marked[slot] && m.certain_buffs() {
             if m.target == "self" {
-                info.attack_delta = atk
+                info.attack_delta = atk.to_i32()
                 if atk + def > 0 { info.debuff_delta -= 1 }
             }
-            if m.target == "opponent" { info.attack_delta = -def }
+            if m.target == "opponent" { info.attack_delta = (-def).to_i32() }
         }
         if melmetal && debuff && def < 1 && atk < 4 {
             info.melmetal_factor = 1.0 + 4.0 / (4.0 - atk.to_f64())
@@ -61,18 +62,20 @@ priv struct SearchDamage {
     charged: [f64; 3] = [0.0, 0.0, 0.0],
 }
 
-priv fn search_damage(g: Game, a: Side, d: Side, attack: i64) -> SearchDamage {
-    let hit = SearchDamage { fast: damage_at(g, a, d, g.data.moves[a.fighter.fast], attack, d.defense).to_f64() }
+priv fn search_damage(g: Game, a: Side, d: Side, attack: i64, mut table: DamageTable) -> SearchDamage {
+    let hit = SearchDamage { fast: decision_damage_at(g, a, d, a.fighter.fast, attack, d.defense, mut table).to_f64() }
     for slot in 0..a.fighter.count {
-        hit.charged[slot] = damage_at(g, a, d, g.data.moves[a.fighter.charged[slot]], attack, d.defense).to_f64()
+        hit.charged[slot] = decision_damage_at(g, a, d, a.fighter.charged[slot], attack, d.defense, mut table).to_f64()
     }
     hit
 }
 
+@inline(always)
 priv fn search_in_time(search: PlanSearch, turn: f64) -> bool {
     search.queue.slow_only || turn <= search.best_finish || turn.is_nan()
 }
 
+@inline(always)
 priv fn search_insert(mut search: PlanSearch, state: SearchState, strict: bool) {
     if state.health <= 0.0 && state.turn < search.best_finish {
         search.best_finish = state.turn
@@ -83,45 +86,54 @@ priv fn search_insert(mut search: PlanSearch, state: SearchState, strict: bool) 
 @derive(Copy)
 priv struct SearchFast { gain: f64, duration: f64, damage: f64 }
 
+@inline(always)
 priv fn search_farm(mut search: PlanSearch, cur: SearchState, fast: SearchFast) {
     let count = (cur.health / fast.damage).ceil()
     let turn = cur.turn + count * fast.duration
     if search_in_time(search, turn) {
         let farmed = SearchState {
             turn, energy: cur.energy + fast.gain * count,
-            buffs: cur.buffs, moves: cur.moves, debuffs: cur.debuffs,
+            buffs: cur.buffs, moves: cur.moves,
         }
         search_insert(mut search, farmed, false)
     }
 }
 
+priv fn path_debuffs(nodes: [SearchNode], index: u32) -> i16 {
+    if index == SEARCH_END { 0 } else { nodes[index.to_u64()].debuffs }
+}
+
+@inline(always)
 priv fn search_charge(mut search: PlanSearch, cur: SearchState, m: SearchMove, turn: f64, energy: f64, health: f64, strict: bool) {
     let state = SearchState {
         turn, energy, health,
         buffs: cur.buffs + m.attack_delta,
-        debuffs: cur.debuffs + m.debuff_delta,
         shields: std.num.max(0, cur.shields - 1),
-        moves: search.nodes.len(),
+        moves: search.nodes.len().to_u32(),
     }
-    search.nodes.push(SearchNode { slot: m.slot, parent: cur.moves })
+    let debuffs = path_debuffs(search.nodes, cur.moves) + m.debuff_delta
+    search.nodes.push(SearchNode { slot: m.slot.to_u8(), debuffs, parent: cur.moves })
     search_insert(mut search, state, strict)
 }
 
+@inline(always)
 priv fn search_ready(mut search: PlanSearch, cur: SearchState, m: SearchMove, hit: f64) {
     let turn = cur.turn + 1.0
     if !search_in_time(search, turn) { return }
     let health = cur.health - hit
     let energy = cur.energy - m.cost
     let buffs = cur.buffs + m.attack_delta
-    let debuffs = cur.debuffs + m.debuff_delta
+    let nodes = search.nodes
+    let debuffs = path_debuffs(nodes, cur.moves) + m.debuff_delta
     let insert = dedup_search_turn(mut search.queue, turn, { q =>
         if q.health != health || q.buffs != buffs { .Keep }
-        else if q.energy == energy && q.debuffs > debuffs { .Drop }
+        else if q.energy == energy && path_debuffs(nodes, q.moves) > debuffs { .Drop }
         else { .Block }
     })
     if insert { search_charge(mut search, cur, m, turn, energy, health, false) }
 }
 
+@inline(always)
 priv fn search_later(mut search: PlanSearch, cur: SearchState, m: SearchMove, fast: SearchFast, hit: f64) {
     let count = ((m.cost - cur.energy) / fast.gain).ceil()
     let turn = cur.turn + count * fast.duration + 1.0
@@ -137,6 +149,7 @@ priv fn search_later(mut search: PlanSearch, cur: SearchState, m: SearchMove, fa
 }
 
 // Save energy for two moves before the first one lowers Attack.
+@inline(always)
 priv fn search_stack(mut search: PlanSearch, cur: SearchState, m: SearchMove, fast: SearchFast, hit: f64) {
     let ready = cur.energy >= m.cost
     let count = ((m.cost * 2.0 - cur.energy) / fast.gain).ceil()
@@ -148,46 +161,49 @@ priv fn search_stack(mut search: PlanSearch, cur: SearchState, m: SearchMove, fa
     search_charge(mut search, cur, m, turn, energy, health, !ready)
 }
 
-priv fn search_path(nodes: [SearchNode], last: u64) -> Vec<u64> {
+priv fn search_path(nodes: [SearchNode], last: u32, mut slots: Vec<u64>) {
     let index = last
-    let slots: Vec<u64> = []
     while index != SEARCH_END {
-        slots.push(nodes[index].slot)
-        index = nodes[index].parent
+        slots.push(nodes[index.to_u64()].slot.to_u64())
+        index = nodes[index.to_u64()].parent
     }
     slots.reverse()
-    move slots
 }
 
 // Return the charged slots of the first knockout in turn order. A fast-only
 // finish has an empty plan. A failed search leaves the finish turn intact.
-priv fn search_plan_with_turn(g: Game, a: Side, d: Side, mut finish: f64) -> Option<Vec<u64>> {
-    let search = PlanSearch {}
+@inline(never)
+priv fn search_plan(g: Game, a: Side, d: Side, mut finish: f64, mut search: PlanSearch, mut table: DamageTable) -> bool {
+    clear_search_queue(mut search.queue)
+    search.nodes.clear()
+    search.plan.clear()
+    search.best_finish = std.f64.INFINITY
     let infos = search_moves(g, a, d)
     let quick = g.data.moves[a.fighter.fast]
     let fast = SearchFast { gain: quick.gain.to_f64(), duration: turns(quick).to_f64(), damage: 0.0 }
     let initial_hp = d.hp.to_f64()
-    let now = SearchState { turn: 0.0, energy: a.energy.to_f64(), health: initial_hp, shields: d.shields }
+    let now = SearchState { turn: 0.0, energy: a.energy.to_f64(), health: initial_hp, shields: d.shields.to_i32() }
     queue_search_state(mut search.queue, now, false)
 
     // Search stages have a fixed cap. The attack stat itself uses the cap
     // from the game master and includes the stages from before the search.
     let damage_at: [Option<SearchDamage>; 9] = [.None; 9]
-    damage_at[4] = .Some(search_damage(g, a, d, a.attack))
+    damage_at[4] = .Some(search_damage(g, a, d, a.attack, mut table))
     for _ in 0..500u64 {
-        let .Some(cur) = pop_search_state(mut search.queue) else { return .None }
+        let .Some(cur) = pop_search_state(mut search.queue) else { return false }
         cur.buffs = std.num.clamp(cur.buffs, -4, 4)
         if cur.health <= 0.0 {
             finish = cur.turn
-            return .Some(search_path(search.nodes, cur.moves))
+            search_path(search.nodes, cur.moves, mut search.plan)
+            return true
         }
         let index = (cur.buffs + 4).to_u64()
         let damage = if damage_at[index] is .Some(hit) {
             hit
         } else {
             let cap = g.data.settings.max_buff_stages
-            let attack = std.num.clamp(a.attack + cur.buffs, -cap, cap)
-            let hit = search_damage(g, a, d, attack)
+            let attack = std.num.clamp(a.attack + cur.buffs.to_i64(), -cap, cap)
+            let hit = search_damage(g, a, d, attack, mut table)
             damage_at[index] = .Some(hit)
             hit
         }
@@ -210,5 +226,5 @@ priv fn search_plan_with_turn(g: Game, a: Side, d: Side, mut finish: f64) -> Opt
             if m.stackable { search_stack(mut search, cur, m, fast, shielded) }
         }
     }
-    .None
+    false
 }

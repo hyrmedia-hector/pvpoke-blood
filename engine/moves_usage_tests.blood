@@ -1,0 +1,72 @@
+namespace pvpoke
+
+// A worker has room for these pools and one alignment after the first call.
+@budget(max_heap_allocs: 0, runtime: true)
+priv fn repeat_rank_usage(g: Game, a: Side, d: Side, mut scratch: UsageScratch, mut values: Vec<f64>) fails { Invalid } {
+    for _ in 0..16 {
+        values.clear()
+        aligned_usage_into(g, a, d, 2.0, mut scratch, mut values)?
+    }
+}
+
+test "a worker reuses charged and fast usage lists across opponents" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = side(fighter(g, "swampert", 1500, 50.0, false)?, 0, 0)
+        let d = side(fighter(g, "koraidon", 1500, 50.0, false)?, 0, 0)
+        let scratch = UsageScratch {}
+        let values: Vec<f64> = []
+        aligned_usage_into(g, a, a, 1.0, mut scratch, mut values)?
+        assert values.len() == 8
+        a.attack = 1
+        d.defense = -2
+        repeat_rank_usage(g, a, d, mut scratch, mut values)?
+        assert values.len() == 8 && values[0] == 148.0
+        assert values[2] == 40.0 && values[5] == 68.0
+        assert a.active.fast_damage == 0 && a.attack == 1 && d.defense == -2
+        let c = side(fighter(g, "cramorant", 1500, 50.0, false)?, 0, 0)
+        battle_usage_into(g, c, d, 1.0, mut scratch)?
+        assert scratch.usage.extra.len() == 2
+        battle_usage_into(g, a, d, 1.0, mut scratch)?
+        assert scratch.usage.extra.is_empty() && scratch.usage.fast.len() == 2
+        assert scratch.usage.fast[0].uses == .Some(74.0)
+    }
+}
+
+test "move usage reports the Rust errors and clears prior results" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "swampert", 1500, 50.0, false)?
+        let dst = generate_move_usage(g, p, .None, 1.0)?
+        let empty = p.clone()
+        empty.fast_pool.clear()
+        let .Err(no_moves) = try auto_select_moves(g, mut empty, 2, .None) else { assert false; return }
+        assert no_moves.reason == "pokemon: move usage without a fast or charged move"
+        let _ = g.moves.remove("YAWN")
+        let .Err(no_yawn) = try generate_move_usage_into(g, p, .None, 1.0, mut dst) else { assert false; return }
+        assert no_yawn.reason == "pokemon: move usage needs the YAWN move"
+        assert dst.charged.is_empty() && dst.fast.is_empty()
+        p.charged_pool.clear()
+        let .Err(no_charged) = try generate_move_usage(g, p, .None, 1.0) else { assert false; return }
+        assert no_charged.reason == "pokemon: move usage with empty charged move pools"
+        let a = side(p, 0, 0)
+        let scratch = UsageScratch {}
+        let .Err(rank_error) = try discard_usage(g, a, a, mut scratch) else { assert false; return }
+        assert rank_error.reason == "ranker: swampert: pokemon: move usage with empty charged move pools"
+    }
+}
+
+test "usage template powers track edits to public move fields" {
+    let fast = build_move_template(MoveData { id: "F", element: "grass", gain: 4, cooldown: 1000 })
+    let charged = build_move_template(MoveData { id: "C", element: "grass", energy: 50 })
+    assert fast.usage_power.gain4 == 16.0 && charged.usage_power.cost4 == 6250000.0
+    fast.gain = 5
+    fast.cooldown = 1500
+    charged.energy = 40
+    let fresh = build_move_template(MoveData { id: "F", element: "grass", gain: 5, cooldown: 1500 })
+    let .Value(x) = fast_weight(fast, 10.0, charged, 20.0, 0.1, 1.0, false) else { assert false; return }
+    let .Value(y) = fast_weight(fresh, 10.0, charged, 20.0, 0.1, 1.0, false) else { assert false; return }
+    assert x == y
+    let .Value(z) = charged_weight(charged, 20.0, false) else { assert false; return }
+    assert z == 400.0 / 2560000.0
+}

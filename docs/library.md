@@ -34,7 +34,9 @@ pub fn play(text: str) -> i64 fails { pvpoke.Invalid, pvpoke.JsonError } {
 }
 ```
 
-The result is 89 for the included data. The last argument of `fighter` selects automatic moves when true. For a specific moveset, call `pvpoke.select_moveset(g, mut a, ["VINE_WHIP", "FRENZY_PLANT", "SLUDGE"])?` before you create the sides. The arguments after the fighter in `side` are the shield count and start energy. Call `start_hp` on a side to set its HP fraction.
+The result is 89 for the included data. The last argument of `fighter` selects automatic moves when true. For a specific moveset, call `pvpoke.select_moveset(g, mut a, ["VINE_WHIP", "FRENZY_PLANT", "SLUDGE"])?` before you create the sides. An empty list leaves the moves unchanged. If you supply only a fast move, the fighter keeps its charged moves. Use `select_optional_moveset` to supply the fast and charged moves separately. Use `select_checked_moveset` to validate the full list before you change the fighter.
+
+The arguments after the fighter in `side` are the shield count and start energy. Call `start_hp` on a side to set its HP fraction.
 
 Call `a.reset_for_battle(g, .Some(d))?` to restore side `a` and calculate move damage against side `d`. Use `a.reset(g, true, .Some(d))?` for a switch. Pass `.None` for neutral damage. Use `full_reset(g, mut a, .Some(d))?` to clear the start values and keep the starting shield count.
 
@@ -68,7 +70,11 @@ Use `parse_with_rules(text, .PvPRank)` for the PvPRank form rules. The default i
 
 ## Run the ranking pipeline
 
-Use `provide { std.sys.Host, std.tasks.PoolTasks }` at the entry point. Build a config with `sources_config(g, "fantasy", 1500, root)?`. The root is the PvPoke `src/data` directory. Call `run_pipeline(g, cfg, pvpoke.RunOptions { matrix: true, workers: 3 })?` to get the scenarios, matrices, overall rankings, and consistency rankings. A worker count of zero selects the default. Use `run_observed` with a cancellation check and a progress function to track the rows. See the [ranking driver](../verify_rank.blood) for a custom cup and JSON output.
+Use `provide { std.sys.Host, std.tasks.PoolTasks }` at the entry point. Build a config with `sources_config(g, "fantasy", 1500, root)?`. The root is the PvPoke `src/data` directory. Call `run_pipeline(g, cfg, pvpoke.RunOptions { matrix: true, workers: 3 })?` to get the scenarios, matrices, overall rankings, and consistency rankings. A worker count of zero selects the default. Use `run_observed` with a cancellation check and a progress function to track the rows. Both callbacks run on the caller so they can use local variables.
+
+For the Rust observer model, implement [RunObserver](../engine/rank_observer.blood) and call `run_with_observer`. Use shared, thread-safe state for the observer. Each worker checks for cancellation before it starts a row. The caller checks before setup, before each receive, and before each scenario score pass. The caller reports progress in row and scenario order. On a single-thread executor the caller runs the rows locally. A canceled run returns `ranker: run canceled`.
+
+See the [ranking driver](../verify_rank.blood) for a custom cup and JSON output.
 
 ## Run a training battle
 

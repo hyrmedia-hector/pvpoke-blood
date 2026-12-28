@@ -34,7 +34,7 @@ priv fn form_index(g: Game, p: Fighter, id: str) -> Option<u64> {
     for i in p.forms {
         if g.data.pokemon[i].id == id { return .Some(i) }
     }
-    g.species.lookup(id)
+    (try g.find(id)).ok()
 }
 
 pub fn scaled_battle_form(id: str) -> Option<str> {
@@ -76,19 +76,20 @@ pub fn form_stats(g: Game, p: Fighter, id: str) -> Option<FormStats> {
     let .Some(next) = form_index(g, p, id) else { return .None }
     let form = g.data.pokemon[next].base
     let own = g.data.pokemon[p.original]
+    let species = p.species_id(g)
     let level = p.stats.level
     let step: f64 = 1.0
     if g.rules == .PvPRank {
-        if scaled_battle_form(own.id) is .Some(scaled) && scaled == id {
+        if scaled_battle_form(species) is .Some(scaled) && scaled == id {
             let target = battle_form_step(level, max_form_level(p, own.base), max_form_level(p, form))
             return .Some(scaled_form_stats(p, form, level_multiplier(target)))
         }
-        if is_minior(own.id) && is_minior(id) {
+        if is_minior(species) && is_minior(id) {
             return .Some(scaled_form_stats(p, form, level_multiplier(level)))
         }
-        if own.id != id && id == "aegislash_shield" { level = form_level(id, level, p.limit) }
+        if species != id && id == "aegislash_shield" { level = form_level(id, level, p.limit) }
     } else {
-        if own.id != id { level = form_level(id, level, p.limit) }
+        if species != id { level = form_level(id, level, p.limit) }
         level = std.num.min(55.0, level)
         if g.data.pokemon[p.species].id == "minior_core" { step = 0.5 }
     }
@@ -141,6 +142,7 @@ priv fn apply_form(g: Game, mut s: Side, id: str) fails { Invalid } {
     let form = g.data.pokemon[next]
     s.fighter.name = form.name.clone()
     s.fighter.species = next
+    refresh_special(g, mut s.fighter)
     if form.form_change.is_some() { s.fighter.form_source = .Some(next) }
     if old.atk != form.base.atk || old.def != form.base.def || old.hp != form.base.hp {
         let .Some(stats) = form_stats(g, s.fighter, id) else { fail Invalid { reason: "pokemon: no stats for the new form at this CP" } }

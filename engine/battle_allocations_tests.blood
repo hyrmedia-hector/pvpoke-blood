@@ -1,0 +1,49 @@
+namespace pvpoke
+
+priv fn play_all_pairs(g: Game, mut b: Battle, mut pk: Vec<Side>) -> u64 fails { Invalid } {
+    let battles = 0u64
+    for sc in g.data.scenarios {
+        for i in 0..pk.len() {
+            for j in 0..pk.len() {
+                b.set_new_pokemon(g, mut pk, i, 0)?
+                b.set_new_pokemon(g, mut pk, j, 1)?
+                pk[i].set_shields(sc.shields[0])
+                pk[j].set_shields(sc.shields[1])
+                let energy = scenario_energy(g, pk[i].fighter, pk[j].fighter, [sc.energy[0], sc.energy[1]])
+                pk[i].start_energy = energy[0]
+                pk[j].start_energy = energy[1]
+                b.simulate(g, mut pk)?
+                battles += 1
+            }
+        }
+    }
+    battles
+}
+
+@budget(max_heap_allocs: 0, runtime: true)
+priv fn replay_all_pairs(g: Game, mut b: Battle, mut pk: Vec<Side>) -> u64 fails { Invalid } {
+    play_all_pairs(g, mut b, mut pk)?
+}
+
+test "a warm battle does not allocate across species, forms and scenarios" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let cfg = Config { cp: 1500, cup: g.cup("all")?, auto: true }
+        let every = pokemon(g, cfg)?
+        let pk: Vec<Side> = []
+        for i in 0..every.len() {
+            if i % 60 == 0 || current_form_change(g, every[i]).is_some() {
+                pk.push(side(every[i], 0, 0))
+            }
+        }
+        let b = Battle.new()
+        let count = play_all_pairs(g, mut b, mut pk)?
+        let initial = std.perf.heap_allocs()
+        let probe = std.Box.new(count)
+        assert std.perf.heap_allocs() > initial
+        let before = std.perf.heap_allocs()
+        let replayed = replay_all_pairs(g, mut b, mut pk)?
+        assert std.perf.heap_allocs() == before
+        assert count >= 1000 && replayed == probe.get()
+    }
+}

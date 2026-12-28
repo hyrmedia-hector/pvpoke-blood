@@ -120,6 +120,17 @@ priv fn validate_ai_battle(b: RealTimeBattle, spec: AiBattle) fails { Invalid } 
 }
 
 pub fn AiBattleRun.start<O: AiObserver>(g: Game, mut b: RealTimeBattle, archetypes: [Archetype], spec: AiBattle, move observer: O) -> AiBattleRun<O> fails { Invalid } {
+    start_ai_run(g, mut b, archetypes, spec, move observer) catch {
+        Invalid { reason, problems } => fail training_error(reason, move problems),
+    }
+}
+
+priv fn training_error(reason: str, move problems: Vec<str>) -> Invalid {
+    let message = if reason.starts_with("training: ") { reason.clone() } else { "training: $reason" }
+    Invalid { reason: move message, problems: move problems }
+}
+
+priv fn start_ai_run<O: AiObserver>(g: Game, mut b: RealTimeBattle, archetypes: [Archetype], spec: AiBattle, move observer: O) -> AiBattleRun<O> fails { Invalid } {
     validate_ai_battle(b, spec)?
     let ais = TrainingAi.new(archetypes, spec.levels, move observer)?
     let players = [Player.new(0), Player.new(1)]
@@ -146,7 +157,9 @@ pub fn AiBattleRun.start<O: AiObserver>(g: Game, mut b: RealTimeBattle, archetyp
 pub fn AiBattleRun.step<O: AiObserver>(mut run: AiBattleRun<O>, g: Game, mut b: RealTimeBattle) -> bool fails { Invalid } {
     if !b.pending() { return false }
     if run.next > run.max_time { fail Invalid { reason: "training: the AI battle did not end before the time cap" } }
-    b.run_until(g, run.next, mut run.ais)?
+    b.run_until(g, run.next, mut run.ais) catch {
+        Invalid { reason, problems } => fail training_error(reason, move problems),
+    }
     for k in 0..2u64 {
         if b.battle.slot(k) != run.slots[k] {
             run.slots[k] = b.battle.slot(k)

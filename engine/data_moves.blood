@@ -72,6 +72,8 @@ pub struct MoveData {
 
 // The game stores one template per move, in the order of the file.
 pub struct Move {
+    usage_power: UsagePower = UsagePower {},
+    type_id: u64 = NUM_TYPES,
     pub id: str,
     pub name: str = "",
     pub element: str,
@@ -150,6 +152,8 @@ pub fn build_move_template(m: MoveData) -> Move {
     let category = m.category ?? if m.gain > 0 { MoveCategory.Fast } else { MoveCategory.Charged }
     let method = m.damage_method ?? DamageMethod.Default
     let t = Move {
+        usage_power: usage_power(m),
+        type_id: type_index(m.element) ?? NUM_TYPES,
         id: m.id.clone(), name: m.name.clone(), element: m.element.clone(),
         abbreviation: move_abbreviation(m), archetype: m.archetype.clone(),
         category: if category == .Fast { "fast" } else { "charged" }, charged: category == .Charged,

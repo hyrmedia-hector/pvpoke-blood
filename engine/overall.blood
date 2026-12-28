@@ -18,7 +18,7 @@ pub struct OverallResult {
 // Keep full precision until the editor score has been applied.
 pub fn overall_score(sc: [f64; 5], steady: f64) -> f64 {
     let best = if sc[2].is_nan() || sc[3].is_nan() { std.f64.NAN } else { std.num.max(sc[2], sc[3]) }
-    let values: Vec<f64> = [sc[0], sc[1], best, sc[4]]
+    let values: [f64; 4] = [sc[0], sc[1], best, sc[4]]
     values.sort_by { a, b => higher_first(a, b) }
     let product = values[0].pow(12.0) * values[1].pow(6.0) * values[2].pow(4.0) * values[3].pow(2.0) * steady.pow(2.0)
     let result = product.pow(1.0 / 26.0)
@@ -31,42 +31,34 @@ priv fn sort_overall_moves(mut moves: Vec<MoveUse>) {
     moves.sort_by { a, b => higher_first(a.uses ?? 0.0, b.uses ?? 0.0) }
 }
 
-priv fn merge_categories(categories: [Vec<Row>]) -> Vec<Row> fails { Invalid } {
-    if categories.len() != OVERALL_CATEGORIES.len() {
-        fail Invalid { reason: "ranker: the scenario ranking did not give the five scenario rankings of the overall ranking" }
+// Sort indices only. The leads supply the output rows. All other
+// categories contribute just one score each in stable name order.
+priv fn merge_category(mut rows: Vec<Row>, cat: [Row], i: u64) fails { Invalid } {
+    if i > 0 && cat.len() != rows.len() {
+        fail Invalid { reason: "ranker: overall: ${OVERALL_CATEGORIES[i]} has ${cat.len()} entries, leads ${rows.len()}" }
     }
-    let rows = categories[0].clone()
-    rows.sort_by { a, b => std.text.cmp(a.name, b.name) }
-    for row in mut rows {
-        sort_overall_moves(mut row.moves.fast)
-        sort_overall_moves(mut row.moves.charged)
-        sort_overall_moves(mut row.moves.extra)
-        row.scores = [if row.has_score { row.score } else { std.f64.NAN }]
-        row.has_score = true
-        row.editor_score = .None
-        row.editor_notes = .None
-    }
-    // Pair rows by position after a stable sort by species name in each category.
-    for i in 1..categories.len() {
-        let cat = categories[i]
-        if cat.len() != rows.len() {
-            fail Invalid { reason: "ranker: overall: ${OVERALL_CATEGORIES[i]} has ${cat.len()} entries, leads ${rows.len()}" }
+    let order = rank_indices(cat.len())
+    order.sort_by { a, b => std.text.cmp(cat[a].name, cat[b].name) }
+    for j in 0..cat.len() {
+        let item = cat[order[j]]
+        if i == 0 {
+            let row = item.clone()
+            sort_overall_moves(mut row.moves.fast)
+            sort_overall_moves(mut row.moves.charged)
+            sort_overall_moves(mut row.moves.extra)
+            row.scores = Vec.with_capacity(6)
+            row.has_score = true
+            row.editor_score = .None
+            row.editor_notes = .None
+            rows.push(move row)
         }
-        let order = rank_indices(cat.len())
-        order.sort_by { a, b => std.text.cmp(cat[a].name, cat[b].name) }
-        for j in 0..rows.len() {
-            let item = cat[order[j]]
-            rows[j].scores.push(if item.has_score { item.score } else { std.f64.NAN })
-        }
+        rows[j].scores.push(if item.has_score { item.score } else { std.f64.NAN })
     }
-    move rows
 }
 
 priv fn overall_fighter(g: Game, row: Row, cp: i64, cap: f64) -> (Fighter, f64) fails { Invalid } {
-    if g.pokemon_by_id(row.id).is_none() {
-        fail Invalid { reason: "ranker: overall entry for unknown species ${row.id}" }
-    }
-    let p = initialized_fighter(g, row.id, cp, cap, true) catch {
+    let p = new_fighter(g, row.id, cp, cap) ?? fail Invalid { reason: "ranker: overall entry for unknown species ${row.id}" }
+    reinitialize(g, mut p, cp, cap, true, true) catch {
         Invalid { reason, .. } => fail Invalid { reason: "ranker: ${row.id}: $reason" }
     }
     let marks: Set<u64> = Set.new()
@@ -122,7 +114,7 @@ priv fn score_overall_rows(g: Game, mut rows: Vec<Row>, cp: i64, cap: f64, edits
     }
     for row in mut rows {
         let (p, steady) = overall_fighter(g, row, cp, cap)?
-        let id = g.data.pokemon[p.original].id
+        let id = p.species_id(g)
         let editor: Option<view Override> = if first.lookup(id) is .Some(i) { edits.get_view(i) } else { .None }
         finish_overall(mut row, p.stats, steady, editor)
     }
@@ -130,20 +122,33 @@ priv fn score_overall_rows(g: Game, mut rows: Vec<Row>, cp: i64, cap: f64, edits
 
 pub fn build_overall(g: Game, cup_name: str, cp: i64, categories: [Vec<Row>], overrides: [OverrideSet]) -> OverallResult fails { Invalid } {
     let cup = named_cup(g, cup_name)?
+    if categories.len() != OVERALL_CATEGORIES.len() {
+        fail Invalid { reason: "ranker: the scenario ranking did not give the five scenario rankings of the overall ranking" }
+    }
+    let rows: Vec<Row> = Vec.with_capacity(categories[0].len())
+    for i in 0..categories.len() { merge_category(mut rows, categories[i], i)? }
+    overall_from_rows(g, cup, cp, move rows, overrides)?
+}
+
+priv fn overall_from_rows(g: Game, cup: Cup, cp: i64, move rows: Vec<Row>,
+                          overrides: [OverrideSet]) -> OverallResult fails { Invalid } {
     let cap = cup.own_level_cap() ?? DEFAULT_LEVEL_CAP
     let set: Option<u64> = .None
     for i in 0..overrides.len() {
         if overrides[i].league == cp && overrides[i].cup == cup.name { set = .Some(i) }
     }
-    let rows = merge_categories(categories)?
     if set is .Some(i) {
         score_overall_rows(g, mut rows, cp, cap, overrides[i].pokemon)?
     } else { score_overall_rows(g, mut rows, cp, cap, [])? }
     rows.sort_by { a, b => higher_first(a.score, b.score) }
-    let by_consistency = rows.clone()
-    for row in mut by_consistency {
-        row.score = row.scores[5]
-        row.scores = []
+    let by_consistency: Vec<Row> = Vec.with_capacity(rows.len())
+    for row in rows {
+        by_consistency.push(Row {
+            id: row.id.clone(), name: row.name.clone(), rating: row.rating,
+            matchups: row.matchups.clone(), counters: row.counters.clone(), moves: row.moves.clone(),
+            moveset: row.moveset.clone(), fast_array: row.fast_array, score: row.scores[5],
+            editor_score: row.editor_score, editor_notes: row.editor_notes.clone(), stats: row.stats,
+        })
     }
     by_consistency.sort_by { a, b => higher_first(a.score, b.score) }
     OverallResult { overall: move rows, consistency: move by_consistency }

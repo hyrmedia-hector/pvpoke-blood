@@ -2,14 +2,14 @@ namespace pvpoke
 
 // Validate every move before selection. select_move ignores unknown IDs.
 pub fn apply_override(g: Game, mut p: Fighter, entry: Override) fails { Invalid } {
-    if entry.fast is .Some(id) { let _ = g.move_index(id)? }
+    if entry.fast is .Some(id) { let _ = selection_move(g, id)? }
     if entry.charged is .Some(ids) {
         for id in ids {
-            if id != "none" { let _ = g.move_index(id)? }
+            if id != "none" { let _ = selection_move(g, id)? }
         }
     }
     for id in entry.extra {
-        if id != "none" { let _ = g.move_index(id)? }
+        if id != "none" { let _ = selection_move(g, id)? }
     }
     select_optional_moveset(g, mut p, entry.fast, entry.charged)?
     if !entry.extra.is_empty() { select_extra_move(g, mut p, entry.extra[0])? }
@@ -19,7 +19,7 @@ pub fn apply_override(g: Game, mut p: Fighter, entry: Override) fails { Invalid 
 pub fn override_moveset(g: Game, mut p: Fighter, league: i64, cup: str, sets: [OverrideSet]) fails { Invalid } {
     for set in sets {
         if set.league == league && set.cup == cup {
-            if set.find(g.data.pokemon[p.original].id) is .Some(entry) { apply_override(g, mut p, entry)? }
+            if set.find(p.species_id(g)) is .Some(entry) { apply_override(g, mut p, entry)? }
             return
         }
     }
@@ -38,9 +38,12 @@ priv fn select_from_ranking(g: Game, mut p: Fighter, entry: Entry) fails { Inval
     if !usage.extra.is_empty() { select_extra_move(g, mut p, usage.extra[0].id)? }
 }
 
-priv fn prepare_members(
-    g: Game, ids: [str], cp: i64, cap: f64, ranking_data: Option<[Entry]>, edits: [Override],
-) -> Vec<Fighter> fails { Invalid } {
+priv struct RosterIndex {
+    ranked: Map<str, u64>,
+    forced: Map<str, u64>,
+}
+
+priv fn roster_index(ranking_data: Option<[Entry]>, edits: [Override]) -> RosterIndex {
     let ranked: Map<str, u64> = Map.new()
     if ranking_data is .Some(entries) {
         for i in 0..entries.len() {
@@ -51,30 +54,39 @@ priv fn prepare_members(
     for i in 0..edits.len() {
         if !forced.contains(edits[i].id) { forced.insert(edits[i].id.clone(), i) }
     }
+    RosterIndex { ranked: move ranked, forced: move forced }
+}
+
+priv fn prepare_member(index: RosterIndex, g: Game, mut p: Fighter,
+                       ranking_data: Option<[Entry]>, edits: [Override]) fails { Invalid } {
+    p.weight = 1.0
+    if ranking_data is .Some(entries) {
+        if index.ranked.lookup(p.species_id(g)) is .Some(i) {
+            select_from_ranking(g, mut p, entries[i]) catch {
+                Invalid { reason, .. } => fail Invalid { reason: "roster: ranking entry ${p.species_id(g)}: $reason" },
+            }
+        } else {
+            auto_select_moves(g, mut p, 2, .None) catch {
+                Invalid { reason, .. } => fail Invalid { reason: "roster: autoSelectMoves ${p.species_id(g)}: $reason" },
+            }
+        }
+    }
+    if index.forced.lookup(p.species_id(g)) is .Some(i) {
+        apply_override(g, mut p, edits[i]) catch {
+            Invalid { reason, .. } => fail Invalid { reason: "roster: override ${p.species_id(g)}: $reason" },
+        }
+    }
+}
+
+priv fn prepare_members(
+    g: Game, ids: [str], cp: i64, cap: f64, ranking_data: Option<[Entry]>, edits: [Override],
+) -> Vec<Fighter> fails { Invalid } {
+    let index = roster_index(ranking_data, edits)
     let team: Vec<Fighter> = Vec.with_capacity(ids.len())
     for id in ids {
-        let p = fighter(g, id, cp, cap, false) catch {
-            Invalid { reason, .. } => fail Invalid { reason: "roster: $reason" },
-        }
-        let species = g.data.pokemon[p.original].id
-        p.weight = 1.0
-        if ranking_data is .Some(entries) {
-            if ranked.lookup(species) is .Some(i) {
-                select_from_ranking(g, mut p, entries[i]) catch {
-                    Invalid { reason, .. } => fail Invalid { reason: "roster: ranking entry $species: $reason" },
-                }
-            } else {
-                auto_select_moves(g, mut p, 2, .None) catch {
-                    Invalid { reason, .. } => fail Invalid { reason: "roster: autoSelectMoves $species: $reason" },
-                }
-            }
-        }
-        if forced.lookup(species) is .Some(i) {
-            apply_override(g, mut p, edits[i]) catch {
-                Invalid { reason, .. } => fail Invalid { reason: "roster: override $species: $reason" },
-            }
-        }
-        team.push(p)
+        let p = roster_member(g, id, cp, cap)?
+        prepare_member(index, g, mut p, ranking_data, edits)?
+        team.push(move p)
     }
     move team
 }

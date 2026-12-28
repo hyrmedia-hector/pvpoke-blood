@@ -133,6 +133,8 @@ priv struct InputEntry {
 pub fn trim_rankings(text: [u8]) -> str fails { JsonError } {
     let entries = read_json<Vec<InputEntry>>(text, "Vec:InputEntry")?
     for e in mut entries {
+        trim_value(mut e.score)
+        for item in mut e.moveset { trim_value(mut item) }
         e.moves.fast.truncate(1)
         e.moves.charged.truncate(2)
         e.moves.extra.truncate(1)

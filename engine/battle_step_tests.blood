@@ -1,0 +1,128 @@
+namespace pvpoke
+
+test "silent fast moves preserve the observed damage, forms, draws and turn order" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        for id in ["aegislash_shield", "minior_core", "cramorant", "morpeko_full_belly", "medicham"] {
+            let full = battle_case(g, id, "charizard", 1, 0)?
+            full.rng = .Some(Mulberry32.new(123))
+            let quiet = full.clone()
+            quiet.observe = false
+            simulate(g, mut full)?
+            simulate(g, mut quiet)?
+            assert quiet.events.is_empty() && quiet.timeline.is_empty()
+            assert quiet.turns == full.turns && quiet.duration == full.duration
+            assert quiet.actions == full.actions && quiet.rng == full.rng
+            for i in 0..2u64 {
+                let a = quiet.sides[i]
+                let d = full.sides[i]
+                assert a.hp == d.hp && a.energy == d.energy && a.shields == d.shields
+                assert a.attack == d.attack && a.defense == d.defense
+                assert a.fainted_by_charged == d.fainted_by_charged
+                assert a.fighter.species == d.fighter.species && a.active.fast_damage == d.active.fast_damage
+            }
+        }
+    }
+}
+
+test "a silent fast move applies a buff and triggers a defender form at the same time" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "medicham", "minior_core", 0, 99)?
+        let index = b.sides[0].fighter.fast
+        g.data.moves[index].target = "self"
+        g.data.moves[index].buffs = [1, 0]
+        g.data.moves[index].apply_chance = 1.0
+        b.observe = false
+        b.rng = .Some(Mulberry32.new(10))
+        start_simulated(g, mut b)?
+        b.sides[1].hp = b.sides[1].fighter.stats.hp / 2
+        let attack = b.sides[0].attack
+        use_fast_move_silent(g, mut b, 0)?
+        assert b.sides[0].energy == 100 && b.sides[0].attack == attack + 1
+        assert b.sides[1].fighter.species == g.find("minior_core")?
+        assert b.round_form_animation && b.events.is_empty()
+        let .Some(rng) = b.rng else { assert false; return }
+        assert rng.draws == 1
+    }
+}
+
+test "the action pool and queues retain capacity across simulated battles" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "medicham", "charizard", 0, 0)?
+        b.observe = false
+        simulate(g, mut b)?
+        let capacity = [b.actions.cap(), b.queued.cap(), b.turn_actions.cap()]
+        assert capacity[0] >= 1024 && capacity[1] >= 16 && capacity[2] >= 16
+        let actions = b.actions.clone()
+        simulate(g, mut b)?
+        assert b.actions == actions
+        assert capacity == [b.actions.cap(), b.queued.cap(), b.turn_actions.cap()]
+    }
+}
+
+test "a previously valid charge costs no energy when it can no longer fire" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "medicham", "charizard", 0, 0)?
+        start_simulated(g, mut b)?
+        let index = new_action(mut b, .Charged(.Slot(0)), 0, 10)
+        b.actions[index].valid = true
+        b.turn_actions.push(index)
+        let obs = NoObserver {}
+        let cursor = 0u64
+        assert resolve_turn(g, mut b, .None, mut obs, mut cursor)?
+        assert b.actions[index].processed && b.round_charged_move_used == 0
+        assert b.sides[0].energy == 0 && b.sides[1].hp == b.sides[1].starting_hp
+        assert b.events.is_empty()
+    }
+}
+
+test "the queued missile goes before all remaining actions" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "cramorant", "medicham", 0, 0)?
+        start_simulated(g, mut b)?
+        b.sides[0].fighter.species = g.find("cramorant_gorging")?
+        for i in 0..3u64 {
+            let index = new_action(mut b, .Fast, i % 2, 0)
+            b.turn_actions.push(index)
+        }
+        b.action_index = 1
+        insert_missile(g, mut b, 0)
+        assert b.turn_actions == [0u64, 3, 1, 2]
+        assert b.actions[3].kind == .Charged(.Gulp(.Pikachu))
+    }
+}
+
+test "the random decision and knockout policy read the live shared slot" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "medicham", "medicham", 0, 100)?
+        b.slots = [.Some(0), .Some(0)]
+        start_simulated(g, mut b)?
+        // Slot one acts on the shared fighter. Slot zero still has the last snapshot.
+        b.sides[1].hp = 1
+        b.sides[1].defense = -4
+        b.policy = .Some(Policy { shield_mode: .Ko })
+        let m = g.data.moves[b.sides[1].fighter.charged[0]]
+        assert shield_policy(b, false, 1, m, 1)
+        let expected = damage(g, b.sides[1], b.sides[1], m)
+        let _ = decide_random_action(g, mut b, 1)
+        assert b.sides[1].active.charged_damage[0] == expected
+    }
+}
+
+test "an HP form event records the active name before the change" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "minior_core", "medicham", 0, 0)?
+        start_simulated(g, mut b)?
+        b.sides[0].fighter.name = "Meteor"
+        b.sides[0].hp = 1
+        hp_trigger(g, mut b, 0, false)?
+        assert b.events.len() == 1 && b.events[0].kind == "formChange"
+        assert b.events[0].values[0] is .Text(text) && text == "Meteor &rarr; Minior (Core)"
+    }
+}

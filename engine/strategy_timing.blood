@@ -33,9 +33,9 @@ priv fn outlasts(g: Game, d: Side, start: SurvivalState, horizon: i64, hit: i64)
 
 // Search the opponent's choices in depth-first order. Push a fast move last so
 // it runs first. Its first knockout ends the entire search.
-priv fn survival(g: Game, a: Side, d: Side) -> TurnsToLive {
+priv fn survival(g: Game, a: Side, d: Side, mut stack: Vec<SurvivalState>, mut table: DamageTable) -> TurnsToLive {
     let fast = g.data.moves[d.fighter.fast]
-    let hit = damage(g, d, a, fast)
+    let hit = decision_hit(g, d, a, d.fighter.fast, mut table)
     let duration = turns(g.data.moves[a.fighter.fast])
     let horizon = duration + if a.fighter.stats.atk < d.fighter.stats.atk { 1 } else { 0 }
     let start = SurvivalState { hp: a.hp, energy: d.energy, turn: d.cooldown / 500, shields: a.shields }
@@ -46,12 +46,14 @@ priv fn survival(g: Game, a: Side, d: Side) -> TurnsToLive {
     let ttl = TurnsToLive {}
     if outlasts(g, d, start, horizon, hit) { return ttl }
     let hits: [i64; 3] = [-1, -1, -1]
-    let stack: Vec<SurvivalState> = [start]
+    let fastest = if d.fighter.count > 0 { charge_cost(g, d, d.active.fastest) } else { 0i64 }
+    stack.clear()
+    stack.push(start)
     while !stack.is_empty() {
         let cur = stack.pop() ?? break
         if cur.shields != 0 {
             if d.fighter.count > 0 {
-                let cost = charge_cost(g, d, d.active.fastest)
+                let cost = fastest
                 if cur.energy >= cost && (cur.hp - 1 <= hit || cur.turn + 1 <= horizon) {
                     stack.push(SurvivalState { hp: cur.hp - 1, energy: cur.energy - cost, turn: cur.turn + 1, shields: cur.shields - 1 })
                 }
@@ -61,7 +63,7 @@ priv fn survival(g: Game, a: Side, d: Side) -> TurnsToLive {
                 let slot = d.active.order[i]
                 let cost = charge_cost(g, d, slot)
                 if cur.energy < cost { continue }
-                if hits[slot] < 0 { hits[slot] = charge_hit(g, d, a, slot) }
+                if hits[slot] < 0 { hits[slot] = cached_charge_hit(g, d, a, slot, mut table) }
                 if hits[slot] >= cur.hp {
                     ttl.record(cur.turn)
                     if a.fighter.stats.atk > d.fighter.stats.atk && fast.cooldown % g.data.moves[a.fighter.fast].cooldown == 0 {
@@ -84,8 +86,8 @@ priv fn survival(g: Game, a: Side, d: Side) -> TurnsToLive {
     ttl
 }
 
-priv fn turns_to_live(g: Game, a: Side, d: Side) -> TurnsToLive {
-    let ttl = survival(g, a, d)
+priv fn turns_to_live(g: Game, a: Side, d: Side, mut stack: Vec<SurvivalState>, mut table: DamageTable) -> TurnsToLive {
+    let ttl = survival(g, a, d, mut stack, mut table)
     let opp = g.data.moves[d.fighter.fast].cooldown
     let own = g.data.moves[a.fighter.fast].cooldown
     let hit = d.active.fast_damage
@@ -102,7 +104,7 @@ priv fn turns_to_live(g: Game, a: Side, d: Side) -> TurnsToLive {
 
 // Use cooldowns for alignment and turn counts for survival. The damage checks
 // update move values even when an earlier rule prevents a delay.
-priv fn optimize_timing(g: Game, a: Side, d: Side, ttl: TurnsToLive, mut values: DecisionValues) -> bool {
+priv fn optimize_timing(g: Game, a: Side, d: Side, ttl: TurnsToLive, mut values: DecisionValues, mut table: DamageTable) -> bool {
     let fast = g.data.moves[a.fighter.fast]
     let opposing = g.data.moves[d.fighter.fast]
     let own = fast.cooldown
@@ -119,8 +121,8 @@ priv fn optimize_timing(g: Game, a: Side, d: Side, ttl: TurnsToLive, mut values:
     if d.shields == 0 {
         for i in 0..a.fighter.count {
             let slot = a.active.order[i]
-            let hit = charge_hit(g, a, d, slot)
-            values.own[slot] = hit
+            let hit = cached_charge_hit(g, a, d, slot, mut table)
+            set_decision_hit(mut values, slot, hit, false)
             if a.energy >= charge_cost(g, a, slot) && hit >= d.hp {
                 wait = false
                 break
@@ -131,8 +133,8 @@ priv fn optimize_timing(g: Game, a: Side, d: Side, ttl: TurnsToLive, mut values:
         let slot = d.active.order[i]
         let needed = charge_cost(g, d, slot) - d.energy
         let moves = (needed.to_f64() / opposing.gain.to_f64()).ceil()
-        let hit = charge_hit(g, d, a, slot)
-        values.opponent[slot] = hit
+        let hit = cached_charge_hit(g, d, a, slot, mut table)
+        set_decision_hit(mut values, slot, hit, true)
         let total = (if a.shields > 0 { 1 } else { hit }) + incoming * (own / opp)
         if moves * turns(opposing).to_f64() + 1.0 <= turns(fast).to_f64() && total >= a.hp {
             wait = false

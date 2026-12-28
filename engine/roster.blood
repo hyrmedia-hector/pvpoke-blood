@@ -10,7 +10,7 @@ pub fn evolution(s: Species) -> i64 { s.evolution_stage() }
 pub fn charged_pool(s: Species, cp: i64) -> Vec<str> {
     let ids = s.charged.filter { id => id != "none" }
     if ids.is_empty() { ids.push("STRUGGLE") }
-    if s.tags.contains("shadoweligible") && s.level25 > 0 && s.level25 <= cp { ids.push("RETURN") }
+    if can_return(s, cp) { ids.push("RETURN") }
     if s.tags.contains("shadow") { ids.push("FRUSTRATION") }
     ids.sort()
     move ids
@@ -36,11 +36,11 @@ priv fn reads_move_pools(filters: [Filter]) -> bool {
     false
 }
 
-priv fn filter_hits(g: Game, s: Species, f: Filter, forms: bool, p: Option<view Fighter>) -> i64 {
+priv fn filter_hits(g: Game, s: Species, id: str, f: Filter, forms: bool, p: Option<view Fighter>) -> i64 {
     if raw_filter(f) {
         let decoded = parse_filter(std.json.encode(f)) ?? return 0
         decoded.values = "[]"
-        return filter_hits(g, s, decoded, forms, p)
+        return filter_hits(g, s, id, decoded, forms, p)
     }
     let n: i64 = 0
     match f.kind {
@@ -66,7 +66,7 @@ priv fn filter_hits(g: Game, s: Species, f: Filter, forms: bool, p: Option<view 
             }
         },
         "id" => {
-            if f.strings.contains(s.id) || (forms && f.strings.contains(base_id(s.id))) { return 1 }
+            if f.strings.contains(id) || (forms && f.strings.contains(base_id(id))) { return 1 }
         },
         "move" | "moveType" => {
             if p is .Some(built) {
@@ -84,12 +84,12 @@ priv fn filter_hits(g: Game, s: Species, f: Filter, forms: bool, p: Option<view 
 
 // A tag or move can contribute several matches. An explicit inclusion by ID
 // overrides all exclusions and can satisfy the other inclusion filters.
-priv fn passes_filters(g: Game, s: Species, cup: Cup, cp: i64, p: Option<view Fighter>) -> bool {
+priv fn passes_filters(g: Game, s: Species, id: str, cup: Cup, cp: i64, p: Option<view Fighter>) -> bool {
     let required = cup.include.len().to_i64()
     let count: i64 = 0
     for f in cup.include {
         if !f.leagues.is_empty() && !f.leagues.contains(cp) { required -= 1; continue }
-        let matches = filter_hits(g, s, f, f.shadows, p)
+        let matches = filter_hits(g, s, id, f, f.shadows, p)
         if f.kind == "id" {
             if matches > 0 { return true }
             if cup.include.len() > 1 { required -= 1 }
@@ -99,13 +99,13 @@ priv fn passes_filters(g: Game, s: Species, cup: Cup, cp: i64, p: Option<view Fi
     if count < required { return false }
     for f in cup.exclude {
         if !f.leagues.is_empty() && !f.leagues.contains(cp) { continue }
-        if filter_hits(g, s, f, true, p) > 0 { return false }
+        if filter_hits(g, s, id, f, true, p) > 0 { return false }
     }
     true
 }
 
-priv fn league_ban(g: Game, s: Species, cp: i64) -> bool {
-    cp < 2500 && g.data.banned.contains(s.id)
+priv fn league_ban(g: Game, id: str, cp: i64) -> bool {
+    cp < 2500 && g.data.banned.contains(id)
 }
 
 priv fn duplicate(g: Game, s: Species, cup: Cup, cp: i64) -> bool {
@@ -152,49 +152,75 @@ priv fn roster_member(g: Game, id: str, cp: i64, cap: f64) -> Fighter fails { In
 }
 
 pub fn exclusions(g: Game, s: Species, cup: Cup, cp: i64) -> Vec<str> fails { Invalid } {
-    exclusion_reasons(g, s, cup, cp, stat_floor(cp))?
+    exclusion_reasons(g, s.id, cup, cp, stat_floor(cp))?
 }
 
-priv fn exclusion_reasons(g: Game, s: Species, cup: Cup, cp: i64, minimum: f64) -> Vec<str> fails { Invalid } {
-    let p = roster_member(g, s.id, cp, cup.cap)?
+priv fn exclusion_reasons(g: Game, id: str, cup: Cup, cp: i64, minimum: f64) -> Vec<str> fails { Invalid } {
+    let p = roster_member(g, id, cp, cup.cap)?
     let data = g.data.pokemon[p.original]
     let reasons: Vec<str> = []
     if !data.released { reasons.push("Unreleased") }
-    if league_ban(g, data, cp) { reasons.push("LeagueBan") }
+    if league_ban(g, p.species_id(g), cp) { reasons.push("LeagueBan") }
     if duplicate(g, data, cup, cp) { reasons.push("Duplicate") }
     if !stat_exempt(data, cup, cp) && !(p.stats.product() / 1000.0 >= minimum) { reasons.push("StatProduct") }
     if low_shadow(data, cp, p.stats.level) { reasons.push("ShadowLevel") }
-    if !passes_filters(g, data, cup, cp, .Some(p)) { reasons.push("Filters") }
+    if !passes_filters(g, data, p.species_id(g), cup, cp, .Some(p)) { reasons.push("Filters") }
     move reasons
 }
 
 pub fn filtered_species(g: Game, cup: Cup, cp: i64, species: Option<Vec<str>>) -> Vec<str> fails { Invalid } {
-    eligible_species(g, cup, cp, species, stat_floor(cp))?
+    let list = eligible_fighters(g, cup, cp, species, stat_floor(cp), .None, [])?
+    list.map { p => p.species_id(g).to_owned() }
 }
 
-priv fn eligible_species(g: Game, cup: Cup, cp: i64, species: Option<Vec<str>>, minimum: f64) -> Vec<str> fails { Invalid } {
+priv fn roster_edits(sets: [OverrideSet], cp: i64, cup: str) -> Option<u64> {
+    for i in 0..sets.len() {
+        if sets[i].league == cp && sets[i].cup == cup { return .Some(i) }
+    }
+    .None
+}
+
+// Check the raw entry first. Build each fighter only once, then select its
+// moves before checking the next entry so errors stay in game master order.
+priv fn eligible_fighters(g: Game, cup: Cup, cp: i64, species: Option<Vec<str>>, minimum: f64,
+                          entries: Option<Vec<Entry>>, sets: [OverrideSet]) -> Vec<Fighter> fails { Invalid } {
     let selected: Set<str> = Set.new()
     if species is .Some(ids) {
         for id in ids { let _ = selected.insert(id.clone()) }
     }
     let pools = reads_move_pools(cup.include) || reads_move_pools(cup.exclude)
-    let ids: Vec<str> = []
-    for entry in g.data.pokemon {
-        let id = strip_first(entry.id, "_xl")
+    let ranking_data: Option<[Entry]> = if entries is .Some(rows) { .Some(rows.view_of()) } else { .None }
+    let empty: Vec<Override> = []
+    let edits = if roster_edits(sets, cp, cup.name) is .Some(i) { sets[i].pokemon.view_of() } else { empty.view_of() }
+    let index = roster_index(ranking_data, edits)
+    let team: Vec<Fighter> = Vec.with_capacity(if species.is_some() { selected.len() } else { 256 })
+    for i in 0..g.data.pokemon.len() {
+        let entry = g.data.pokemon[i]
+        let alias = entry.id.contains("_xl")
+        let normalized = if alias { remove_first(entry.id, "_xl") } else { "" }
+        let id = if alias { normalized } else { entry.id }
         if species.is_some() && !selected.contains(id) { continue }
-        let .Some(index) = g.species.lookup(id) else { fail Invalid { reason: "roster: unknown species $id" } }
-        let s = g.data.pokemon[index]
-        if !s.released || league_ban(g, s, cp) || duplicate(g, s, cup, cp) { continue }
-        if !pools && !passes_filters(g, s, cup, cp, .None) { continue }
+        let row = if alias {
+            g.find(id) ?? fail Invalid { reason: "roster: pokemon: $id not found" }
+        } else { i }
+        let s = g.data.pokemon[row]
+        if !s.released || league_ban(g, id, cp) || duplicate(g, s, cup, cp) { continue }
+        if !pools && !passes_filters(g, s, id, cup, cp, .None) { continue }
         let exempt = stat_exempt(s, cup, cp)
         if !exempt && !can_reach_floor(s, minimum) { continue }
-        let p = roster_member(g, entry.id, cp, cup.cap)?
+        let p = fighter_from_entry(g, row, id, cp, cup.cap) catch {
+            Invalid { reason, .. } => fail Invalid { reason: "roster: $reason" },
+        }
+        reinitialize(g, mut p, cp, cup.cap, true, cp < 10000) catch {
+            Invalid { reason, .. } => fail Invalid { reason: "roster: $reason" },
+        }
         if !exempt && !(p.stats.product() / 1000.0 >= minimum) { continue }
         if low_shadow(s, cp, p.stats.level) { continue }
-        if pools && !passes_filters(g, s, cup, cp, .Some(p)) { continue }
-        ids.push(move id)
+        if pools && !passes_filters(g, s, id, cup, cp, .Some(p)) { continue }
+        prepare_member(index, g, mut p, ranking_data, edits)?
+        team.push(move p)
     }
-    move ids
+    move team
 }
 
 pub fn roster(g: Game, cup: Cup, cp: i64) -> Vec<str> fails { Invalid } {
@@ -210,11 +236,10 @@ priv fn list_cup(cup: Cup, options: ListOptions) -> Cup {
 
 pub fn filtered_list(g: Game, cup: Cup, cp: i64, options: ListOptions) -> Vec<Fighter> fails { Invalid } {
     let minimum = if options.exclude_by_stat_product { stat_floor(cp) } else { 0.0 }
-    let ids = eligible_species(g, list_cup(cup, options), cp, .None, minimum)?
-    prepare_roster(g, ids, cp, cup.cap, cup.name, options.ranking_data, options.overrides)?
+    eligible_fighters(g, list_cup(cup, options), cp, .None, minimum, options.ranking_data, options.overrides)?
 }
 
 pub fn list_exclusions(g: Game, cup: Cup, cp: i64, options: ListOptions, id: str) -> Vec<str> fails { Invalid } {
     let minimum = if options.exclude_by_stat_product { stat_floor(cp) } else { 0.0 }
-    exclusion_reasons(g, g.data.pokemon[g.find(id)?], list_cup(cup, options), cp, minimum)?
+    exclusion_reasons(g, id, list_cup(cup, options), cp, minimum)?
 }

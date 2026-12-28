@@ -159,15 +159,14 @@ priv fn overfarm_chance(g: Game, p: Side, o: Side, future_damage: i64) -> f64 fa
 
 // The first real-time decision can use base damage from a scenario venue.
 // Give the planner a private copy so the next move reset can recompute damage.
-priv fn decision_side(g: Game, mut table: DamageTable, a: Side, d: Side) -> Side {
-    let copy = a.clone()
+priv fn decision_side(g: Game, mut table: DamageTable, a: Side, d: Side, mut copy: Side) {
+    copy_side(mut copy, a)
     if a.attack == 0 && d.defense == 0 {
         copy.decision_damages[0] = damage_cached(g, mut table, a.index, a, d, a.fighter.fast)
         for i in 0..a.fighter.count {
             copy.decision_damages[i + 1] = damage_cached(g, mut table, a.index, a, d, a.fighter.charged[i])
         }
     }
-    move copy
 }
 
 pub fn Ai.decide_action(mut ai: Ai, g: Game, mut b: RealTimeBattle, turn: i64) -> Option<ActionKind> fails { Invalid } {
@@ -203,14 +202,13 @@ pub fn Ai.decide_action(mut ai: Ai, g: Game, mut b: RealTimeBattle, turn: i64) -
     reset_member_moves(g, mut b, poke)
     if action.is_some() { return action }
     if !can_charge(g, b.pk[poke]) { return .None }
-    let pair = [
-        decision_side(g, mut b.battle.damage_table, b.pk[poke], b.pk[opponent]),
-        decision_side(g, mut b.battle.damage_table, b.pk[opponent], b.pk[poke]),
-    ]
-    let choice = decide_pair(g, mut pair, 0)
-    b.pk[poke].active = pair[0].active.clone()
-    b.pk[poke].turns_to_ko = pair[0].turns_to_ko
-    b.pk[opponent].active.charged_damage = pair[1].active.charged_damage
+    decision_side(g, mut b.battle.damage_table, b.pk[poke], b.pk[opponent], mut b.scenario.sides[0])
+    decision_side(g, mut b.battle.damage_table, b.pk[opponent], b.pk[poke], mut b.scenario.sides[1])
+    b.scenario.damage_table.clear()
+    let choice = decide_in_battle(g, mut b.scenario.sides, 0, mut b.scenario.planning, mut b.scenario.damage_table, false)
+    b.pk[poke].active = b.scenario.sides[0].active.clone()
+    b.pk[poke].turns_to_ko = b.scenario.sides[0].turns_to_ko
+    b.pk[opponent].active.charged_damage = b.scenario.sides[1].active.charged_damage
     if choice <= 0 { return .None }
     .Some(.Charged(.Slot(b.pk[poke].fighter.slot_positions[(choice - 1).to_u64()])))
 }

@@ -77,7 +77,7 @@ test "the damage table covers all stages and invalidates each changed input" {
         a.attack = 0
         a.fighter.stats.atk *= 100000.0
         assert damage_cached(g, mut table, 0, a, d, m) > 32767
-        assert table.halves[0].slots[0].base.is_none()
+        assert table.halves[0].base_moves[0] == std.u64.MAX
         table.clear()
         assert !table.halves[0].valid
     }
@@ -124,5 +124,95 @@ test "the AI reads seeded damage only for selected moves at zero stages" {
         let plus = g.data.moves[g.move_index("ACID_SPRAY_PLUS")?]
         let boosted = default_damage(plus.power, STAB, mega.fighter.stats.atk, d.fighter.stats.def, DOUBLE_RESISTED, 1.0, STAB)
         assert damage(g, mega, d, plus) == boosted
+    }
+}
+
+test "all parsed types have numeric multipliers and public type edits take effect" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        for s in g.data.pokemon {
+            assert current_types(s)
+            for i in 0..NUM_TYPES {
+                assert s.type_eff[i] == effectiveness(TYPE_NAMES[i], s.types)
+            }
+        }
+        for m in g.data.moves { assert type_matches(m.element, m.type_id) }
+        let a = side(fighter(g, "venusaur", 1500, 50.0, false)?, 0, 0)
+        let d = side(fighter(g, "registeel", 1500, 50.0, false)?, 0, 0)
+        let index = g.move_index("FRENZY_PLANT")?
+        let old = d.defender(g)
+        g.data.moves[index].element = "fire"
+        g.data.pokemon[a.fighter.species].types[0] = "fire"
+        g.data.pokemon[d.fighter.species].types = ["water", "dragon"]
+        let m = g.data.moves[index]
+        let expected = default_damage(m.power, STAB, a.fighter.stats.atk, d.fighter.stats.def, RESISTED * RESISTED, 1.0, 1.0)
+        assert move_type_id(g, a.fighter, m) == (type_index("fire") ?? NUM_TYPES)
+        assert damage(g, a, d, m) == expected
+        assert a.damage_to(g, index, d.defender(g)) == expected
+        assert old.type_effectiveness("fire") == SUPER_EFFECTIVE
+        assert initialize_move(g, a, index, .Some(old)).damage > expected
+    }
+}
+
+test "future stages, move changes and AI overrides share no stale damage" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = side(fighter(g, "venusaur", 1500, 50.0, false)?, 0, 0)
+        let d = side(fighter(g, "registeel", 1500, 50.0, false)?, 0, 0)
+        let table = DamageTable {}
+        a.active.charged_damage[2] = 123
+        refresh_damage(g, mut a, d)
+        table.seed_base(g, 0, a, d)
+        let .Some(base) = table.base_hits(g, 0, a, d) else { assert false; return }
+        let (fast, charged) = base
+        assert charged[2] == 123 && fast == a.active.fast_damage
+        for id in ["FRENZY_PLANT", "SLUDGE_BOMB", "FRENZY_PLANT"] {
+            let m = g.move_index(id)?
+            a.fighter.charged[0] = m
+            for attack in [-4i64, 0, 3, 4] {
+                for defense in [-4i64, -3, 0, 4] {
+                    let want = damage_at(g, a, d, g.data.moves[m], attack, defense)
+                    assert damage_cached_at(g, mut table, 0, a, d, m, attack, defense) == want
+                }
+            }
+        }
+        assert a.attack == 0 && d.defense == 0
+        a.decision_damages = [1234, 2345, -1, -1]
+        assert damage_cached(g, mut table, 0, a, d, a.fighter.fast) == 1234
+        assert table.base_hits(g, 0, a, d).is_none()
+        a.decision_damages = [-1; 4]
+        assert damage_cached(g, mut table, 0, a, d, a.fighter.fast) == fast
+        a.fighter.fast_selected = false
+        assert table.base_hits(g, 0, a, d).is_none()
+    }
+}
+
+test "bound simulations check both directions and exclude forms and shared slots" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let sides = [side(fighter(g, "venusaur", 1500, 50.0, false)?, 0, 0),
+                     side(fighter(g, "registeel", 1500, 50.0, false)?, 0, 0)]
+        let table = DamageTable {}
+        bind_damage_pair(g, mut table, sides, false)
+        assert !table.bound
+        sides[1].index = 1
+        bind_damage_pair(g, mut table, sides, true)
+        assert !table.bound
+        bind_damage_pair(g, mut table, sides, false)
+        assert table.bound
+        for i in 0..2u64 {
+            let a = sides[i]
+            let d = sides[1 - i]
+            let m = a.fighter.fast
+            for k in [-4i64, 0, 2, 4, 0] {
+                let hit = damage_cached_at(g, mut table, i, a, d, m, k, -k)
+                assert hit == damage_at(g, a, d, g.data.moves[m], k, -k)
+            }
+        }
+        table.clear()
+        assert !table.bound
+        sides[0] = side(fighter(g, "aegislash_shield", 1500, 50.0, false)?, 0, 0)
+        bind_damage_pair(g, mut table, sides, false)
+        assert !table.bound
     }
 }

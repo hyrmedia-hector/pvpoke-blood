@@ -47,8 +47,12 @@ pub struct TeamFormat {
     pub rankings: Option<Vec<Entry>> = .None,
 }
 
+priv fn team_cup(g: Game, name: str) -> Cup fails { Invalid } {
+    g.cup(name) ?? fail Invalid { reason: "teamranker: unknown cup: ${rust_quoted(name)}" }
+}
+
 pub fn TeamFormat.new(g: Game, name: str, cp: i64, cap: f64, move rankings: Option<Vec<Entry>>) -> TeamFormat fails { Invalid } {
-    let cup = g.cup(name)?
+    let cup = team_cup(g, name)?
     let level_cap = cup.own_level_cap() ?? cap
     TeamFormat { league: TeamLeague { cp, level_cap: .Some(level_cap), cup: move cup }, rankings: move rankings }
 }
@@ -163,17 +167,17 @@ priv fn reset_team_pair(g: Game, mut b: Battle) fails { Invalid } {
 
 priv fn rate_pair(
     r: TeamRanker, g: Game, mut pk: Vec<Fighter>, opponent: u64, ctx: TeamContext,
-    mut row: Candidate, mut csv: str, previous_defense: i64, cp: i64, cap: f64,
+    mut row: Candidate, mut csv: str, previous_defense: i64, mut b: Battle,
 ) fails { Invalid } {
     let a = pk[row.pokemon]
     let d = pk[opponent]
     if a.stats.hp <= 0 || d.stats.hp <= 0 {
-        fail Invalid { reason: "teamranker: a Pokemon without max HP has no battle rating: ${g.data.pokemon[a.original].id} vs ${g.data.pokemon[d.original].id}" }
+        fail Invalid { reason: "teamranker: a Pokemon without max HP has no battle rating: ${a.species_id(g)} vs ${d.species_id(g)}" }
     }
-    let b = Battle {
-        sides: [side(a, r.overrides[1].shields, a.start_energy), side(d, r.overrides[0].shields, d.start_energy)],
-        cp, level_cap: cap, slots: [.Some(row.pokemon), .Some(opponent)],
-    }
+    b.slots = [.Some(row.pokemon), .Some(opponent)]
+    b.observe = false
+    prepare_side(mut b.sides[0], a, r.overrides[1].shields, a.start_energy)
+    prepare_side(mut b.sides[1], d, r.overrides[0].shields, d.start_energy)
     b.sides[1].defense = previous_defense
     apply_stat_buffs(g, mut b.sides[1], g.data.pokemon[d.species].native_stat_buffs)
     let zero: i64 = 0
@@ -217,7 +221,7 @@ priv fn rate_pair(
     // The matchup repeats the primary score. Only the row uses the alternative curve.
     row.matchups.push(TeamMatchup {
         opponent, rating: display, score: scores[0], alternative_score: scores[0], time: b.duration,
-        matrix, timeline: move b.events,
+        matrix, timeline: std.mem.take(mut b.events),
     })
 }
 
@@ -225,7 +229,7 @@ priv fn team_candidate(g: Game, p: Fighter, index: u64, position: u64) -> Candid
     let chosen = TeamMoveset { fast_move: team_fast(g, p)? }
     for i in 0..p.slot_count() { chosen.charged_moves.push(p.charged_slot(i)) }
     Candidate {
-        pokemon: position, index, id: g.data.pokemon[p.original].id.clone(), name: p.name.clone(),
+        pokemon: position, index, id: p.species_id(g).to_owned(), name: p.name.clone(),
         types: g.data.pokemon[p.species].types.clone(), moveset: move chosen, overall: p.overall,
     }
 }
@@ -237,7 +241,7 @@ priv fn team_arena(g: Game, league: TeamLeague) -> Cup fails { Invalid } {
         cup.cap = cap
         return move cup
     }
-    let cup = g.cup(league.cup.name)?
+    let cup = team_cup(g, league.cup.name)?
     cup.cap = cup.own_level_cap() ?? cap
     cup.include = league.cup.include.clone()
     cup.exclude = league.cup.exclude.clone()
@@ -257,6 +261,18 @@ pub fn TeamRanker.rank(
     mut r: TeamRanker, g: Game, mut pk: Vec<Fighter>, team: [u64],
     league: TeamLeague, exclusion: [str], ctx: TeamContext,
 ) -> TeamRankResult fails { Invalid } {
+    rank_candidates(mut r, g, mut pk, team, league, exclusion, ctx) catch {
+        Invalid { reason, problems } => {
+            if reason.starts_with("teamranker: ") { fail Invalid { reason, problems } }
+            fail Invalid { reason: "teamranker: $reason", problems }
+        },
+    }
+}
+
+priv fn rank_candidates(
+    mut r: TeamRanker, g: Game, mut pk: Vec<Fighter>, team: [u64],
+    league: TeamLeague, exclusion: [str], ctx: TeamContext,
+) -> TeamRankResult fails { Invalid } {
     if ctx != .None { r.sticky_context = ctx }
     if team.is_empty() { fail Invalid { reason: "teamranker: rank with an empty team" } }
     for i in team { if i >= pk.len() { fail Invalid { reason: "unknown team index $i" } } }
@@ -264,30 +280,42 @@ pub fn TeamRanker.rank(
     if team.len() == 1 { r.csv = "Pokemon,Battle Rating,Energy Remaining,HP Remaining" }
     let list = r.targets.clone()
     if list.is_empty() && ctx != .Matrix {
-        for id in roster(g, cup, league.cp)? {
+        let built = eligible_fighters(g, cup, league.cp, .None, stat_floor(league.cp), .None, [])?
+        list.reserve(built.len())
+        pk.reserve(built.len())
+        for p in move built {
             list.push(pk.len())
-            pk.push(fighter(g, id, league.cp, cup.cap, false)?)
+            pk.push(move p)
         }
     }
-    let result = TeamRankResult { csv: std.mem.take(mut r.csv) }
-    for _ in team { result.team_ratings.push([]) }
+    let b = Battle.new()
+    b.cp = league.cp
+    b.level_cap = cup.cap
+    let result = TeamRankResult { csv: std.mem.take(mut r.csv), rankings: Vec.with_capacity(list.len()) }
+    for _ in team { result.team_ratings.push(Vec.with_capacity(list.len())) }
     let selected = ctx == .TeamCounters || ctx == .Matrix
     let entries: Option<[Entry]> = if r.rankings is .Some(rows) { .Some(rows.view_of()) } else { .None }
     for i in list {
         if i >= pk.len() { fail Invalid { reason: "unknown candidate index $i" } }
-        let skip = for id in exclusion { if g.data.pokemon[pk[i].original].id == id { break true } } else { false }
+        let skip = for id in exclusion { if pk[i].species_id(g) == id { break true } } else { false }
         if skip { continue }
         if r.targets.is_empty() && r.recommend_move_usage {
             select_recommended_moveset(g, mut pk[i], entries)?
         }
         let row = team_candidate(g, pk[i], result.rankings.len(), i)?
+        row.matchups.reserve(team.len())
+        row.ratings.reserve(team.len())
         result.csv.push("\n${row.name} ${moveset_string(g, pk[i])?}")
         for n in 0..team.len() {
             let j = team[n]
             pk[i].set_level_cap(cup.cap)
             pk[j].set_level_cap(cup.cap)
-            check_moves(g, pk[i])?
-            check_moves(g, pk[j])?
+            try {
+                check_moves(g, pk[i])?
+                check_moves(g, pk[j])?
+            } catch {
+                Invalid { reason, problems } => fail Invalid { reason: "battle: $reason", problems },
+            }
             if !selected && team.len() > 1 && r.recommend_move_usage && entries.is_some() {
                 let opponent = pk[i].clone()
                 select_recommended_against(g, mut pk[j], entries, .Some(opponent))?
@@ -297,7 +325,7 @@ pub fn TeamRanker.rank(
             apply_settings_to_pokemon(g, r.overrides[1], mut pk[i])?
             if selected { apply_settings_to_pokemon(g, r.overrides[0], mut pk[j])? }
             if r.overrides[0].bait != 1 { pk[j].custom = true }
-            rate_pair(r, g, mut pk, j, ctx, mut row, mut result.csv, previous_defense, league.cp, cup.cap)?
+            rate_pair(r, g, mut pk, j, ctx, mut row, mut result.csv, previous_defense, mut b)?
             result.team_ratings[n].push(row.op_rating)
         }
         row.name = pk[i].name.clone()

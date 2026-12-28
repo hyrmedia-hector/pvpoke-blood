@@ -32,13 +32,14 @@ priv fn json_separator(text: str, mut at: u64, close: u8) fails { JsonIssue } {
     if text.byte(at) == close { fail json_peek(text, at, "trailing comma") }
 }
 
-priv fn json_field(schema: JsonSchema, key: str, mut seen: Vec<bool>, text: str, at: u64) -> Option<u64> fails { JsonIssue } {
+priv fn json_field(schema: JsonSchema, key: str, mut seen: u64, text: str, at: u64) -> Option<u64> fails { JsonIssue } {
     for i in 0..schema.fields.len() {
         if schema.fields[i].name != key { continue }
-        if seen[i] {
+        let bit = 1u64 << i
+        if seen & bit != 0 {
             fail JsonIssue { at: json_finish_error(text, at, '}'), reason: "duplicate field `$key`" }
         }
-        seen[i] = true
+        seen |= bit
         return .Some(i)
     }
     if schema.deny_unknown {
@@ -50,7 +51,9 @@ priv fn json_field(schema: JsonSchema, key: str, mut seen: Vec<bool>, text: str,
 }
 
 priv fn json_read_object(mut r: JsonReader, text: str, kind: str, schema: JsonSchema, depth: u64) fails { JsonIssue } {
-    let seen = Vec.filled<bool>(schema.fields.len(), false)
+    // All wire records have at most 64 declared fields.
+    assert schema.fields.len() <= 64
+    let seen = 0u64
     r.at += 1
     let first = true
     loop {
@@ -61,7 +64,12 @@ priv fn json_read_object(mut r: JsonReader, text: str, kind: str, schema: JsonSc
         first = false
         if text.byte(r.at) != '"' { fail json_peek(text, r.at, "key must be a string") }
         let start = r.at
-        let key = json_read_string(text, mut r.at, r.original)?
+        json_string(text, mut r.at, false, r.original)?
+        let raw = text[start + 1..r.at - 1]
+        let escaped = if raw.contains("\\") {
+            std.json.decode<str>(text[start..r.at]) ?? fail JsonIssue { at: r.at, reason: "invalid unicode code point" }
+        } else { "" }
+        let key = if escaped.is_empty() { raw } else { escaped }
         let index = json_field(schema, key, mut seen, text, r.at)?
         json_colon(text, mut r.at)?
         if index is .Some(i) { json_read_child(mut r, text, schema.fields[i].kind, depth, '}')? }
@@ -74,8 +82,8 @@ priv fn json_read_object(mut r: JsonReader, text: str, kind: str, schema: JsonSc
             if kind != "Cup" || key != "partySize" { json_read_replace(mut r, text, start, r.at, "\"\":null") }
         }
     }
-    for i in 0..seen.len() {
-        if !seen[i] && schema.fields[i].required {
+    for i in 0..schema.fields.len() {
+        if schema.fields[i].required && (seen & (1u64 << i)) == 0 {
             fail JsonIssue { at: r.at, reason: "missing field `${schema.fields[i].name}`" }
         }
     }
@@ -96,6 +104,8 @@ priv fn json_read_sequence(mut r: JsonReader, text: str, kind: str, schema: Json
     let count = if fixed { (kind.byte(6) - '0').to_u64() } else { schema.fields.len() }
     let element = if fixed { kind[8..kind.len()].clone() }
         else if kind.starts_with("Vec:") { kind[4..kind.len()].clone() } else { "Value" }
+    // Every record in a typed list uses the same field declarations.
+    let item = master_schema(element) ?? files_schema(element) ?? JsonSchema { fields: [] }
     if record { json_read_replace(mut r, text, r.at, r.at + 1, "{") }
     r.at += 1
     let i = 0u64
@@ -109,6 +119,13 @@ priv fn json_read_sequence(mut r: JsonReader, text: str, kind: str, schema: Json
             let field = schema.fields[i]
             json_read_replace(mut r, text, r.at, r.at, "\"${field.name}\":")
             json_read_child(mut r, text, field.kind, depth, ']')?
+        } else if !item.fields.is_empty() {
+            json_read_container(mut r, text, element, item, depth) catch {
+                JsonIssue { at, reason, deferred } => {
+                    let pos = if deferred { json_finish_error(text, at, ']') } else { at }
+                    fail JsonIssue { at: pos, reason }
+                },
+            }
         } else { json_read_child(mut r, text, element, depth, ']')? }
         i += 1
     }

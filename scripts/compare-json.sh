@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generate diagnostics with the pinned Rust library and its locked dependencies.
+# Generate diagnostics and trimmed JSON with the pinned Rust library.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)

@@ -1,0 +1,77 @@
+namespace pvpoke_cli.benchmark
+
+pub fn main() fails { pvpoke.Invalid, pvpoke.JsonError, std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() != 2 { fail pvpoke.Invalid { reason: "expected workload and sample count" } }
+        let mode = args[0]
+        let workloads: Vec<str> = ["parse", "battle", "ivs", "fantasy", "fantasy1", "full", "pair"]
+        if !workloads.contains(mode) {
+            fail pvpoke.Invalid { reason: "unknown workload $mode" }
+        }
+        let raw = std.sys.Fs.read("data/gamemaster.json")?
+        let g = pvpoke.parse(raw)?
+        let entries = pvpoke.rankings(std.sys.Fs.read("tests/battle-input.json")?)?
+        entries.truncate(80)
+        let team: Vec<pvpoke.Side> = []
+        for entry in entries {
+            let p = pvpoke.fighter(g, entry.id, 1500, 50.0, false)?
+            let ids = pvpoke.selected(entry)?
+            ids.truncate(3)
+            pvpoke.select_moveset(g, mut p, ids)?
+            team.push(pvpoke.side(p, 0, 0))
+        }
+        let cup = if mode.starts_with("fantasy") { "fantasy" } else { "all" }
+        let cfg = pvpoke.Config { cp: 1500, cup: g.cup(cup)?, ranking_data: .Some([]) }
+        if mode == "pair" {
+            cfg.species = .Some(["venusaur", "charizard"])
+            cfg.scenarios = .Some([g.scenario("closers")?])
+        }
+        let opt = pvpoke.RunOptions { matrix: true, workers: if mode == "fantasy1" { 1u64 } else { 0u64 } }
+        let samples = std.num.parse_u64(args[1]) ?? 0
+        if samples == 0 { fail pvpoke.Invalid { reason: "expected a positive sample count" } }
+        let loops = if mode == "pair" { 1000u64 } else if mode == "parse" { 10u64 } else { 1u64 }
+        for _ in 0..samples {
+            let sum = 0i64
+            let start = std.sys.Clock.now()
+            for _ in 0..loops {
+                if mode == "parse" {
+                    let game = pvpoke.parse(raw)?
+                    sum += (game.data.pokemon.len() + game.data.moves.len()).to_i64()
+                } else if mode == "battle" {
+                    let b = pvpoke.Battle.new()
+                    for a in team {
+                        for d in team {
+                            for n in 0..3u64 {
+                                let pk: Vec<pvpoke.Side> = [a.clone(), d.clone()]
+                                for k in 0..2u64 {
+                                    pk[k].index = k
+                                    pk[k].set_shields(n.to_i64())
+                                    b.set_new_pokemon(g, mut pk, k, k)?
+                                }
+                                b.simulate(g, mut pk)?
+                                sum += b.battle_ratings[0] + pk[0].hp + pk[1].hp + b.turns
+                            }
+                        }
+                    }
+                } else if mode == "ivs" {
+                    for s in g.data.pokemon {
+                        let p = pvpoke.fighter(g, s.id, 1500, 50.0, false)?
+                        for v in pvpoke.generate_iv_combinations(g, p, .Overall, .Descending, 3, [], 0) {
+                            sum += v.cp + v.ivs.atk + v.ivs.def + v.ivs.hp
+                        }
+                    }
+                } else {
+                    let res = pvpoke.run(g, cfg, opt)?
+                    sum += res.real_cells.to_i64()
+                    for sc in res.scenarios {
+                        let .Some(m) = sc.matrix else { assert false; return }
+                        sum += sc.entries.len().to_i64() + sc.entries[0].rating + m.ratings.len().to_i64()
+                    }
+                }
+            }
+            let ns = (std.sys.Clock.now() - start) / loops
+            std.sys.Stdio.write_out("$ns $sum\n")?
+        }
+    }
+}

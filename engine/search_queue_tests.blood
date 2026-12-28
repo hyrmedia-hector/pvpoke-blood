@@ -67,11 +67,11 @@ test "search queue matches the reference for mixed turns" {
                 _ => (search_random(mut seed) % 30).to_f64()
             }
             let state = SearchState {
-                turn, moves: step,
+                turn, moves: step.to_u32(),
                 energy: (search_random(mut seed) % 100).to_f64(),
                 health: (search_random(mut seed) % 200).to_f64(),
-                shields: (search_random(mut seed) % 3).to_i64(),
-                buffs: (search_random(mut seed) % 9).to_i64() - 4,
+                shields: (search_random(mut seed) % 3).to_i32(),
+                buffs: (search_random(mut seed) % 9).to_i32() - 4,
             }
             if op < 6 {
                 queue_search_state(mut q, state, op >= 4)
@@ -110,7 +110,7 @@ test "search queue matches all five step traces at bucket boundaries" {
                     if s.moves % 2 == 0 { .Drop } else { .Block }
                 })?,
                 _ => {
-                    let state = SearchState { turn: turns[op / 2], moves: step }
+                    let state = SearchState { turn: turns[op / 2], moves: step.to_u32() }
                     queue_search_state(mut q, state, op % 2 == 1)
                     reference_insert(mut states, state, op % 2 == 1)?
                 }

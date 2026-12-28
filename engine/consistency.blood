@@ -4,6 +4,8 @@ priv struct CycleMove {
     index: u64,
     element: str,
     damage: f64,
+    base_dpe: f64,
+    chance: f64,
     marked: bool,
     dpe: f64 = 0.0,
 }
@@ -32,8 +34,7 @@ priv fn consistency_factor(g: Game, fast: Move, fast_damage: f64, mut moves: Vec
             else if moves[i].element == moves[0].element { left }
             else if moves[i].element == moves[1].element { right }
             else { 1.0 }
-        let base = moves[i].damage / g.data.moves[moves[i].index].energy.to_f64()
-        moves[i].dpe = base * scale
+        moves[i].dpe = moves[i].base_dpe * scale
     }
     moves.sort_by { a, b => higher_first(a.dpe, b.dpe) }
     let last = moves.len() - 1
@@ -66,9 +67,7 @@ priv fn consistency_factor(g: Game, fast: Move, fast_damage: f64, mut moves: Vec
     }
 
     let chance = 0.0
-    for item in moves {
-        chance += if item.marked { 1.0 } else { chance_factor(g.data.moves[item.index], item.damage) }
-    }
+    for item in moves { chance += item.chance }
     factor * (chance / moves.len().to_f64())
 }
 
@@ -97,13 +96,17 @@ priv fn consistency_with_marks(g: Game, p: Fighter, marks: Set<u64>) -> f64 {
         let s = g.data.pokemon[p.species]
         let fast = g.data.moves[p.fast]
         let fast_damage = fast.power.to_f64() * stab(s, fast)
-        let moves: Vec<CycleMove> = []
+        let moves: Vec<CycleMove> = Vec.with_capacity(p.count)
         for i in 0..p.count {
             let index = p.charged[i]
             let m = g.data.moves[index]
             let element = move_type(g, p, m).to_owned()
             let damage = m.power.to_f64() * (if s.types.contains(element) { STAB } else { 1.0 })
-            moves.push(CycleMove { index, element: move element, damage, marked: marks.contains(index) })
+            let marked = marks.contains(index)
+            moves.push(CycleMove {
+                index, element: move element, damage, marked, base_dpe: damage / m.energy.to_f64(),
+                chance: if marked { 1.0 } else { chance_factor(m, damage) },
+            })
         }
         let distinct = moves[0].element != moves[1].element
         score = consistency_factor(g, fast, fast_damage, mut moves, 1.0, 1.0)

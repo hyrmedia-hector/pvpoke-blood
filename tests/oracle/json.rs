@@ -1,4 +1,4 @@
-//! Compare accepted inputs and the first JSON error of each Rust file reader.
+//! Compare accepted inputs, trimmed output and the first JSON error of each Rust file reader.
 use pvpoke_rust::gamemaster::{self, GameMaster, Rules};
 use pvpoke_rust::{ranker, teamrules, training};
 use serde::Serialize;
@@ -10,6 +10,7 @@ struct Case<'a> {
     kind: &'a str,
     bytes: &'a [u8],
     error: String,
+    output: String,
 }
 
 // Compare the first error, including validation after a successful decode.
@@ -19,7 +20,6 @@ fn diagnostic(kind: &str, input: &[u8]) -> Option<String> {
         "rankings" => gamemaster::rankings(input).err()?,
         "overrides" => gamemaster::overrides(input).err()?,
         "group" => gamemaster::group(input).err()?,
-        "trim" => gamemaster::trim_rankings(input).err()?,
         "rows" => ranker::ranking_rows(input).err()?,
         "archetypes" => return Some(training::parse_archetypes(input).err()?.to_string()),
         "rules" => return Some(teamrules::parse_json("all", input).err()?.to_string()),
@@ -315,6 +315,25 @@ fn main() -> io::Result<()> {
             }
         }
         if kind == "trim" {
+            // Arbitrary JSON fields round-trip through serde_json::Value.
+            for value in [
+                r#"{"z":2,"a":[{"z":3,"a":4}],"\u007a":1}"#,
+                r#"{"雪":1,"\ud83d\ude00":2,"é":3,"e\u0301":4,"\n":5,"\u0000":false}"#,
+                r#""\b\t\n\f\r\/\\\"\u0001\u001f\u007f\u0080\u2028\u2029""#,
+                r#"[0,-0,0.0,-0.0,2.00,1E+0,1.2e-5,1e-6,1e15,1e16,1.0e308]"#,
+                r#"[18446744073709551615,18446744073709551616,-9223372036854775808,-9223372036854775809]"#,
+                r#"[1.7976931348623157e308,5e-324,-1e-400,-0e99999999999999,1e-99999999999999]"#,
+                r#"[true,null,[],{}]"#,
+            ] {
+                cases.insert(format!(
+                    r#"[{{"speciesId":"a","score":{value},"moveset":[{value}]}}]"#
+                ));
+            }
+            let numbers = (-324..=308)
+                .map(|e| format!("1.2345678901234567e{e}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            cases.insert(format!(r#"[{{"speciesId":"a","score":[{numbers}]}}]"#));
             for depth in [125, 126, 127, 128, 256] {
                 let nested = format!("{}0{}", "[".repeat(depth), "]".repeat(depth));
                 cases.insert(format!(r#"[{{"speciesId":"a","score":{nested}}}]"#));
@@ -372,7 +391,22 @@ fn main() -> io::Result<()> {
 }
 
 fn write_case(out: &mut impl Write, kind: &str, bytes: &[u8]) -> io::Result<()> {
-    let error = diagnostic(kind, bytes).unwrap_or_default();
-    serde_json::to_writer(&mut *out, &Case { kind, bytes, error })?;
+    let (error, output) = if kind == "trim" {
+        match gamemaster::trim_rankings(bytes) {
+            Ok(v) => (String::new(), String::from_utf8(v).expect("JSON is UTF-8")),
+            Err(e) => (e.to_string(), String::new()),
+        }
+    } else {
+        (diagnostic(kind, bytes).unwrap_or_default(), String::new())
+    };
+    serde_json::to_writer(
+        &mut *out,
+        &Case {
+            kind,
+            bytes,
+            error,
+            output,
+        },
+    )?;
     writeln!(out)
 }

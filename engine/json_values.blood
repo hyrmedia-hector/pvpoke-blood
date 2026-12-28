@@ -158,8 +158,24 @@ priv fn json_read_value(mut r: JsonReader, text: str, kind: str, depth: u64) fai
         }
         return
     }
+    // Reuse the type table on the common path. Build the variant list only
+    // for an error or the single-key object form of an enum.
+    if kind == "Type" && c == '"' {
+        let value = json_read_string(text, mut r.at, r.original)?
+        if value != "none" && type_index(value).is_none() {
+            let names = master_variants(kind) ?? []
+            fail JsonIssue { at: r.at, reason: "unknown variant `$value`, expected ${json_expected(names)}" }
+        }
+        return
+    }
     if master_variants(kind) is .Some(names) { json_read_variant(mut r, text, names, depth)?; return }
     let schema = master_schema(kind) ?? files_schema(kind) ?? JsonSchema { fields: [] }
+    json_read_container(mut r, text, kind, schema, depth)?
+}
+
+priv fn json_read_container(mut r: JsonReader, text: str, kind: str, schema: JsonSchema, depth: u64) fails { JsonIssue } {
+    let start = r.at
+    let c = text.byte(start)
     let record = !schema.fields.is_empty()
     let array = kind.starts_with("Array:")
     let sequence = kind.starts_with("Vec:")

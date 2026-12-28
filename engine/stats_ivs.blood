@@ -65,10 +65,13 @@ pub fn highest_level(b: Base, v: Ivs, limit: i64, floor: f64, cap: f64) -> Optio
 }
 
 pub fn iv_spreads(floor: i64) -> Vec<Ivs> {
-    let n = (16 - std.num.clamp(floor, 0, 16)).to_u64()
+    if floor > 15 { return [] }
+    let n = (16 - floor).to_u64()
     let out: Vec<Ivs> = Vec.with_capacity(n * n * n)
-    for i in 0..(n * n * n) {
-        out.push(Ivs { atk: 15 - (i % n).to_i64(), def: 15 - (i / n % n).to_i64(), hp: 15 - (i / n / n).to_i64() })
+    for h in 0..n {
+        for d in 0..n {
+            for a in 0..n { out.push(Ivs { atk: 15 - a.to_i64(), def: 15 - d.to_i64(), hp: 15 - h.to_i64() }) }
+        }
     }
     move out
 }
@@ -119,26 +122,57 @@ priv fn default_floor(s: Species, limit: i64, minimum: i64) -> i64 {
 pub fn iv_floor(s: Species, limit: i64) -> i64 { default_floor(s, limit, 0) }
 
 priv fn iv_compare(a: f64, b: f64, order: IvOrder) -> Ordering {
-    if a < b { return if order == .Ascending { .Less } else { .Greater } }
-    if a > b { return if order == .Ascending { .Greater } else { .Less } }
-    .Equal
+    if order == .Ascending { cmp_f64(a, b) } else { cmp_f64(b, a) }
+}
+
+// Compute each sort key once. Use the traversal order to break ties.
+@derive(Copy)
+priv struct IvRank {
+    value: f64,
+    index: u64,
+}
+
+// For a short list, keep only the requested number of spreads. Insert a
+// tie after the earlier spreads. A worse spread requires only one comparison.
+priv fn keep_spread(mut keys: Vec<IvRank>, mut rows: Vec<Stats>, count: u64,
+                    order: IvOrder, value: f64, stats: Stats) {
+    let end = keys.len()
+    if end == count && iv_compare(value, keys[end - 1].value, order) != .Less { return }
+    let pos = end
+    if end == count {
+        pos -= 1
+    } else {
+        rows.push(stats)
+        keys.push(IvRank { value, index: end })
+    }
+    let index = keys[pos].index
+    while pos > 0 && iv_compare(value, keys[pos - 1].value, order) == .Less {
+        keys[pos] = keys[pos - 1]
+        pos -= 1
+    }
+    keys[pos] = IvRank { value, index }
+    rows[index] = stats
 }
 
 priv fn rank_spreads(floor_level: f64, b: Base, limit: i64, cap: f64, floor: i64, sort: IvStat,
                      order: IvOrder, count: u64, filters: [IvFilter]) -> Vec<Stats> {
-    let end = std.num.min(((cap - 1.0) * 2.0).ceil(), (NUM_CPMS - 1).to_f64())
-    let low = if floor_level == 0.0 { 1.0 } else { floor_level }
-    let start = std.num.clamp((low - 1.0) * 2.0, -1.0, NUM_CPMS.to_f64())
+    let end = if cap.is_nan() { 0.0 } else { std.num.min(((cap - 1.0) * 2.0).ceil(), (NUM_CPMS - 1).to_f64()) }
+    let start = if floor_level.is_nan() { 0.0 } else { std.num.clamp((floor_level - 1.0) * 2.0, -1.0, NUM_CPMS.to_f64()) }
     let first = if limit > 500 { (start.to_i64() + 1).to_u64() } else { 0 }
     if first.to_f64() > end || count == 0 { return [] }
-    let out: Vec<Stats> = Vec.with_capacity(if count == 1 { 16 } else { 4096 })
+    let n = (16 - std.num.clamp(floor, 0, 16)).to_u64()
+    // Bound the number of key moves per insertion. Sort longer lists once.
+    let small = count <= 32
+    let capacity = if small { std.num.min(count, n * n * n) } else { n * n * n }
+    let rows: Vec<Stats> = Vec.with_capacity(capacity)
+    let keys: Vec<IvRank> = Vec.with_capacity(capacity)
     let best: Option<f64> = .None
     for_each_highest_level(b, floor, first, end.to_u64(), limit) { ivs, found =>
         let .Some(fit) = found else { return }
         let stats = combination(b, ivs, fit)
+        let value = stats.stat(sort)
         if count == 1 {
             // PvPoke updates the best value before it checks the filters.
-            let value = stats.stat(sort)
             if best is .Some(previous) {
                 if iv_compare(value, previous, order) == .Greater { return }
             }
@@ -147,17 +181,30 @@ priv fn rank_spreads(floor_level: f64, b: Base, limit: i64, cap: f64, floor: i64
         for f in filters {
             if stats.stat(f.stat) < f.minimum { return }
         }
-        out.push(stats)
+        if small {
+            keep_spread(mut keys, mut rows, count, order, value, stats)
+        } else {
+            keys.push(IvRank { value, index: rows.len() })
+            rows.push(stats)
+        }
     }
-    // Stable sort preserves the descending HP, defense, attack order.
-    out.sort_by { a, b => iv_compare(a.stat(sort), b.stat(sort), order) }
-    out.truncate(count)
+    if !small {
+        keys.sort_by { a, b => iv_compare(a.value, b.value, order) }
+        keys.truncate(count)
+    }
+    let out: Vec<Stats> = Vec.with_capacity(keys.len())
+    for key in keys { out.push(rows[key.index]) }
     move out
 }
 
+pub fn top_spreads(s: Species, limit: i64, cap: f64, minimum: i64, count: u64) -> Vec<Stats> {
+    let floor = s.level_floor ?? s.floor
+    rank_spreads(if floor == 0.0 { 1.0 } else { floor }, s.base, limit, level_cap(s, cap, limit < 10000),
+                 default_floor(s, limit, minimum), .Overall, .Descending, count, [])
+}
+
 pub fn spreads(s: Species, limit: i64, cap: f64, minimum: i64) -> Vec<Stats> {
-    rank_spreads(s.level_floor ?? s.floor, s.base, limit, level_cap(s, cap, limit < 10000), default_floor(s, limit, minimum),
-                 .Overall, .Descending, 4096, [])
+    top_spreads(s, limit, cap, minimum, 4096)
 }
 
 pub fn generate_iv_combinations(g: Game, p: Fighter, sort: IvStat, order: IvOrder,

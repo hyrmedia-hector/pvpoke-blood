@@ -1,0 +1,40 @@
+namespace pvpoke
+
+// Serde stores JSON numbers as i64, u64 or f64. The last choice includes
+// negative zero and integers outside the signed and unsigned ranges.
+priv fn trim_value(mut input: std.json.Value) {
+    let current = std.mem.replace(mut input, .Null)
+    input = match move current {
+        .Number { value } => {
+            if !json_integer(value.text) { value.text = json_float_label(value.text) }
+            .Number { value: move value }
+        },
+        .List { items } => {
+            let n = items.len()
+            let list = items.slice_mut(0, n)
+            for item in mut list { trim_value(mut item) }
+            .List { items: move items }
+        },
+        .Object { keys, values } => {
+            // Serde uses a BTreeMap. The last value for each decoded key wins.
+            let order: Vec<u64> = Vec.with_capacity(keys.len())
+            for i in 0..keys.len() { order.push(i) }
+            order.sort_by { a, b => std.text.cmp(keys.get(a), keys.get(b)) }
+            let result = std.json.object()
+            let n = values.len()
+            let entries = values.slice_mut(0, n)
+            for i in 0..order.len() {
+                let index = order[i]
+                let key = keys.get(index)
+                if i + 1 < order.len() && key == keys.get(order[i + 1]) { continue }
+                trim_value(mut entries[index])
+                result.keys.push(key.clone())
+                result.values.push(std.mem.replace(mut entries[index], .Null))
+            }
+            std.json.ObjectBuilder.finish(move result)
+        },
+        .Null => .Null,
+        .Bool { value } => .Bool { value },
+        .Str { value } => .Str { value: move value },
+    }
+}

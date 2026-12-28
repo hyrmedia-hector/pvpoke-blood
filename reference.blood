@@ -3,17 +3,24 @@ namespace pvpoke_cli.reference
 // Emit the same text as the Rust API tests for each set of inputs.
 pub fn main() fails { pvpoke.Invalid, std.sys.IoError, std.Malformed, pvpoke.JsonError } {
     provide { std.sys.Host } {
-        let g = pvpoke.load("data/gamemaster.json")?
         let args = std.os.args()
+        let compare = !args.is_empty() && (args[0] == "varied" || args[0] == "mirror")
+        let rules: pvpoke.SiteRules = if compare && args.len() == 3 && args[2] == "pvprank" { .PvPRank } else { .PvPoke }
+        let g = pvpoke.load_with_rules("data/gamemaster.json", rules)?
         if args.len() == 2 && args[0] == "battles" {
             std.sys.Stdio.write_out(battles(g, std.sys.Fs.read_text(args[1])?)?)?
             return
         }
-        if args.len() == 1 && args[0] == "varied" {
+        if compare {
+            if args.len() > 3 || (args.len() == 3 && args[2] != "pvprank" && args[2] != "pvpoke") {
+                fail pvpoke.Invalid { reason: "expected varied|mirror [OFFSET [pvpoke|pvprank]]" }
+            }
+            let offset = if args.len() > 1 { std.num.parse_u64(args[1]) ?? std.u64.MAX } else { 0u64 }
+            if offset > 65535 { fail pvpoke.Invalid { reason: "expected offset from 0 through 65535" } }
             for cp in [500i64, 1500, 2500, 10000] {
                 for mode in 0..2u64 {
                     for i in 0..g.data.pokemon.len() {
-                        let line = varied(g, cp, mode, i) catch {
+                        let line = varied(g, cp, mode, i, offset, args[0] == "mirror") catch {
                             pvpoke.Invalid { reason, .. } => "error: $reason",
                         }
                         std.sys.Stdio.write_out("$cp $mode ${g.data.pokemon[i].id} $line\n")?
@@ -31,10 +38,9 @@ pub fn main() fails { pvpoke.Invalid, std.sys.IoError, std.Malformed, pvpoke.Jso
                         let cp = pvpoke.cp_at(s.base, pvpoke.Ivs { atk: 0, def: 0, hp: 0 }, pvpoke.CPMS[0])
                         line.push(" ${std.num.max(10, cp)}")
                     } else {
-                        let rows = pvpoke.spreads(s, limit, 50.0, pvpoke.iv_floor(s, limit))
+                        let rows = pvpoke.top_spreads(s, limit, 50.0, 0, 3)
                         if rows.is_empty() { line.push(" ") }
-                        for i in 0..std.num.min(rows.len(), 3) {
-                            let r = rows[i]
+                        for r in rows {
                             let v = r.ivs
                             let level = "${r.level}".replace(".0", "")
                             line.push(" $level/${v.atk}/${v.def}/${v.hp}/${r.cp}")
@@ -85,24 +91,29 @@ pub fn battles(g: pvpoke.Game, text: str) -> str fails { pvpoke.Invalid, pvpoke.
 }
 
 // Vary the starting conditions independently from the ranked movesets.
-priv fn varied(g: pvpoke.Game, cp: i64, mode: u64, i: u64) -> str fails { pvpoke.Invalid } {
-    let j = (i * 53 + mode * 119 + 17) % g.data.pokemon.len()
+priv fn varied(g: pvpoke.Game, cp: i64, mode: u64, i: u64, offset: u64, mirror: bool) -> str fails { pvpoke.Invalid } {
     let a = pvpoke.fighter(g, g.data.pokemon[i].id, cp, 50.0, false)?
-    let d = pvpoke.fighter(g, g.data.pokemon[j].id, cp, 50.0, false)?
-    let pk: Vec<pvpoke.Side> = [pvpoke.side(a, 0, 0), pvpoke.side(d, 0, 0)]
+    let pk: Vec<pvpoke.Side> = [pvpoke.side(a, 0, 0)]
+    if !mirror {
+        let j = (i * 53 + mode * 119 + 17 + offset * 197) % g.data.pokemon.len()
+        let d = pvpoke.fighter(g, g.data.pokemon[j].id, cp, 50.0, false)?
+        pk.push(pvpoke.side(d, 0, 0))
+    }
     let b = pvpoke.Battle.new()
     b.cp = cp
-    b.rng = .Some(pvpoke.Mulberry32.new(i + 777))
+    b.rng = .Some(pvpoke.Mulberry32.new(i + 777 + offset * 13457))
     for k in 0..2u64 {
-        let key = (i * 17 + mode * 73 + 43 * k).to_i64()
-        b.set_new_pokemon(g, mut pk, k, k)?
-        pk[k].starting_shields = key % 3
-        pk[k].start_energy = key % 101
-        pk[k].start_cooldown = (key % 4) * 500
-        pk[k].start_attack = key % 5 - 2
-        pk[k].start_defense = key % 7 - 3
-        pk[k].bait_shields = key % 3
-        pk[k].optimize_move_timing = key % 4 != 0
+        let key = (i * 17 + mode * 73 + 43 * k + offset * 31).to_i64()
+        // In a mirror both battle slots refer to one list member.
+        let member = if mirror { 0u64 } else { k }
+        b.set_new_pokemon(g, mut pk, member, k)?
+        pk[member].starting_shields = key % 3
+        pk[member].start_energy = key % 101
+        pk[member].start_cooldown = (key % 4) * 500
+        pk[member].start_attack = key % 5 - 2
+        pk[member].start_defense = key % 7 - 3
+        pk[member].bait_shields = key % 3
+        pk[member].optimize_move_timing = key % 4 != 0
     }
     if mode == 1 { b.decision_method = .Random }
     b.simulate(g, mut pk)?

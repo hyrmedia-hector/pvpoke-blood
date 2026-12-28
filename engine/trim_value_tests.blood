@@ -1,0 +1,8 @@
+namespace pvpoke
+
+test "trim ranks with Serde number formats and ordered nested keys" {
+    let text = r#"[{"speciesId":"a","score":1e-5,"moveset":[{"z":1,"a":[{"z":2,"a":3}],"\u007a":4},null,true,false,-0,42,42.00,-0.00100,1e+16,1e-6,1e-400]}]"#
+    let expected = r#"[{"speciesId":"a","score":0.00001,"moveset":[{"a":[{"a":3,"z":2}],"z":4},null,true,false,-0.0,42,42.0,-0.001,1e+16,1e-6,0.0],"moves":{}}]"#
+    assert trim_rankings(text)? == expected
+    assert trim_rankings(expected)? == expected
+}

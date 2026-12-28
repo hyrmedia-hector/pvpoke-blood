@@ -108,6 +108,10 @@ priv fn choose_slot(g: Game, mut p: Fighter, slot: MoveSlot, index: u64, m: u64)
     } else { write_slot(mut p, index, .Some(m)) }
 }
 
+priv fn selection_move(g: Game, id: str) -> u64 fails { Invalid } {
+    g.move_index(id) ?? fail Invalid { reason: "pokemon: select an unknown move id" }
+}
+
 pub fn select_move(g: Game, mut p: Fighter, request: MoveSlot, id: str, index: u64, disallow_custom_addition: bool) fails { Invalid } {
     let slot = slot_of(request, index)
     if slot != .Fast && index >= CHARGED_SLOTS { fail Invalid { reason: "pokemon: charged slot $index is past the third slot" } }
@@ -136,8 +140,7 @@ pub fn select_move(g: Game, mut p: Fighter, request: MoveSlot, id: str, index: u
     if !disallow_custom_addition {
         let _ = add_new_move(g, mut p, id, slot, true, index)?
     } else if slot != .ExtraCharged {
-        if id == "none" { fail Invalid { reason: "pokemon: select an unknown move id" } }
-        choose_slot(g, mut p, slot, index, g.move_index(id)?)?
+        choose_slot(g, mut p, slot, index, selection_move(g, id)?)?
     }
 }
 
@@ -179,25 +182,34 @@ pub fn replace_move(g: Game, mut p: Fighter, slot: MoveSlot, old_id: str, new_id
 
 pub fn select_optional_moveset(g: Game, mut p: Fighter, fast: Option<str>, charged: Option<Vec<str>>) fails { Invalid } {
     if fast is .Some(id) { select_move(g, mut p, .Fast, id, 0, false)? }
-    if charged is .Some(ids) {
-        for i in 0..ids.len() { select_move(g, mut p, .Charged, ids[i], i, false)? }
-        if ids.len() < 2 { select_move(g, mut p, .Charged, "none", 1, false)? }
-    }
+    if charged is .Some(ids) { select_charged(g, mut p, ids)? }
 }
 
-// The CLI requires a complete list and rejects unknown ids before it changes the fighter.
+priv fn select_charged(g: Game, mut p: Fighter, ids: [str]) fails { Invalid } {
+    for i in 0..ids.len() { select_move(g, mut p, .Charged, ids[i], i, false)? }
+    if ids.len() < 2 { select_move(g, mut p, .Charged, "none", 1, false)? }
+}
+
+// A missing list leaves the charged slots intact. select_optional_moveset
+// also accepts an explicit empty charged list or an omitted fast move.
 pub fn select_moveset(g: Game, mut p: Fighter, ids: [str]) fails { Invalid } {
+    if ids.is_empty() { return }
+    select_move(g, mut p, .Fast, ids[0], 0, false)?
+    if ids.len() > 1 { select_charged(g, mut p, ids[1..ids.len()])? }
+}
+
+// Validate the complete list before applying any changes.
+pub fn select_checked_moveset(g: Game, mut p: Fighter, ids: [str]) fails { Invalid } {
     if ids.is_empty() || ids.len() > 4 { fail Invalid { reason: "expected one fast move and up to three charged moves" } }
     for i in 0..ids.len() {
         if i == 0 || ids[i] != "none" {
             let slot: MoveSlot = if i == 0 { .Fast } else { .Charged }
-            slot_accepts(slot, g.data.moves[g.move_index(ids[i])?])?
+            slot_accepts(slot, g.data.moves[selection_move(g, ids[i])?])?
         }
     }
     let next = p.clone()
     select_move(g, mut next, .Fast, ids[0], 0, false)?
-    for i in 1..ids.len() { select_move(g, mut next, .Charged, ids[i], i - 1, false)? }
-    if ids.len() < 3 { select_move(g, mut next, .Charged, "none", 1, false)? }
+    select_charged(g, mut next, ids[1..ids.len()])?
     p = move next
 }
 
@@ -214,7 +226,7 @@ pub fn select_recommended_moveset(g: Game, mut p: Fighter, rankings: Option<[Ent
 pub fn select_recommended_against(g: Game, mut p: Fighter, rankings: Option<[Entry]>, opponent: Option<view Fighter>) fails { Invalid } {
     let .Some(rows) = rankings else { return }
     for row in rows {
-        if row.id != g.data.pokemon[p.original].id { continue }
+        if row.id != p.species_id(g) { continue }
         let ids = row.moveset
         let n = std.num.min(3, ids.len())
         let charged = ids.slice(std.num.min(1, n), n)

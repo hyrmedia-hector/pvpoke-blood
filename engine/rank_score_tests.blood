@@ -1,0 +1,68 @@
+namespace pvpoke
+
+test "counter boundary and stable tie order match full sorting" {
+    let cells: Vec<Cell> = []
+    let ids: Vec<str> = []
+    for i in 0..45u64 {
+        ids.push("p$i")
+        cells.push(Cell { rating: 500, adjusted: 500.0, opponent: 500 })
+    }
+    for seed in 0..45u64 {
+        for i in 0..cells.len() {
+            let rating = 200 + ((i * 23 + seed * (i + 5)) % 7).to_i64() * 100
+            cells[i].rating = rating
+            cells[i].opponent = 1000 - rating
+            cells[i].op_score = ((i * 9 + seed * i * i) % 8).to_f64()
+            cells[i].score = ((i * seed + i * i) % 4).to_f64()
+        }
+        if seed % 5 == 0 { cells[3].op_score = std.f64.INFINITY }
+        if seed % 7 == 0 { cells[2].score = std.f64.NAN }
+        if seed % 11 == 0 { cells[8].op_score = std.f64.NAN }
+        for every in [false, true] {
+            let (wins, losses) = key_matchups(ids, cells, every)
+            let (expected_wins, expected_losses) = sorted_matchups(ids, cells, every)
+            assert std.json.encode(wins) == std.json.encode(expected_wins)
+            assert std.json.encode(losses) == std.json.encode(expected_losses)
+        }
+    }
+}
+
+test "custom score passes compound the curve and skip mirror weights" {
+    let cells: Vec<Cell> = [Cell { rating: 800, adjusted: 800.0, opponent: 200, op_adjusted: 200.0 }]
+    let expected = 800.0
+    for pass in 0..7u64 {
+        let cols = score_columns([0], [0.9], [0.0], pass, pass == 6)
+        let score = score_line(0, mut cells, cols, false, pass == 6)
+        assert score.is_nan()
+        expected = 700.0 + (expected - 700.0f64).sqrt()
+        assert cells[0].adjusted == expected
+    }
+    assert cells[0].score == 0.0 && cells[0].op_score == 200.0
+}
+
+test "ranking output escapes fields and keeps the optional field order" {
+    let row = Row {
+        id: "x", name: "Y\nZ", rating: 400,
+        moveset: ["A\"B", "C"], fast_array: true,
+        score: std.f64.INFINITY, scores: [10.0, std.f64.NAN],
+        editor_score: .Some(90.0), editor_notes: .Some("test"),
+        stats: .Some(OverallStats { product: 10, atk: 5.0, def: 5.0, hp: 400 }),
+    }
+    let expected = r#"{"speciesId":"x","speciesName":"Y\nZ","rating":400,"matchups":[],"counters":[],"moves":{"fastMoves":[],"chargedMoves":[]},"moveset":[["A\"B"],"C"],"score":null,"scores":[10.0,null],"editorScore":90.0,"editorNotes":"test","stats":{"product":10,"atk":5.0,"def":5.0,"hp":400}}"#
+    assert std.json.encode(row) == expected
+}
+
+test "overall uses the constructor ID for the editor override" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let cats = overall_example()
+        cats[0][0].id = "medicham_xl_xl"
+        let overrides: Vec<OverrideSet> = [OverrideSet { league: 1500, cup: "all", pokemon: [
+            Override { id: "medicham", editor_score: .Some(25.0) },
+            Override { id: "medicham_xl", editor_score: .Some(99.0) },
+        ] }]
+        let results = build_overall(g, "all", 1500, cats, overrides)?
+        assert results.overall[0].id == "medicham_xl_xl"
+        assert results.overall[0].editor_score == .Some(99.0)
+    }
+}

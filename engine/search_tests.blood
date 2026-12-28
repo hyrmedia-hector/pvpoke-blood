@@ -1,5 +1,12 @@
 namespace pvpoke
 
+priv fn search_plan_with_turn(g: Game, a: Side, d: Side, mut finish: f64) -> Option<Vec<u64>> {
+    let table = DamageTable {}
+    let search = PlanSearch {}
+    if !search_plan(g, a, d, mut finish, mut search, mut table) { return .None }
+    .Some(move search.plan)
+}
+
 test "search returns the first knockout and the original charged slots" {
     provide { std.sys.Host } {
         let g = load("data/gamemaster.json")?
@@ -68,5 +75,45 @@ test "search accounts for consecutive stat changes and the Melmetal matchup" {
         check_search_plan(g, "melmetal", moves, "registeel", 2, 100, 25.0, [1, 1, 0, 1, 0])?
         check_search_plan(g, "medicham", ["COUNTER", "POWER_UP_PUNCH", "ICE_PUNCH"], "azumarill", 1, 65, 45.0, [0, 0, 0, 1, 1])?
         check_search_plan(g, "nidoqueen", ["POISON_JAB", "POISON_FANG", "EARTH_POWER"], "azumarill", 2, 65, 23.0, [0, 0, 1])?
+    }
+}
+
+// After the first search, the table, plan, queue and stack must retain
+// their storage. Use the same hit values for both searches.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn repeat_plan(g: Game, a: Side, d: Side, mut work: Planning, mut table: DamageTable) {
+    let finish = -1.0
+    assert search_plan(g, a, d, mut finish, mut work.search, mut table)
+    assert finish == 25.0
+    assert work.search.plan.len() == 5 && work.search.plan[0] == 1 && work.search.plan[4] == 0
+    let ttl = turns_to_live(g, a, d, mut work.stack, mut table)
+    assert ttl.limited
+}
+
+test "repeated searches reuse the queue, plan and survival stack" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "melmetal", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["THUNDER_SHOCK", "SUPER_POWER", "DOUBLE_IRON_BASH"])?
+        let a = side(p, 0, 100)
+        let d = side(fighter(g, "registeel", 1500, 50.0, false)?, 2, 100)
+        d.index = 1
+        reset_active(g, mut a, d)
+        reset_active(g, mut d, a)
+        a.hp = 1
+        let table = DamageTable {}
+        let work = Planning {}
+        let finish = -1.0
+        assert search_plan(g, a, d, mut finish, mut work.search, mut table)
+        assert turns_to_live(g, a, d, mut work.stack, mut table).limited
+        repeat_plan(g, a, d, mut work, mut table)
+        d.hp = 1000000
+        assert !search_plan(g, a, d, mut finish, mut work.search, mut table)
+        assert work.search.plan.is_empty() && finish == 25.0
+        d.hp = 1
+        d.shields = 0
+        a.energy = 0
+        assert search_plan(g, a, d, mut finish, mut work.search, mut table)
+        assert finish == turns(g.data.moves[p.fast]).to_f64() && work.search.plan.is_empty()
     }
 }

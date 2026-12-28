@@ -1,0 +1,31 @@
+namespace pvpoke_cli.verify_ivs
+
+// Compare the integer fields and the bits of every floating-point result.
+pub fn main() fails { pvpoke.Invalid, pvpoke.JsonError, std.sys.IoError } {
+    provide { std.sys.Host } {
+        let g = pvpoke.load("data/gamemaster.json")?
+        let cps = [500i64, 1500, 2500, 10000]
+        let caps = [40.0f64, 41.0, 50.0, 51.0]
+        let sizes = [1u64, 2, 3, 10, 32, 33]
+        let sorts: Vec<pvpoke.IvStat> = [.Overall, .Level, .Atk, .Def, .Hp, .Cp]
+        for i in 0..g.data.pokemon.len() {
+            let s = g.data.pokemon[i]
+            let p = pvpoke.fighter(g, s.id, cps[i % 4], caps[i / 4 % 4], false)?
+            let line = s.id.clone()
+            for j in 0..sorts.len() {
+                let order: pvpoke.IvOrder = if (i + j) % 2 == 0 { .Ascending } else { .Descending }
+                let filters: Vec<pvpoke.IvFilter> = []
+                if (i / 7 + j) % 3 == 0 {
+                    filters = [pvpoke.IvFilter { stat: .Hp, minimum: 65.0 }, pvpoke.IvFilter { stat: .Def, minimum: 75.0 }]
+                }
+                let floor = ((i + j * 3) % 16).to_i64()
+                let rows = pvpoke.generate_iv_combinations(g, p, sorts[j], order, sizes[(i + j) % 6], filters, floor)
+                line.push(" ${rows.len()}")
+                for r in rows {
+                    line.push(" ${r.ivs.atk}/${r.ivs.def}/${r.ivs.hp}/${r.level.to_bits()}/${r.atk.to_bits()}/${r.def.to_bits()}/${r.hp}/${r.cp}/${r.product().to_bits()}")
+                }
+            }
+            std.sys.Stdio.write_out("$line\n")?
+        }
+    }
+}

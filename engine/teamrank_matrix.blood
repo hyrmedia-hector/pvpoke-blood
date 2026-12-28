@@ -25,25 +25,26 @@ pub fn matrix_damage_by_stats(
     let value = attack
     if current_form_change(g, a) is .Some(change) && change.trigger == .ActivateCharged && m.charged {
         let id = change.alternative_form_id ?? ""
-        let .Some(stats) = form_stats(g, a, id) else { fail Invalid { reason: "no form stats for $id" } }
+        let .Some(stats) = form_stats(g, a, id) else { fail Invalid { reason: "teamranker: pokemon: no stats for the new form at this CP" } }
         value = stats.atk
     }
     if m.method == "percentMaxHP" { return percent_max_hp(m.power, d.stats.hp) }
-    let mega = mega_multiplier(m.mega && g.data.pokemon[a.original].tags.contains("mega"), a.mega_level)
+    let mega = mega_multiplier(m.mega && special(g, a, MEGA), a.mega_level)
     damage_by_stats(m.power, stab(g.data.pokemon[a.species], m), value, defense, mega, eff)
 }
 
 priv fn matrix_hit(g: Game, a: Side, d: Side, index: u64) -> i64 fails { Invalid } {
     let element = move_type(g, a.fighter, g.data.moves[index])
-    let known = for item in TYPE_NAMES { if element == item { break true } } else { false }
-    if !known { fail Invalid { reason: "unknown move type for ${g.data.moves[index].id}" } }
-    let eff = effectiveness(element, g.data.pokemon[d.fighter.species].types)
+    let id = live_type_id(element, g.data.moves[index].type_id)
+    if id >= NUM_TYPES { fail Invalid { reason: "teamranker: move type is not one of the 18 types: ${g.data.moves[index].id}" } }
+    let target = g.data.pokemon[d.fighter.species]
+    let eff = if current_types(target) { target.type_eff[id] } else { effectiveness(element, target.types) }
     matrix_damage_by_stats(g, a.fighter, d.fighter, effective_attack(g, a), effective_defense(g, d), eff, g.data.moves[index])?
 }
 
 priv fn matrix_charge(g: Game, a: Side, d: Side, slot: u64) -> Option<i64> fails { Invalid } {
     if slot >= a.fighter.slot_count() { return .None }
-    let .Some(index) = a.fighter.charged_slot(slot) else { fail Invalid { reason: "a required charged move slot is empty" } }
+    let .Some(index) = a.fighter.charged_slot(slot) else { fail Invalid { reason: "teamranker: a required charged move slot is empty" } }
     .Some(matrix_hit(g, a, d, index)?)
 }
 

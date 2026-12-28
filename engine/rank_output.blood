@@ -60,17 +60,21 @@ priv struct RankFileRow {
     @std.Json(omit_empty) stats: Option<OverallStats> = .None,
 }
 
-priv fn rank_moveset_json(row: Row) -> str {
-    if !row.fast_array || row.moveset.is_empty() { return std.json.encode(row.moveset) }
-    let text = "[["
-    text.push(std.json.encode(row.moveset[0]))
-    text.push("]")
-    for i in 1..row.moveset.len() {
-        text.push(",")
-        text.push(std.json.encode(row.moveset[i]))
+// Write each move directly to the caller's buffer. Only the fast move
+// can require a one-element array in the output.
+priv fn write_moveset(row: Row, mut out: [u8], mut at: u64) {
+    if !row.fast_array || row.moveset.is_empty() {
+        std.Json.to_json(row.moveset, mut out, mut at)
+        return
     }
-    text.push("]")
-    move text
+    std.json.put(mut out, mut at, "[[")
+    std.json.put_str(mut out, mut at, row.moveset[0])
+    std.json.put(mut out, mut at, "]")
+    for i in 1..row.moveset.len() {
+        std.json.put(mut out, mut at, ",")
+        std.json.put_str(mut out, mut at, row.moveset[i])
+    }
+    std.json.put(mut out, mut at, "]")
 }
 
 priv fn from_rank_file(move wire: RankFileRow) -> Row fails { std.json.Bad } {
@@ -87,15 +91,42 @@ priv fn from_rank_file(move wire: RankFileRow) -> Row fails { std.json.Bad } {
 
 impl std.Json for Row {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
-        let scores: Vec<Option<f64>> = []
-        for s in x.scores { scores.push(if s.is_finite() { .Some(s) } else { .None }) }
-        let encoded = RankFileRow {
-            id: x.id.clone(), name: x.name.clone(), rating: x.rating, matchups: x.matchups.clone(),
-            counters: x.counters.clone(), moves: x.moves.clone(), moveset: rank_moveset_json(x),
-            score: if x.has_score && x.score.is_finite() { .Some(x.score) } else { .None },
-            scores: move scores, editor_score: x.editor_score, editor_notes: x.editor_notes.clone(), stats: x.stats,
+        // Keep the Rust field order. Borrow the lists during both the
+        // size calculation and the write, without cloning a wire row.
+        std.json.put(mut out, mut at, r#"{"speciesId":"#)
+        std.json.put_str(mut out, mut at, x.id)
+        std.json.put(mut out, mut at, r#","speciesName":"#)
+        std.json.put_str(mut out, mut at, x.name)
+        std.json.put(mut out, mut at, r#","rating":"#)
+        std.Json.to_json(x.rating, mut out, mut at)
+        std.json.put(mut out, mut at, r#","matchups":"#)
+        std.Json.to_json(x.matchups, mut out, mut at)
+        std.json.put(mut out, mut at, r#","counters":"#)
+        std.Json.to_json(x.counters, mut out, mut at)
+        std.json.put(mut out, mut at, r#","moves":"#)
+        std.Json.to_json(x.moves, mut out, mut at)
+        std.json.put(mut out, mut at, r#","moveset":"#)
+        write_moveset(x, mut out, mut at)
+        std.json.put(mut out, mut at, r#","score":"#)
+        if x.has_score { std.json.put_f64(mut out, mut at, x.score) }
+        else { std.json.put(mut out, mut at, "null") }
+        if !x.scores.is_empty() {
+            std.json.put(mut out, mut at, r#","scores":"#)
+            std.Json.to_json(x.scores, mut out, mut at)
         }
-        std.Json.to_json(encoded, mut out, mut at)
+        if x.editor_score is .Some(value) {
+            std.json.put(mut out, mut at, r#","editorScore":"#)
+            std.json.put_f64(mut out, mut at, value)
+        }
+        if x.editor_notes is .Some(text) {
+            std.json.put(mut out, mut at, r#","editorNotes":"#)
+            std.json.put_str(mut out, mut at, text)
+        }
+        if x.stats is .Some(stats) {
+            std.json.put(mut out, mut at, r#","stats":"#)
+            std.Json.to_json(stats, mut out, mut at)
+        }
+        std.json.put(mut out, mut at, "}")
     }
     fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
         let wire: RankFileRow = std.Json.from_json(bytes, mut at)?

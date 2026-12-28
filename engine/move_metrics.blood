@@ -9,9 +9,10 @@ pub struct Defender {
 }
 
 pub fn Side.defender(s: Side, g: Game) -> Defender {
+    let species = g.data.pokemon[s.fighter.species]
     Defender {
         defense: effective_defense(g, s),
-        type_eff: effectiveness_table(g.data.pokemon[s.fighter.species].types),
+        type_eff: if current_types(species) { species.type_eff } else { effectiveness_table(species.types) },
         max_hp: s.fighter.stats.hp,
     }
 }
@@ -31,26 +32,36 @@ pub struct MoveMetrics {
     pub deps: f64 = 0.0,
 }
 
-pub fn Side.damage_to(s: Side, g: Game, index: u64, defender: Defender) -> i64 {
-    let m = g.data.moves[index]
+priv fn metric_type(g: Game, s: Side, m: Move) -> (u64, f64) {
+    let element = move_type(g, s.fighter, m)
+    let id = live_type_id(element, m.type_id)
+    let species = g.data.pokemon[s.fighter.species]
+    (id, stab_by_id(species, current_types(species), element, id))
+}
+
+priv fn metric_damage(g: Game, s: Side, m: Move, id: u64, bonus: f64, defender: Defender) -> i64 {
     if m.method == "percentMaxHP" { return percent_max_hp(m.power, defender.max_hp) }
     let attack = effective_attack(g, s)
     if m.charged && is_aegislash_shield(g, s) {
         if form_stats(g, s.fighter, "aegislash_blade") is .Some(blade) { attack = blade.atk }
     }
-    let element = move_type(g, s.fighter, m)
-    let bonus = if g.data.pokemon[s.fighter.species].types.contains(element) { STAB } else { 1.0 }
+    let eff = if id < NUM_TYPES { defender.type_eff[id] } else { 1.0 }
     let mega = mega_multiplier(m.mega && is_mega(g, s), s.fighter.mega_level)
-    default_damage(m.power, bonus, attack, defender.defense, defender.type_effectiveness(element), 1.0, mega)
+    default_damage(m.power, bonus, attack, defender.defense, eff, 1.0, mega)
+}
+
+pub fn Side.damage_to(s: Side, g: Game, index: u64, defender: Defender) -> i64 {
+    let m = g.data.moves[index]
+    let (id, bonus) = metric_type(g, s, m)
+    metric_damage(g, s, m, id, bonus, defender)
 }
 
 // Compute the values for any move in the pool. The game master stays immutable.
 pub fn initialize_move(g: Game, s: Side, index: u64, opponent: Option<view Defender>) -> MoveMetrics {
     let m = g.data.moves[index]
-    let element = move_type(g, s.fighter, m)
-    let bonus = if g.data.pokemon[s.fighter.species].types.contains(element) { STAB } else { 1.0 }
+    let (id, bonus) = metric_type(g, s, m)
     let hit = if opponent is .Some(target) {
-        s.damage_to(g, index, target)
+        metric_damage(g, s, m, id, bonus, target)
     } else { (m.power.to_f64() * bonus).floor().to_i64() }
     let duration = m.cooldown.to_f64() / 500.0
     let metrics = MoveMetrics { stab: bonus, damage: hit, dps: hit.to_f64() / duration }

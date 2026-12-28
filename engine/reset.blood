@@ -45,10 +45,9 @@ priv fn buffed_dpe(g: Game, m: Move, hit: i64) -> f64 {
 // Stat stages can change the damage during a battle. Keep the initial move
 // order, efficiency values and buff meters until the next move reset.
 priv fn refresh_damage(g: Game, mut a: Side, d: Side) {
-    a.active.fast_damage = damage(g, a, d, g.data.moves[a.fighter.fast])
-    for i in 0..a.fighter.count {
-        a.active.charged_damage[i] = damage(g, a, d, g.data.moves[a.fighter.charged[i]])
-    }
+    let (fast, charged) = selected_hits(g, a, d)
+    a.active.fast_damage = fast
+    a.active.charged_damage = charged
 }
 
 priv fn reset_active(g: Game, mut a: Side, d: Side) {
@@ -73,7 +72,7 @@ priv fn initial_meter(m: Move) -> f64 {
 
 // For the next battle of the same pair, reuse the order and efficiency
 // values at zero stages. A cache miss must leave the side intact.
-priv fn reset_for_battle_cached(g: Game, table: DamageTable, index: u64, mut a: Side, d: Side) -> bool {
+priv fn reset_for_battle_cached(g: Game, mut a: Side, hits: Option<(i64, [i64; 3])>) -> bool {
     let p = a.fighter
     let native = g.data.pokemon[p.species].native_stat_buffs
     if g.data.pokemon[p.form_source ?? p.species].form_change.is_some() ||
@@ -81,7 +80,9 @@ priv fn reset_for_battle_cached(g: Game, table: DamageTable, index: u64, mut a: 
         a.start_attack != 0 || a.start_defense != 0 || native[0] != 0 || native[1] != 0 {
         return false
     }
-    if !table.restore_base_damages(g, index, mut a, d) { return false }
+    let .Some(values) = hits else { return false }
+    a.active.fast_damage = values.0
+    a.active.charged_damage = values.1
     restore_start_values(mut a)
     for i in 0..a.fighter.count {
         a.meters[i + 1] = initial_meter(g.data.moves[a.fighter.charged[i]])
@@ -90,31 +91,37 @@ priv fn reset_for_battle_cached(g: Game, table: DamageTable, index: u64, mut a: 
 }
 
 priv fn reset_order(g: Game, mut a: Side) {
-    let p = a.fighter
+    a.active = ordered_moves(g, a.fighter, a.active, a.active.fast_damage, a.active.charged_damage)
+    for i in 0..a.fighter.count {
+        a.meters[i + 1] = initial_meter(g.data.moves[a.fighter.charged[i]])
+    }
+}
+
+// Rank usage reads the same preferences without copying or changing the battle side.
+priv fn ordered_moves(g: Game, p: Fighter, prior: Active, quick: i64, hits: [i64; 3]) -> Active {
     let fast = g.data.moves[p.fast]
     let duration = fast.cooldown.to_f64() / 500.0
     let active = Active {
         selection: p.charged,
-        fast_damage: a.active.fast_damage,
-        fast_dps: a.active.fast_damage.to_f64() / duration,
+        fast_damage: quick,
+        fast_dps: quick.to_f64() / duration,
         eps: fast.gain.to_f64() / duration,
-        fastest: a.active.fastest,
+        fastest: prior.fastest,
     }
     active.deps = active.fast_dps * active.eps
     for i in 0..p.count {
         let m = g.data.moves[p.charged[i]]
-        active.marked[i] = a.active.selection[i] == p.charged[i] && a.active.marked[i]
+        active.marked[i] = prior.selection[i] == p.charged[i] && prior.marked[i]
         active.debuff[i] = debuffs(m) || active.marked[i]
         active.boost[i] = boosts(m)
         active.attack_debuff[i] = m.self_attack_debuffing
         active.defense_debuff[i] = m.self_defense_debuffing
-        let hit = a.active.charged_damage[i]
+        let hit = hits[i]
         active.charged_damage[i] = hit
         active.dps[i] = hit.to_f64() / (m.cooldown.to_f64() / 500.0)
         if m.energy > 0 {
             active.dpe[i] = if active.marked[i] { hit.to_f64() / m.energy.to_f64() } else { buffed_dpe(g, m, hit) }
         }
-        a.meters[i + 1] = initial_meter(m)
 
         // Insert after equal costs. Save the fastest slot before preferences.
         let j = i
@@ -132,7 +139,7 @@ priv fn reset_order(g: Game, mut a: Side) {
         }
         active.best = best_move(g, p, active)
     }
-    a.active = move active
+    move active
 }
 
 priv fn higher_chance(a: Move, b: Move) -> bool {

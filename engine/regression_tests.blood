@@ -22,7 +22,7 @@ test "invalid moves do not partially commit a turn or a moveset" {
         let g = load("data/gamemaster.json")?
         let a = fighter(g, "venusaur", 1500, 50.0, false)?
         let first = a.fast
-        assert (try select_moveset(g, mut a, ["VINE_WHIP", "UNKNOWN"])).is_err()
+        assert (try select_checked_moveset(g, mut a, ["VINE_WHIP", "UNKNOWN"])).is_err()
         assert a.fast == first
         let b = Battle { sides: [side(a, 0, 0), side(a, 0, 0)] }
         assert (try step(g, mut b, [0, 1], [false, false])).is_err()

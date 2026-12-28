@@ -55,7 +55,7 @@ priv fn shield_policy(b: Battle, use_shield: bool, actor: u64, m: Move, damage: 
     match policy.shield_mode {
         .Ai => use_shield,
         .Always => true,
-        .Ko => damage >= b.sides[1 - actor].hp,
+        .Ko => damage >= b.sides[b.opposing(actor)].hp,
     }
 }
 
@@ -80,7 +80,7 @@ priv fn avoid_debuff(g: Game, a: Side, d: Side, mut options: [Weighted<u64>]) {
 }
 
 priv fn decide_random_action(g: Game, mut b: Battle, actor: u64) -> i64 {
-    let other = 1 - actor
+    let other = b.opposing(actor)
     let energy = b.sides[actor].energy
     let count = b.sides[actor].fighter.count
     let order = b.sides[actor].active.order
@@ -98,7 +98,7 @@ priv fn decide_random_action(g: Game, mut b: Battle, actor: u64) -> i64 {
         let slot = order[i]
         let cost = charge_cost(g, b.sides[actor], slot)
         if energy < cost { continue }
-        let hit = charge_hit(g, b.sides[actor], b.sides[other], slot)
+        let hit = cached_charge_hit(g, b.sides[actor], b.sides[other], slot, mut b.damage_table)
         b.sides[actor].active.charged_damage[slot] = hit
         let current = weight
         if hit >= b.sides[other].hp && b.sides[other].shields == 0 {

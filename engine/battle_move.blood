@@ -40,8 +40,8 @@ priv fn shields_move(g: Game, mut b: Battle, a: u64, slot: u64, m: Move, hit: i6
             fail Invalid { reason: "battle: charged action refers to a missing move" }
         }
         let draw = b.random()
-        random_shield(g, b.sides[a], b.sides[d], choice, draw)
-    } else { should_shield(g, b.sides[a], b.sides[d], choice) }
+        random_shield_cached(g, b.sides[a], b.sides[d], choice, draw, mut b.damage_table, a == d)
+    } else { should_shield_cached(g, b.sides[a], b.sides[d], choice, mut b.damage_table, a == d) }
     shield_policy(b, use, a, m, hit)
 }
 
@@ -58,26 +58,29 @@ priv fn apply_shield(g: Game, mut b: Battle, d: u64, hit: i64, display: i64) -> 
 }
 
 priv fn insert_missile(g: Game, mut b: Battle, actor: u64) {
-    let .Some(index) = missile(g, b.sides[actor]) else { return }
-    let gulp = if g.data.moves[index].id == "GULP_MISSILE_PIKACHU" { Gulp.Pikachu } else { Gulp.Arrokuda }
+    if !is_cramorant_gulp(g, b.sides[actor]) { return }
+    // Choose the missile before the form changes. Resolve its move when the action runs.
+    let id = g.data.pokemon[b.sides[actor].fighter.species].id
+    let gulp = if id == "cramorant_gorging" { Gulp.Pikachu } else { Gulp.Arrokuda }
     let priority = b.sides[actor].priority
     let ai = new_action(mut b, .Charged(.Gulp(gulp)), actor, priority)
     let pos = std.num.min(b.action_index, b.turn_actions.len())
-    let i = b.turn_actions.len()
+    let end = b.turn_actions.len()
     b.turn_actions.push(ai)
-    while i > pos {
-        b.turn_actions[i] = b.turn_actions[i - 1]
-        i -= 1
+    if pos < end {
+        b.turn_actions.copy_within(pos + 1, pos, end - pos)
+        b.turn_actions[pos] = ai
     }
-    b.turn_actions[pos] = ai
     if b.real_time { b.turns -= 1 }
 }
 
 priv fn hp_trigger(g: Game, mut b: Battle, d: u64, charged: bool) fails { Invalid } {
-    let old = b.sides[d].fighter.species
+    let .Some(fc) = current_form_change(g, b.sides[d].fighter) else { return }
+    if fc.trigger != .Hp { return }
+    let old = if b.observe { timeline_name(g, b.sides[d].fighter).to_owned() } else { "" }
     let .Some(delay) = hp_form_change(g, mut b.sides[d])? else { return }
     reset_for_opponent(g, mut b, d)
-    if b.observe { form_event(g, mut b, d, g.data.pokemon[old].name, charged) }
+    if b.observe { form_event(g, mut b, d, old, charged) }
     b.round_form_animation = true
     b.time += delay
 }
@@ -85,6 +88,25 @@ priv fn hp_trigger(g: Game, mut b: Battle, d: u64, charged: bool) fails { Invali
 priv fn move_slot(p: Fighter, index: u64) -> u64 {
     for i in 0..p.count { if p.charged[i] == index { return i + 1 } }
     4
+}
+
+// A simulated fast move without events needs no shield, charged attack or
+// display state. Keep the original hit on the move even in Shield Form.
+@inline(always)
+priv fn use_fast_move_silent(g: Game, mut b: Battle, actor: u64) fails { Invalid } {
+    let d = b.opposing(actor)
+    let index = b.sides[actor].fighter.fast
+    let m = g.data.moves[index]
+    let hit = damage_cached(g, mut b.damage_table, actor, b.sides[actor], b.sides[d], index)
+    b.sides[actor].active.fast_damage = hit
+    let aegis = is_aegislash_shield(g, b.sides[actor])
+    let gain = if aegis { 6 } else { m.gain }
+    b.sides[actor].energy = std.num.min(100, b.sides[actor].energy + gain)
+    if aegis && m.gain > 0 { hit = 1 }
+    b.sides[d].hp = std.num.max(0, b.sides[d].hp - hit)
+    if m.has_buffs() { let _ = apply_move_buffs(g, mut b, actor, 0, m) }
+    hp_trigger(g, mut b, d, false)?
+    if b.sides[d].hp <= 0 { b.sides[d].fainted_by_charged = false }
 }
 
 priv fn use_move_shielded(g: Game, mut b: Battle, actor: u64, kind: ActionKind, shield: Option<bool>) fails { Invalid } {
@@ -132,7 +154,7 @@ priv fn use_move_index(g: Game, mut b: Battle, actor: u64, index: u64, shield: O
     }
     if aegis && m.gain > 0 { hit = 1 }
     b.sides[d].hp = std.num.max(0, b.sides[d].hp - hit)
-    display += display_offset(b, m, m.charged, m.instant)
+    if b.observe { display += display_offset(b, m, m.charged, m.instant) }
     let buff = apply_move_buffs(g, mut b, actor, slot, m)
     let values: Vec<TimelineValue> = if b.observe { move_values(g, b, actor, m, hit, buff) } else { [] }
     let after = m.charged && after_charge(g, mut b.sides[actor], m.id)?

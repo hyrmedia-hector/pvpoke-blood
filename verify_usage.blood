@@ -1,0 +1,60 @@
+namespace pvpoke_cli.verify_usage
+
+// The ranker consumes the same shares in pool order for distinct move IDs.
+priv fn check_pool(g: pvpoke.Game, indices: [u64], rows: [pvpoke.MoveUse], values: [f64], mut offset: u64) {
+    assert indices.len() == rows.len()
+    for index in indices {
+        let found = for row in rows {
+            if row.id != g.data.moves[index].id { continue }
+            if row.uses is .Some(x) { assert values[offset] == x }
+            else { assert values[offset].is_nan() }
+            break true
+        } else { false }
+        assert found
+        offset += 1
+    }
+}
+
+priv fn check_alignment(g: pvpoke.Game, a: pvpoke.Side, d: pvpoke.Side, usage: pvpoke.MoveUsage) fails { pvpoke.Invalid } {
+    if !pvpoke.has_unique_pool_ids(a.fighter) { return }
+    let values: Vec<f64> = []
+    pvpoke.generate_aligned_usage(g, a, d, 1.25, mut values)?
+    let offset = 0u64
+    check_pool(g, a.fighter.fast_pool, usage.fast, values, mut offset)
+    check_pool(g, a.fighter.charged_pool, usage.charged, values, mut offset)
+    check_pool(g, a.fighter.extra_pool, usage.extra, values, mut offset)
+    assert offset == values.len()
+}
+
+// Compare move order, IDs, nulls and weighted shares for all three pools.
+pub fn main() fails { pvpoke.Invalid, pvpoke.JsonError, std.sys.IoError } {
+    provide { std.sys.Host } {
+        let g = pvpoke.load("data/gamemaster.json")?
+        for cp in pvpoke.LEAGUES {
+            for i in 0..g.data.pokemon.len() {
+                let id = g.data.pokemon[i].id
+                let j = (i * 53 + 110) % g.data.pokemon.len()
+                let a = pvpoke.fighter(g, id, cp, 50.0, false)?
+                let d = pvpoke.fighter(g, g.data.pokemon[j].id, cp, 50.0, false)?
+                for scenario in 0..3 {
+                    let u = if scenario == 0 {
+                        pvpoke.generate_move_usage(g, a, .None, 1.25)?
+                    } else {
+                        let p = pvpoke.side(a, 0, 0)
+                        let q = pvpoke.side(d, 0, 0)
+                        if scenario == 2 {
+                            p.attack = i.to_i64() % 7 - 3
+                            q.defense = i.to_i64() % 5 - 2
+                        }
+                        let row = pvpoke.generate_battle_usage(g, p, q, 1.25)?
+                        check_alignment(g, p, q, row)?
+                        move row
+                    }
+                    let pools: Vec<Vec<pvpoke.MoveUse>> = [move u.fast, move u.charged, move u.extra]
+                    let lists = std.json.encode(pools)
+                    std.sys.Stdio.write_out("$cp $id $scenario $lists\n")?
+                }
+            }
+        }
+    }
+}

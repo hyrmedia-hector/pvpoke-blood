@@ -1,0 +1,69 @@
+namespace pvpoke
+
+test "a bounded IV list matches the full stable order for each stat" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "medicham", 1500, 50.0, false)?
+        let sorts: Vec<IvStat> = [.Level, .Atk, .Def, .Hp, .Overall, .Cp]
+        let orders: Vec<IvOrder> = [.Ascending, .Descending]
+        let filters: Vec<IvFilter> = [IvFilter { stat: .Cp, minimum: 1400.0 }]
+        for sort in sorts {
+            for order in orders {
+                let all = generate_iv_combinations(g, p, sort, order, 4096, filters, 6)
+                assert all.len() > 33
+                for n in [0u64, 2, 3, 10, 32, 33] {
+                    let got = generate_iv_combinations(g, p, sort, order, n, filters, 6)
+                    assert got.len() == n
+                    for i in 0..n {
+                        assert got[i].ivs == all[i].ivs
+                        assert got[i].level == all[i].level && got[i].cp == all[i].cp
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "equal products keep the first HP spreads at a cutoff" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let s = g.data.pokemon[g.find("medicham")?]
+        let pair = top_spreads(s, 1500, 50.0, 0, 2)
+        assert pair[0].product() == pair[1].product()
+        assert pair[0].ivs == Ivs { atk: 5 }
+        assert pair[1].ivs == Ivs { atk: 5, hp: 14 }
+        let first = top_spreads(s, 1500, 50.0, 0, 1)
+        assert first.len() == 1 && first[0].ivs == pair[0].ivs
+        let all = top_spreads(s, 1500, 50.0, 15, 10)
+        assert all.len() == 1 && all[0].ivs == Ivs {}
+    }
+}
+
+test "stat conversion saturates in the signed 32-bit range" {
+    assert stat_integer(std.f64.NAN) == 0
+    assert stat_integer(-0.1) == -1
+    assert stat_integer(2147483646.999) == 2147483646
+    assert stat_integer(2147483649.0) == 2147483647
+    assert stat_integer(-2147483649.0) == -2147483648
+    assert iv_compare(std.f64.NAN, 0.0, .Descending) == .Greater
+    assert iv_compare(-0.0, 0.0, .Ascending) == .Equal
+}
+
+test "a one-spread search updates its record before it applies filters" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "medicham", 1500, 50.0, false)?
+        let filters = [IvFilter { stat: .Def, minimum: 135.0 }]
+        let one = generate_iv_combinations(g, p, .Atk, .Descending, 1, filters, 8)
+        assert one.is_empty()
+        let pair = generate_iv_combinations(g, p, .Atk, .Descending, 2, filters, 8)
+        assert pair.len() == 2 && pair[0].ivs == Ivs { atk: 15, def: 13, hp: 8 }
+    }
+}
+
+test "the raw spread iterator includes its lower endpoint" {
+    let rows = iv_spreads(-1)
+    assert rows.len() == 4913
+    assert rows[0] == Ivs {} && rows[16] == Ivs { atk: -1 }
+    assert rows[4912] == Ivs { atk: -1, def: -1, hp: -1 }
+}

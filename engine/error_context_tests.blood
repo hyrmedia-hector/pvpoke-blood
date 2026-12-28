@@ -1,0 +1,57 @@
+namespace pvpoke
+
+test "team ranking errors identify the cup, slot and source operation" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let name = "unknown\t\u{0}"
+        let .Err(bad) = try TeamFormat.new(g, name, 1500, 50.0, .None) else { assert false; return }
+        assert bad.reason == r#"teamranker: unknown cup: "unknown\t\0""#
+        let r = TeamRanker { targets: [0] }
+        let pk = prepare(g, ["venusaur", "charizard"], 1500, 50.0)?
+        let league = TeamLeague { cp: 1500, cup: Cup { name } }
+        let .Err(cup) = try r.rank(g, mut pk, [1], league, [], .Matrix) else { assert false; return }
+        assert cup.reason == bad.reason
+        league.cup = g.cup("all")?
+        pk[1].fast = g.move_index("FRENZY_PLANT")?
+        let .Err(slot) = try r.rank(g, mut pk, [1], league, [], .Matrix) else { assert false; return }
+        assert slot.reason == "teamranker: battle: pokemon: the fast slot needs a move that gains energy"
+        pk[0].count = 0
+        let .Err(traits) = try generate_traits(g, pk[0], 1500, []) else { assert false; return }
+        assert traits.reason == "teamranker: a required charged move slot is empty"
+    }
+}
+
+test "simulated and live player setup errors retain their distinct context" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let ai = Script {}
+        let b = RealTimeBattle.new(Battle.new(), [])
+        let .Err(unset) = try b.start(g, mut ai) else { assert false; return }
+        assert unset.reason == "battle: real time: the battle is not set up"
+        b.set_up([Player.new(0), Player.new(1)], Mulberry32.new(1))?
+        let .Err(empty) = try b.start(g, mut ai) else { assert false; return }
+        assert empty.reason == "battle: both pokemon slots must be set"
+        let .Err(live) = try b.set_up([Player.new(0), Player.new(1)], Mulberry32.new(1)) else { assert false; return }
+        assert live.reason == "battle: real time: the battle is not new"
+        let .Err(sim) = try b.battle.set_up_simulated_players([Player.new(0), Player.new(1)], 0) else { assert false; return }
+        assert sim.reason == "battle: players: the battle is not new"
+    }
+}
+
+test "training checks both shield counts before it validates the moves" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let pair = training_fixture(g, 9)?
+        let ai = Ai.new(0, 3, standard_archetypes())?
+        let b = move pair.0
+        b.pk[0].fighter.fast = g.move_index("FRENZY_PLANT")?
+        b.pk[3].shields = 3
+        let .Err(shields) = try ai.run_scenario(g, mut b, .Farm, 0, 3) else { assert false; return }
+        assert shields.reason == "training: a Pokemon has more than 2 shields"
+        b.pk[3].shields = 1
+        let .Err(slot) = try ai.run_scenario(g, mut b, .Farm, 0, 3) else { assert false; return }
+        assert slot.reason == "training: battle: pokemon: the fast slot needs a move that gains energy"
+        let .Err(game) = try run_ai_battle(g, mut b, standard_archetypes(), pair.1) else { assert false; return }
+        assert game.reason == slot.reason
+    }
+}

@@ -26,7 +26,11 @@ priv fn send_events<O: Observer>(b: Battle, mut obs: O, mut cursor: u64) {
 }
 
 pub fn simulate_observed<O: Observer>(g: Game, mut b: Battle, mut obs: O) fails { Invalid } {
-    run_simulation(g, mut b, mut obs) catch {
+    simulate_cached(g, mut b, mut obs, [false, false])?
+}
+
+priv fn simulate_cached<O: Observer>(g: Game, mut b: Battle, mut obs: O, cached: [bool; 2]) fails { Invalid } {
+    run_simulation(g, mut b, mut obs, cached) catch {
         Invalid { reason, problems } => {
             if reason.starts_with("battle: ") { fail Invalid { reason, problems } }
             fail Invalid { reason: "battle: $reason", problems }
@@ -34,8 +38,11 @@ pub fn simulate_observed<O: Observer>(g: Game, mut b: Battle, mut obs: O) fails 
     }
 }
 
-priv fn run_simulation<O: Observer>(g: Game, mut b: Battle, mut obs: O) fails { Invalid } {
-    begin_pair(g, mut b)?
+priv fn run_simulation<O: Observer>(g: Game, mut b: Battle, mut obs: O, cached: [bool; 2]) fails { Invalid } {
+    begin_cached_pair(g, mut b, cached)?
+    let shared = b.shared_slot()
+    bind_damage_pair(g, mut b.damage_table, b.sides, shared)
+    defer { b.damage_table.bound = false }
     obs.start(b.sides[0], b.sides[1])
     loop {
         run_turn(g, mut b, .None, .None, mut obs)?

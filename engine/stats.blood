@@ -26,7 +26,9 @@ pub fn cp_value(b: Base, v: Ivs, mult: f64) -> f64 {
 // The source engine converts each floored value to a signed 32-bit integer.
 priv fn stat_integer(value: f64) -> i64 {
     if value.is_nan() { return 0 }
-    std.num.clamp(value.floor(), -2147483648.0, 2147483647.0).to_i64()
+    if value >= 2147483647.0 { return 2147483647 }
+    if value <= -2147483648.0 { return -2147483648 }
+    value.floor().to_i64()
 }
 
 pub fn cp_at(b: Base, v: Ivs, mult: f64) -> i64 {
@@ -71,19 +73,17 @@ pub fn level_cap(s: Species, arena_cap: f64, mega_level_cap: bool) -> f64 {
     if cap == 0.0 || cap - arena_cap > 1.0 { arena_cap } else { cap }
 }
 
-priv fn initial_stats(s: Species, cp: i64, cap: f64) -> Stats fails { Invalid } {
+@derive(Copy)
+priv struct InitialSpread { level: f64, ivs: Ivs }
+
+priv fn initial_spread(s: Species, cp: i64, cap: f64) -> InitialSpread fails { Invalid } {
+    if cp == 10000 { return InitialSpread { level: cap, ivs: Ivs {} } }
     let key = "cp$cp"
     if cap == 40.0 && s.defaults.contains("${key}l40") { key.push("l40") }
-    let ivs = Ivs {}
-    let level = if cp == 10000 { cap } else { 1.0 }
-    if cp != 10000 {
-        if s.defaults.get_view(key) is .Some(d) {
-            if d.len() != 4 { fail Invalid { reason: "invalid IV spread for ${s.id}" } }
-            level = std.num.min(cap, d[0])
-            ivs = Ivs { atk: d[1].to_i64(), def: d[2].to_i64(), hp: d[3].to_i64() }
-        }
-    }
-    initialized_stats(s, ivs, level)
+    let .Some(d) = s.defaults.get_view(key) else { return InitialSpread { level: 1.0, ivs: Ivs {} } }
+    if d.len() != 4 { fail Invalid { reason: "invalid IV spread for ${s.id}" } }
+    let ivs = Ivs { atk: d[1].to_i64(), def: d[2].to_i64(), hp: d[3].to_i64() }
+    InitialSpread { level: std.num.min(cap, d[0]), ivs }
 }
 
 pub fn initialized_stats(s: Species, ivs: Ivs, level: f64) -> Stats {
@@ -94,7 +94,8 @@ pub fn initialized_stats(s: Species, ivs: Ivs, level: f64) -> Stats {
 }
 
 pub fn initialize_with(s: Species, cp: i64, cap: f64, mega_level_cap: bool) -> Stats fails { Invalid } {
-    initial_stats(s, cp, level_cap(s, cap, mega_level_cap))?
+    let spread = initial_spread(s, cp, level_cap(s, cap, mega_level_cap))?
+    initialized_stats(s, spread.ivs, spread.level)
 }
 
 pub fn initialize(s: Species, cp: i64, cap: f64) -> Stats fails { Invalid } {
@@ -152,9 +153,8 @@ priv fn reinitialize(g: Game, mut p: Fighter, cp: i64, cap: f64, defaults: bool,
     let data = g.data.pokemon[p.original]
     let base = g.data.pokemon[p.species].base
     let zero = p.stats.level == 40.0 && p.stats.ivs == (Ivs { atk: 0, def: 0, hp: 0 }) && !p.auto_level
-    let above = cp_at(base, p.stats.ivs, level_multiplier(p.stats.level)) > cp
-    if (defaults && !p.custom) || (zero && above) {
-        let selected = initial_stats(data, cp, p.cap)?
+    if (defaults && !p.custom) || (zero && cp_at(base, p.stats.ivs, level_multiplier(p.stats.level)) > cp) {
+        let selected = initial_spread(data, cp, p.cap)?
         p.stats.ivs = selected.ivs
         p.set_level(selected.level)
     }

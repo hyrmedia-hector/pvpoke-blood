@@ -9,6 +9,11 @@ pub enum ShadowType { Normal, Shadow, Purified }
 pub struct Fighter {
     pub species: u64,
     pub original: u64,
+    // The constructor and the game master each strip one "_xl". Keep the
+    // intermediate ID when the lookup resolved a second marker.
+    lookup_alias: str = "",
+    special: u8 = 0,
+    special_form: u64 = std.u64.MAX,
     pub limit: i64,
     pub stats: Stats,
     pub fast: u64,
@@ -47,6 +52,20 @@ pub struct Fighter {
     pub pre_auto_fastest: Option<u64> = .None,
 }
 
+pub fn Fighter.species_id(p: Fighter, g: Game) -> view str {
+    if p.lookup_alias.is_empty() { g.data.pokemon[p.original].id } else { p.lookup_alias }
+}
+
+pub fn Fighter.canonical_id(p: Fighter, g: Game) -> str {
+    remove_first(p.species_id(g).to_owned(), "_xs")
+}
+
+pub fn Fighter.alias_id(p: Fighter, g: Game) -> view str from { g } {
+    let entry = g.data.pokemon[p.original]
+    if entry.alias_id is .Some(id) && !id.is_empty() { return id }
+    entry.id
+}
+
 pub fn ShadowType.as_str(kind: ShadowType) -> str {
     match kind { .Shadow => "shadow", .Normal => "normal", .Purified => "purified" }
 }
@@ -74,18 +93,23 @@ pub fn set_shadow_type(g: Game, mut p: Fighter, kind: ShadowType) fails { Invali
         p.name = strip_first(p.name, " (Shadow)")
         let _ = remove_move(g, mut p, "FRUSTRATION")
     }
+    refresh_special(g, mut p)
+}
+
+priv fn can_return(s: Species, cp: i64) -> bool {
+    s.tags.contains("shadoweligible") && s.level25 > 0 && s.level25 <= cp
 }
 
 pub fn legacy_moves(s: Species, cp: i64) -> Vec<str> {
     let ids = s.legacy.clone()
-    if s.tags.contains("shadoweligible") && s.level25 > 0 && s.level25 <= cp { ids.push("RETURN") }
+    if can_return(s, cp) { ids.push("RETURN") }
     if s.tags.contains("shadow") { ids.push("FRUSTRATION") }
     move ids
 }
 
 priv fn include_form(g: Game, mut forms: Vec<u64>, id: Option<str>) {
     if id is .Some(name) {
-        if g.species.lookup(name) is .Some(i) {
+        if (try g.find(name)) is .Ok(i) {
             if !forms.contains(i) { forms.push(i) }
         }
     }
@@ -122,28 +146,42 @@ priv fn add_form_moves(g: Game, mut p: Fighter, id: str) {
     }
     for name in ids {
         if g.moves.lookup(name) is .Some(i) {
-            if !p.fast_pool.contains(i) { p.form_moves.push(i) }
+            if !id.starts_with("aegislash_") || !p.fast_pool.contains(i) { p.form_moves.push(i) }
         }
     }
 }
 
 priv fn move_pool(g: Game, ids: [str]) -> Vec<u64> {
-    let pool: Vec<u64> = []
+    if ids.is_empty() { return [] }
+    let pool: Vec<u64> = Vec.with_capacity(ids.len() + 2)
     for id in ids {
         if id != "none" {
             if g.moves.lookup(id) is .Some(i) { pool.push(i) }
         }
     }
-    pool.sort_by { a, b => std.text.cmp(g.data.moves[a].id, g.data.moves[b].id) }
     move pool
 }
 
+priv fn required_move(g: Game, id: str) -> u64 fails { Invalid } {
+    g.move_index(id) ?? fail Invalid { reason: "pokemon: move $id not found" }
+}
+
 pub fn new_fighter(g: Game, id: str, cp: i64, cap: f64) -> Fighter fails { Invalid } {
-    let index = g.find(id)?
+    if id.contains("_xl") { return fighter_by_id(g, remove_first(id, "_xl"), cp, cap)? }
+    fighter_by_id(g, id, cp, cap)?
+}
+
+priv fn fighter_by_id(g: Game, id: str, cp: i64, cap: f64) -> Fighter fails { Invalid } {
+    let index = g.find(id) ?? fail Invalid { reason: "pokemon: $id not found" }
+    fighter_from_entry(g, index, id, cp, cap)?
+}
+
+priv fn fighter_from_entry(g: Game, index: u64, id: str, cp: i64, cap: f64) -> Fighter fails { Invalid } {
     let s = g.data.pokemon[index]
     let own_cap = s.level_cap ?? 0.0
     let p = Fighter {
         species: index, original: index, limit: cp, name: s.name.clone(),
+        lookup_alias: if s.id == id { "" } else { id.clone() },
         base_level_cap: if own_cap == 0.0 { 50.0 } else { own_cap },
         base_level_floor: if s.floor == 0.0 { 1.0 } else { s.floor },
         cap: if own_cap == 0.0 { cap } else { own_cap },
@@ -155,13 +193,16 @@ pub fn new_fighter(g: Game, id: str, cp: i64, cap: f64) -> Fighter fails { Inval
         forms: forms_of(g, index),
     }
     if s.form_change.is_some() { p.form_source = .Some(index) }
-    if p.fast_pool.is_empty() { p.fast_pool.push(g.move_index("SPLASH")?) }
-    if p.charged_pool.is_empty() { p.charged_pool.push(g.move_index("STRUGGLE")?) }
-    let legacy = legacy_moves(s, cp)
-    for i in s.legacy.len()..legacy.len() { p.charged_pool.push(g.move_index(legacy[i])?) }
+    if p.fast_pool.is_empty() { p.fast_pool.push(required_move(g, "SPLASH")?) }
+    if p.charged_pool.is_empty() { p.charged_pool.push(required_move(g, "STRUGGLE")?) }
+    if can_return(s, cp) { p.charged_pool.push(required_move(g, "RETURN")?) }
+    if s.tags.contains("shadow") { p.charged_pool.push(required_move(g, "FRUSTRATION")?) }
+    p.fast_pool.sort_by { a, b => std.text.cmp(g.data.moves[a].id, g.data.moves[b].id) }
+    p.extra_pool.sort_by { a, b => std.text.cmp(g.data.moves[a].id, g.data.moves[b].id) }
     p.charged_pool.sort_by { a, b => std.text.cmp(g.data.moves[a].id, g.data.moves[b].id) }
     p.initial_pool_sizes = [p.fast_pool.len(), p.charged_pool.len(), p.extra_pool.len()]
-    add_form_moves(g, mut p, s.id)
+    add_form_moves(g, mut p, id)
+    refresh_special(g, mut p)
     p.fast = p.fast_pool[0]
     move p
 }
@@ -193,7 +234,8 @@ pub fn stage(n: i64) -> f64 {
 }
 
 priv fn stab(s: Species, m: Move) -> f64 {
-    if (m.id == "MULTI_ATTACK" && s.charged.contains(m.id)) || s.types.contains(m.element) { STAB } else { 1.0 }
+    if m.id == "MULTI_ATTACK" && s.charged.contains(m.id) { return STAB }
+    species_stab(s, m.element, m.type_id)
 }
 
 priv fn neutral(s: Species, m: Move) -> f64 { (m.power.to_f64() * stab(s, m)).floor() }

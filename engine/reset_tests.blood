@@ -125,12 +125,15 @@ test "cached reset restores the pair or leaves the side intact" {
         refresh_damage(g, mut a, d)
         assert a.active.charged_damage[0] > initial.charged_damage[0]
         a.start_attack = 1
-        assert !reset_for_battle_cached(g, table, 0, mut a, d)
+        let cached0 = table.base_hits(g, 0, a, d)
+        assert !reset_for_battle_cached(g, mut a, cached0)
         a.start_attack = 0
-        assert !reset_for_battle_cached(g, table, 1, mut a, d)
+        let cached1 = table.base_hits(g, 1, a, d)
+        assert !reset_for_battle_cached(g, mut a, cached1)
         assert a.hp == 0 && a.attack == 3 && a.meters[1] == 0.9
         assert a.active.charged_damage[0] > initial.charged_damage[0]
-        assert reset_for_battle_cached(g, table, 0, mut a, d)
+        let hit = table.base_hits(g, 0, a, d)
+        assert reset_for_battle_cached(g, mut a, hit)
         assert a.hp == p.stats.hp && a.energy == 10 && a.shields == 2
         assert a.attack == 0 && a.defense == 0 && a.cooldown == 0
         assert !a.fainted_by_charged && a.meters[1] == 0.1

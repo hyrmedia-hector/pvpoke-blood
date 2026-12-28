@@ -24,13 +24,33 @@ priv fn validate_scenario(sc: Scenario) fails { Invalid } {
 priv fn rank_battle(g: Game, a: Fighter, d: Fighter, sc: Scenario, shared: bool) -> Battle fails { Invalid } {
     let b = Battle { cp: a.limit, level_cap: a.cap, slots: [.Some(0), .Some(1)],
         sides: [side(a, sc.shields[0], 0), side(d, sc.shields[1], 0)] }
+    play_scenario(g, mut b, sc, shared, [false, false])?
+    move b
+}
+
+priv fn play_scenario(g: Game, mut b: Battle, sc: Scenario, shared: bool, cached: [bool; 2]) fails { Invalid } {
     // The selected fast move can change when a fighter returns to its
     // starting form. Scenario energy uses the move after this reset.
     for i in 0..2u64 {
-        check_moves(g, b.sides[i].fighter)?
-        if b.sides[i].fighter.form_source.is_some() {
-            reset_side(g, mut b.sides[i], false)?
+        check_moves(g, b.sides[i].fighter) catch {
+            Invalid { reason, problems } => fail Invalid { reason: "battle: $reason", problems },
         }
+        b.sides[i].starting_shields = sc.shields[i]
+        b.sides[i].shields = sc.shields[i]
+        b.sides[i].attack = b.sides[i].start_attack
+        b.sides[i].defense = b.sides[i].start_defense
+        if current_form_change(g, b.sides[i].fighter).is_some() {
+            reset_side(g, mut b.sides[i], false) catch {
+                Invalid { reason, problems } => fail Invalid { reason: "battle: $reason", problems },
+            }
+        } else {
+            apply_stat_buffs(g, mut b.sides[i], g.data.pokemon[b.sides[i].fighter.species].native_stat_buffs)
+        }
+    }
+    if !b.sides[0].fighter.fast_selected || !b.sides[1].fighter.fast_selected {
+        let left = b.sides[0].fighter.species_id(g)
+        let right = b.sides[1].fighter.species_id(g)
+        fail Invalid { reason: "$left or $right: no fast move or first charged move" }
     }
     let energy = scenario_energy(g, b.sides[0].fighter, b.sides[1].fighter, [sc.energy[0], sc.energy[1]])
     for i in 0..2u64 {
@@ -41,10 +61,10 @@ priv fn rank_battle(g: Game, a: Fighter, d: Fighter, sc: Scenario, shared: bool)
         // Both slots refer to the same fighter. The second assignment of
         // starting shields and energy takes effect on both sides.
         b.slots = [.Some(0), .Some(0)]
-        b.sides[0] = b.sides[1].clone()
+        sync_shared_side(mut b)
     }
-    simulate(g, mut b)?
-    move b
+    let obs = NoObserver {}
+    simulate_cached(g, mut b, mut obs, cached)?
 }
 
 priv fn rank_rating(a: Side, d: Side) -> i64 {
@@ -75,10 +95,19 @@ pub fn matchup(g: Game, a: Fighter, d: Fighter, sc: Scenario) -> Cell fails { In
 
 pub fn matrix(g: Game, list: [Fighter], targets: [Fighter], sc: Scenario) -> Vec<Vec<Cell>> fails { Invalid } {
     validate_scenario(sc)?
-    let result: Vec<Vec<Cell>> = []
+    let result: Vec<Vec<Cell>> = Vec.with_capacity(list.len())
+    let b = Battle.new()
+    b.slots = [.Some(0), .Some(1)]
     for p in list {
+        b.cp = p.limit
+        b.level_cap = p.cap
         let cells: Vec<Cell> = Vec.with_capacity(targets.len())
-        for t in targets { cells.push(rank_ratings(rank_battle(g, p, t, sc, false)?, sc)) }
+        for t in targets {
+            prepare_side(mut b.sides[0], p, sc.shields[0], 0)
+            prepare_side(mut b.sides[1], t, sc.shields[1], 0)
+            play_scenario(g, mut b, sc, false, [false, false])?
+            cells.push(rank_ratings(b, sc))
+        }
         result.push(move cells)
     }
     move result
@@ -95,22 +124,27 @@ pub fn rank(g: Game, team: [Fighter], sc: Scenario, custom: bool) -> Vec<Row> fa
     let targets = rank_indices(team.len())
     let scenarios: Vec<Scenario> = [sc.clone()]
     let result = provide { std.tasks.Tasks.Deterministic } {
-        rank_team(g, team, targets, scenarios, cup, false, [], RunOptions { workers: 1 },
+        rank_team(g, team, targets, scenarios, cup, false, [], RunOptions { workers: 1 }, false,
                   { => false }, { _, _, _ => () })?
     }
     std.mem.take(mut result.scenarios[0].entries)
 }
 
 pub fn rank_scenarios(g: Game, setup: Setup, move lists: Lists, opt: RunOptions) -> RunResult needs { std.tasks.Tasks } fails { Invalid } {
-    rank_scenarios_observed(g, setup, move lists, opt, || -> bool { false }, |_, _, _| {})?
+    rank_lists(NoRunObserver {}, g, setup, move lists, opt, false, || -> bool { false }, |_, _, _| {})?
 }
 
 pub fn rank_scenarios_observed(g: Game, setup: Setup, move lists: Lists, opt: RunOptions,
     canceled: || -> bool, progress: |str, u64, u64| -> ()) -> RunResult needs { std.tasks.Tasks } fails { Invalid } {
+    rank_lists(NoRunObserver {}, g, setup, move lists, opt, true, canceled, progress)?
+}
+
+priv fn rank_lists<O: ?Discard + RunObserver + std.Shareable>(obs: O, g: Game, setup: Setup, move lists: Lists, opt: RunOptions, observed: bool,
+                   canceled: || -> bool, progress: |str, u64, u64| -> ()) -> RunResult needs { std.tasks.Tasks } fails { Invalid } {
     if setup.cup_overrides() is .Some(set) {
-        return rank_team(g, lists.list, lists.targets, setup.scenarios, setup.cup.name, setup.auto, set.pokemon, opt, canceled, progress)?
+        return rank_with_observer(obs, g, lists.list, lists.targets, setup.scenarios, setup.cup.name, setup.auto, set.pokemon, opt, observed, canceled, progress)?
     }
-    rank_team(g, lists.list, lists.targets, setup.scenarios, setup.cup.name, setup.auto, [], opt, canceled, progress)?
+    rank_with_observer(obs, g, lists.list, lists.targets, setup.scenarios, setup.cup.name, setup.auto, [], opt, observed, canceled, progress)?
 }
 
 test "rank the two Great League closers" {

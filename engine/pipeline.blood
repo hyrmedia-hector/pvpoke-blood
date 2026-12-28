@@ -42,7 +42,7 @@ pub fn Setup.cup_overrides(s: Setup) -> Option<view OverrideSet> {
 pub fn Setup.is_custom(s: Setup) -> bool { s.cup.name == CUSTOM_CUP }
 
 priv fn named_cup(g: Game, name: str) -> Cup fails { Invalid } {
-    g.cup(name) ?? fail Invalid { reason: "ranker: unknown cup ${std.json.encode(name)}" }
+    g.cup(name) ?? fail Invalid { reason: "ranker: unknown cup ${rust_quoted(name)}" }
 }
 
 pub fn setup(g: Game, cfg: Config) -> Setup fails { Invalid } {
@@ -93,13 +93,13 @@ priv fn select_targets(g: Game, s: Setup, move list: Vec<Fighter>, all: Option<V
     let targets: Vec<u64> = []
     let index: u64 = 0
     list.retain { p =>
-        let id = g.data.pokemon[p.original].id
+        let id = p.species_id(g)
         let keep = true
         let target = true
         // Each low score removes one occurrence. A target filter removes all occurrences.
         if low.lookup(id) is .Some(count) {
             if s.cup.exclude_low_pokemon && count > 0 {
-                low.insert(id.clone(), count - 1)
+                low.insert(id.to_owned(), count - 1)
                 keep = !s.is_custom()
                 target = false
             }
@@ -114,11 +114,10 @@ priv fn select_targets(g: Game, s: Setup, move list: Vec<Fighter>, all: Option<V
 
 pub fn build_lists(g: Game, s: Setup, cfg: Config) -> Lists fails { Invalid } {
     let list = try {
-        let ids = filtered_species(g, s.cup, s.cp, cfg.species)?
         if s.auto {
-            prepare_roster(g, ids, s.cp, s.level_cap, s.cup.name, .None, [])?
+            eligible_fighters(g, s.cup, s.cp, cfg.species, stat_floor(s.cp), .None, [])?
         } else {
-            prepare_roster(g, ids, s.cp, s.level_cap, s.cup.name, cfg.ranking_data, s.overrides)?
+            eligible_fighters(g, s.cup, s.cp, cfg.species, stat_floor(s.cp), cfg.ranking_data, s.overrides)?
         }
     } catch {
         Invalid { reason, problems } => fail Invalid { reason: "ranker: $reason", problems },
@@ -133,7 +132,7 @@ pub fn pokemon(g: Game, cfg: Config) -> Vec<Fighter> fails { Invalid } {
 
 pub fn pokemon_list(g: Game, cfg: Config) -> Vec<str> fails { Invalid } {
     let list = pokemon(g, cfg)?
-    list.map { p => g.data.pokemon[p.original].id.clone() }
+    list.map { p => p.species_id(g).to_owned() }
 }
 
 pub fn run(g: Game, cfg: Config, opt: RunOptions) -> RunResult needs { std.tasks.Tasks } fails { Invalid } {
@@ -155,16 +154,23 @@ pub struct PipelineResult {
 }
 
 pub fn build_overall_from(g: Game, cfg: Config, res: RunResult) -> OverallResult fails { Invalid } {
-    let by_slug: Map<str, u64> = Map.new()
-    for i in 0..res.scenarios.len() { by_slug.insert(res.scenarios[i].slug.clone(), i) }
-    let categories: Vec<Vec<Row>> = []
-    for slug in OVERALL_CATEGORIES {
-        let .Some(i) = by_slug.lookup(slug) else {
+    // Record only the last position for each required category. Borrow its
+    // rows during the merge so that the result keeps the only full lists.
+    let positions: [u64; 5] = [res.scenarios.len(); 5]
+    for i in 0..res.scenarios.len() {
+        for j in 0..OVERALL_CATEGORIES.len() {
+            if res.scenarios[i].slug == OVERALL_CATEGORIES[j] { positions[j] = i; break }
+        }
+    }
+    for i in positions {
+        if i == res.scenarios.len() {
             fail Invalid { reason: "ranker: the scenario ranking did not give the five scenario rankings of the overall ranking" }
         }
-        categories.push(res.scenarios[i].entries.clone())
     }
-    build_overall(g, cfg.cup.name, cfg.cp, categories, cfg.overrides)?
+    let cup = named_cup(g, cfg.cup.name)?
+    let rows: Vec<Row> = Vec.with_capacity(res.scenarios[positions[0]].entries.len())
+    for j in 0..positions.len() { merge_category(mut rows, res.scenarios[positions[j]].entries, j)? }
+    overall_from_rows(g, cup, cfg.cp, move rows, cfg.overrides)?
 }
 
 pub fn run_pipeline(g: Game, cfg: Config, opt: RunOptions) -> PipelineResult needs { std.tasks.Tasks } fails { Invalid } {

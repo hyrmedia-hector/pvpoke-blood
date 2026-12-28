@@ -88,6 +88,7 @@ priv fn BattleClock.due(mut clock: BattleClock, until: i64) -> Option<TimerKind>
 
 pub struct RealTimeBattle {
     pub battle: Battle,
+    scenario: Battle = Battle.new(),
     pub pk: Vec<Side>,
     pub phase: Phase = .Neutral,
     pub result: Option<BattleResult> = .None,
@@ -110,7 +111,7 @@ pub fn RealTimeBattle.is_new(b: RealTimeBattle) -> bool {
 }
 
 pub fn RealTimeBattle.set_up(mut b: RealTimeBattle, move players: [Player; 2], rng: Mulberry32) fails { Invalid } {
-    if !b.is_new() { fail Invalid { reason: "the battle is not new" } }
+    if !b.is_new() { fail Invalid { reason: "battle: real time: the battle is not new" } }
     b.battle.set_up_simulated_players(move players, b.pk.len())?
     b.battle.real_time = true
     b.battle.turns = 1
@@ -132,11 +133,11 @@ pub fn RealTimeBattle.pending(b: RealTimeBattle) -> bool { !b.clock.timers.is_em
 // The list holds the state for all AI calls. The common battle step reads
 // and writes a pair, so copy the active pair at the boundary.
 priv fn read_active(mut b: RealTimeBattle) {
-    for k in 0..2u64 { b.battle.sides[k] = b.pk[b.battle.slot(k)].clone() }
+    for k in 0..2u64 { let i = b.battle.slot(k); copy_side(mut b.battle.sides[k], b.pk[i]) }
 }
 
 priv fn write_active(mut b: RealTimeBattle) {
-    for k in 0..2u64 { b.pk[b.battle.slot(k)] = b.battle.sides[k].clone() }
+    for k in 0..2u64 { copy_side(mut b.pk[b.battle.slot(k)], b.battle.sides[k]) }
 }
 
 priv fn evaluate_players<A: PlayerAi>(g: Game, mut b: RealTimeBattle, mut ai: A) fails { Invalid } {
@@ -147,7 +148,9 @@ pub fn RealTimeBattle.set_new_pokemon<A: PlayerAi>(mut b: RealTimeBattle, g: Gam
     if slot >= b.battle.players.len() || i >= b.pk.len() { fail Invalid { reason: "missing player or team member" } }
     b.battle.attach(mut b.pk, i)
     if b.pk[i].fighter.fast >= g.data.moves.len() { fail Invalid { reason: "missing fast move" } }
-    check_moves(g, b.pk[i].fighter)?
+    check_moves(g, b.pk[i].fighter) catch {
+        Invalid { reason, problems } => fail Invalid { reason: "battle: $reason", problems },
+    }
     if b.battle.turns > 1 { reset_member(g, mut b.pk[i], false)? }
     b.pk[i].index = slot
     b.battle.slots[slot] = .Some(i)
@@ -166,7 +169,7 @@ pub fn RealTimeBattle.set_new_pokemon<A: PlayerAi>(mut b: RealTimeBattle, g: Gam
 }
 
 pub fn RealTimeBattle.start<A: PlayerAi>(mut b: RealTimeBattle, g: Game, mut ai: A) fails { Invalid } {
-    if !b.battle.real_time { fail Invalid { reason: "the battle is not set up" } }
+    if !b.battle.real_time { fail Invalid { reason: "battle: real time: the battle is not set up" } }
     for k in 0..2u64 {
         b.battle.players[k].reset()
         for n in 0..b.battle.players[k].team.len() {
@@ -176,7 +179,7 @@ pub fn RealTimeBattle.start<A: PlayerAi>(mut b: RealTimeBattle, g: Game, mut ai:
         }
     }
     for k in 0..2u64 {
-        let .Some(i) = b.battle.slots[k] else { fail Invalid { reason: "empty battle slot" } }
+        let .Some(i) = b.battle.slots[k] else { fail Invalid { reason: "battle: both pokemon slots must be set" } }
         b.battle.attach(mut b.pk, i)
     }
     evaluate_players(g, mut b, mut ai)?
@@ -276,7 +279,9 @@ priv fn reset_member(g: Game, mut p: Side, full: bool) fails { Invalid } {
         p.start_defense = 0
     }
     p.real_time = true
-    reset_side(g, mut p, !full)?
+    reset_side(g, mut p, !full) catch {
+        Invalid { reason, problems } => fail Invalid { reason: "battle: $reason", problems },
+    }
 }
 
 // A participant stays attached to the last arena it joined. An AI scenario
@@ -285,8 +290,10 @@ priv fn reset_member_moves(g: Game, mut b: RealTimeBattle, i: u64) {
     let slots = b.battle.venues.scenario_slots(i) ?? b.battle.slots
     let other = if b.pk[i].index == 0 { 1u64 } else { 0u64 }
     if slots[other] is .Some(opponent) {
-        let defender = b.pk[opponent].clone()
-        reset_active(g, mut b.pk[i], defender)
+        let (fast, charged) = selected_hits(g, b.pk[i], b.pk[opponent])
+        b.pk[i].active.fast_damage = fast
+        b.pk[i].active.charged_damage = charged
+        reset_order(g, mut b.pk[i])
     } else {
         reset_neutral(g, mut b.pk[i])
     }
@@ -296,11 +303,11 @@ priv fn reset_member_moves(g: Game, mut b: RealTimeBattle, i: u64) {
 // An AI can change its move selections while the clock advances.
 priv fn realtime_attack(g: Game, mut b: RealTimeBattle, attacker: u64, defender: u64, index: u64, shield: bool) fails { Invalid } {
     let actor = b.pk[attacker].index
-    b.battle.sides[actor] = b.pk[attacker].clone()
-    b.battle.sides[1 - actor] = b.pk[defender].clone()
+    copy_side(mut b.battle.sides[actor], b.pk[attacker])
+    copy_side(mut b.battle.sides[1 - actor], b.pk[defender])
     defer {
-        b.pk[attacker] = b.battle.sides[actor].clone()
-        b.pk[defender] = b.battle.sides[1 - actor].clone()
+        copy_side(mut b.pk[attacker], b.battle.sides[actor])
+        copy_side(mut b.pk[defender], b.battle.sides[1 - actor])
     }
     use_move_index(g, mut b.battle, actor, index, .Some(shield))?
 }

@@ -4,9 +4,8 @@ namespace pvpoke
 // Direct field writes are allowed on a Fighter, so compare its damage inputs
 // instead of requiring every setter to increment a version.
 priv struct DamageSlot {
-    selected: Option<u64> = .None,
-    base: Option<i64> = .None,
-    filled: [bool; 81] = [false; 81],
+    selected: u64 = std.u64.MAX,
+    filled: [u64; 2] = [0, 0],
     values: [i16; 81] = [0; 81],
 }
 
@@ -21,14 +20,19 @@ priv struct DamageHalf {
     shadow_attack: f64 = 0.0,
     shadow_defense: f64 = 0.0,
     mega_level: i64 = 0,
+    // Keep the unbuffed move IDs together for the common four-way lookup.
+    base_moves: [u64; 4] = [std.u64.MAX; 4],
+    base_damage: [i16; 4] = [0; 4],
     slots: [DamageSlot; 4] = [DamageSlot {}, DamageSlot {}, DamageSlot {}, DamageSlot {}],
 }
 
 pub struct DamageTable {
+    bound: bool = false,
     halves: [DamageHalf; 2] = [DamageHalf {}, DamageHalf {}],
 }
 
 pub fn DamageTable.clear(mut table: DamageTable) {
+    table.bound = false
     for i in 0..2u64 { table.halves[i].valid = false }
 }
 
@@ -39,86 +43,163 @@ priv fn same_inputs(h: DamageHalf, a: Fighter, d: Fighter) -> bool {
         h.mega_level == a.mega_level
 }
 
-priv fn use_inputs(mut h: DamageHalf, a: Fighter, d: Fighter) {
-    if same_inputs(h, a, d) { return }
-    h = DamageHalf {
-        valid: true, attacker: a.species, original: a.original, defender: d.species,
-        attack: a.stats.atk, defense: d.stats.def, hp: d.stats.hp,
-        shadow_attack: a.shadow_attack(), shadow_defense: d.shadow_defense(),
-        mega_level: a.mega_level,
+priv fn replace_inputs(mut h: DamageHalf, a: Fighter, d: Fighter) {
+    h.valid = true
+    h.attacker = a.species
+    h.original = a.original
+    h.defender = d.species
+    h.attack = a.stats.atk
+    h.defense = d.stats.def
+    h.hp = d.stats.hp
+    h.shadow_attack = a.shadow_attack()
+    h.shadow_defense = d.shadow_defense()
+    h.mega_level = a.mega_level
+    h.base_moves = [std.u64.MAX; 4]
+    // An empty slot invalidates both stage words on first use.
+    for slot in mut h.slots { slot.selected = std.u64.MAX }
+}
+
+// Only a synchronous simulation can bind a pair. The battle owns both sides
+// until it returns. A form change, switch or shared slot needs full checks.
+priv fn bind_damage_pair(g: Game, mut table: DamageTable, sides: [Side; 2], shared: bool) {
+    table.bound = false
+    if shared { return }
+    for i in 0..2u64 {
+        let s = sides[i]
+        if s.index != i || s.real_time || s.decision_damages[0] >= 0 ||
+            current_form_change(g, s.fighter).is_some() || is_aegislash_shield(g, s) { return }
     }
+    for i in 0..2u64 {
+        let a = sides[i].fighter
+        let d = sides[1 - i].fighter
+        if !same_inputs(table.halves[i], a, d) { replace_inputs(mut table.halves[i], a, d) }
+    }
+    table.bound = true
 }
 
 priv fn table_slot(p: Fighter, index: u64) -> Option<u64> {
-    if p.fast == index { return .Some(0) }
+    if p.fast_selected && p.fast == index { return .Some(0) }
     for i in 0..p.count {
         if p.charged[i] == index { return .Some(i + 1) }
     }
     .None
 }
 
-priv fn select_damage_slot(mut cell: DamageSlot, index: u64) {
-    if cell.selected != .Some(index) { cell = DamageSlot { selected: .Some(index) } }
+priv fn select_damage_slot(mut h: DamageHalf, slot: u64, index: u64) {
+    if h.slots[slot].selected != index {
+        h.slots[slot].selected = index
+        h.base_moves[slot] = std.u64.MAX
+        h.slots[slot].filled = [0, 0]
+    }
 }
 
 priv fn fits_damage(hit: i64) -> bool { hit >= -32768 && hit <= 32767 }
 
-priv fn seed_slot(mut cell: DamageSlot, index: u64, hit: i64) {
-    if !fits_damage(hit) { return }
-    select_damage_slot(mut cell, index)
-    cell.base = .Some(hit)
+priv fn seed_slot(mut h: DamageHalf, slot: u64, index: u64, hit: i64) {
+    select_damage_slot(mut h, slot, index)
+    if fits_damage(hit) {
+        h.base_moves[slot] = index
+        h.base_damage[slot] = hit.to_i16()
+    } else { h.base_moves[slot] = std.u64.MAX }
 }
 
 // Call after a reset against the current defender. Keep valid stage entries.
 pub fn DamageTable.seed_base(mut table: DamageTable, g: Game, index: u64, a: Side, d: Side) {
-    if a.attack != 0 || d.defense != 0 || is_aegislash_shield(g, a) { return }
-    use_inputs(mut table.halves[index], a.fighter, d.fighter)
-    seed_slot(mut table.halves[index].slots[0], a.fighter.fast, a.active.fast_damage)
+    if a.attack != 0 || d.defense != 0 || is_aegislash_shield(g, a) || a.decision_damages[0] >= 0 { return }
+    if !same_inputs(table.halves[index], a.fighter, d.fighter) {
+        replace_inputs(mut table.halves[index], a.fighter, d.fighter)
+    }
+    if a.fighter.fast_selected {
+        seed_slot(mut table.halves[index], 0, a.fighter.fast, a.active.fast_damage)
+    }
     for i in 0..a.fighter.count {
-        seed_slot(mut table.halves[index].slots[i + 1], a.fighter.charged[i], a.active.charged_damage[i])
+        seed_slot(mut table.halves[index], i + 1, a.fighter.charged[i], a.active.charged_damage[i])
     }
 }
 
-// Restore all selected moves together. A miss leaves every move intact.
-pub fn DamageTable.restore_base_damages(table: DamageTable, g: Game, index: u64, mut a: Side, d: Side) -> bool {
+// Inspect every slot before changing the attacker. Preserve unused slots.
+pub fn DamageTable.base_hits(table: DamageTable, g: Game, index: u64, a: Side, d: Side) -> Option<(i64, [i64; 3])> {
     let h = table.halves[index]
-    if is_aegislash_shield(g, a) || !same_inputs(h, a.fighter, d.fighter) { return false }
-    if h.slots[0].selected != .Some(a.fighter.fast) || h.slots[0].base.is_none() { return false }
+    if !a.fighter.fast_selected || a.decision_damages[0] >= 0 || is_aegislash_shield(g, a) { return .None }
+    if !same_inputs(h, a.fighter, d.fighter) { return .None }
+    if h.base_moves[0] != a.fighter.fast { return .None }
+    let charged = a.active.charged_damage
     for i in 0..a.fighter.count {
-        let slot = h.slots[i + 1]
-        if slot.selected != .Some(a.fighter.charged[i]) || slot.base.is_none() { return false }
+        if h.base_moves[i + 1] != a.fighter.charged[i] { return .None }
+        charged[i] = h.base_damage[i + 1].to_i64()
     }
-    a.active.fast_damage = h.slots[0].base ?? 0
-    for i in 0..a.fighter.count { a.active.charged_damage[i] = h.slots[i + 1].base ?? 0 }
+    .Some((h.base_damage[0].to_i64(), charged))
+}
+
+pub fn DamageTable.restore_base_damages(table: DamageTable, g: Game, index: u64, mut a: Side, d: Side) -> bool {
+    let .Some(values) = table.base_hits(g, index, a, d) else { return false }
+    let (fast, charged) = values
+    a.active.fast_damage = fast
+    a.active.charged_damage = charged
     true
 }
 
-priv fn cached_slot(g: Game, mut slot: DamageSlot, a: Side, d: Side, m: u64) -> i64 {
-    select_damage_slot(mut slot, m)
-    if a.attack == 0 && d.defense == 0 {
-        if slot.base is .Some(hit) { return hit }
-        let hit = damage(g, a, d, g.data.moves[m])
-        if fits_damage(hit) { slot.base = .Some(hit) }
-        return hit
+priv fn stage_damage(g: Game, mut slot: DamageSlot, a: Side, d: Side, m: u64, attack: i64, defense: i64) -> i64 {
+    if attack < -4 || attack > 4 || defense < -4 || defense > 4 {
+        return damage_at(g, a, d, g.data.moves[m], attack, defense)
     }
-    if a.attack < -4 || a.attack > 4 || d.defense < -4 || d.defense > 4 {
-        return damage(g, a, d, g.data.moves[m])
-    }
-    let cell = ((a.attack + 4) * 9 + d.defense + 4).to_u64()
-    if slot.filled[cell] { return slot.values[cell].to_i64() }
-    let hit = damage(g, a, d, g.data.moves[m])
+    let cell = ((attack + 4) * 9 + defense + 4).to_u64()
+    let word = cell / 64
+    let bit = 1u64 << (cell % 64)
+    if (slot.filled[word] & bit) != 0 { return slot.values[cell].to_i64() }
+    let hit = damage_at(g, a, d, g.data.moves[m], attack, defense)
     if fits_damage(hit) {
         slot.values[cell] = hit.to_i16()
-        slot.filled[cell] = true
+        slot.filled[word] |= bit
     }
     hit
 }
 
+priv fn lookup_damage(g: Game, mut h: DamageHalf, matching: bool, a: Side, d: Side, m: u64,
+                      attack: i64, defense: i64) -> i64 {
+    let .Some(slot) = table_slot(a.fighter, m) else {
+        return damage_at(g, a, d, g.data.moves[m], attack, defense)
+    }
+    if is_aegislash_shield(g, a) && g.data.moves[m].charged {
+        return damage_at(g, a, d, g.data.moves[m], attack, defense)
+    }
+    if !matching { replace_inputs(mut h, a.fighter, d.fighter) }
+    select_damage_slot(mut h, slot, m)
+    if attack == 0 && defense == 0 {
+        let hit = damage_at(g, a, d, g.data.moves[m], attack, defense)
+        if fits_damage(hit) {
+            h.base_moves[slot] = m
+            h.base_damage[slot] = hit.to_i16()
+        }
+        return hit
+    }
+    stage_damage(g, mut h.slots[slot], a, d, m, attack, defense)
+}
+
+// The search can ask for a future pair of stages without changing either fighter.
+// AI forecasts override base damage and must never enter the shared table.
+@inline(always)
+priv fn damage_cached_at(g: Game, mut table: DamageTable, index: u64, a: Side, d: Side, m: u64,
+                         attack: i64, defense: i64) -> i64 {
+    let matching = table.bound || same_inputs(table.halves[index], a.fighter, d.fighter)
+    if attack == 0 && defense == 0 {
+        if !table.bound && a.decision_damages[0] >= 0 {
+            return damage_at(g, a, d, g.data.moves[m], attack, defense)
+        }
+        if matching {
+            let h = table.halves[index]
+            if h.base_moves[0] == m { return h.base_damage[0].to_i64() }
+            if h.base_moves[1] == m { return h.base_damage[1].to_i64() }
+            if h.base_moves[2] == m { return h.base_damage[2].to_i64() }
+            if h.base_moves[3] == m { return h.base_damage[3].to_i64() }
+        }
+    }
+    lookup_damage(g, mut table.halves[index], matching, a, d, m, attack, defense)
+}
+
 // Only full-charge damage is reusable. Shield Form's charged moves depend on
 // the league and the Blade Form's fitted stats, so calculate them directly.
+@inline(always)
 pub fn damage_cached(g: Game, mut table: DamageTable, index: u64, a: Side, d: Side, m: u64) -> i64 {
-    let .Some(slot) = table_slot(a.fighter, m) else { return damage(g, a, d, g.data.moves[m]) }
-    if is_aegislash_shield(g, a) && g.data.moves[m].charged { return damage(g, a, d, g.data.moves[m]) }
-    use_inputs(mut table.halves[index], a.fighter, d.fighter)
-    cached_slot(g, mut table.halves[index].slots[slot], a, d, m)
+    damage_cached_at(g, mut table, index, a, d, m, a.attack, d.defense)
 }

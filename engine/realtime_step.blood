@@ -73,7 +73,7 @@ priv fn realtime_choice<A: PlayerAi>(g: Game, mut b: RealTimeBattle, p: u64, o: 
             b.battle.actions[index].priority = b.pk[p].priority
             action = .Some(index)
             if b.battle.actions[index].kind is .Charged(c) {
-                let .Some(m) = charged_move_of(g, b.pk[p], c) else { fail Invalid { reason: "no move" } }
+                let .Some(m) = charged_move_of(g, b.pk[p], c) else { fail Invalid { reason: "battle: charged action refers to a missing move" } }
                 if b.pk[p].energy < g.data.moves[m].energy { action = .None }
             }
             b.pk[p].has_acted = true
@@ -150,7 +150,7 @@ priv fn process_realtime_action<A: PlayerAi>(g: Game, mut b: RealTimeBattle, ind
             realtime_attack(g, mut b, p, o, fast, false)?
         },
         .Charged(c) => {
-            let .Some(m) = charged_move_of(g, b.pk[p], c) else { fail Invalid { reason: "no move" } }
+            let .Some(m) = charged_move_of(g, b.pk[p], c) else { fail Invalid { reason: "battle: charged action refers to a missing move" } }
             if b.pk[p].energy < g.data.moves[m].energy { return }
             // If another attack is due, continue this turn after the animation.
             for i in b.battle.turn_actions {

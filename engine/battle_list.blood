@@ -46,13 +46,15 @@ pub fn Battle.set_new_pokemon(mut b: Battle, g: Game, mut pk: Vec<Side>, index: 
     }
     if arena.opponent is .Some(other) {
         if other >= pk.len() { fail Invalid { reason: "invalid opponent" } }
-        let defender = pk[other].clone()
-        reset_active(g, mut pk[index], defender)
+        let (fast, charged) = selected_hits(g, pk[index], pk[other])
+        pk[index].active.fast_damage = fast
+        pk[index].active.charged_damage = charged
+        reset_order(g, mut pk[index])
     } else { reset_neutral(g, mut pk[index]) }
     pk[index].index = slot
     b.list_mode = true
     b.slots[slot] = .Some(index)
-    b.sides[slot] = pk[index].clone()
+    copy_side(mut b.sides[slot], pk[index])
     b.damage_table.clear()
 }
 
@@ -64,7 +66,7 @@ priv fn initialize_slots(g: Game, mut b: Battle, mut pk: Vec<Side>) fails { Inva
             pk[i].fighter.initialize_at_cp(g, league.cp, league.level_cap)?
             pk[i].starting_hp = pk[i].fighter.stats.hp
             pk[i].hp = pk[i].starting_hp
-            b.sides[slot] = pk[i].clone()
+            copy_side(mut b.sides[slot], pk[i])
         }
     }
     b.damage_table.clear()
@@ -84,10 +86,24 @@ pub fn Battle.simulate_observed<O: Observer>(mut b: Battle, g: Game, mut pk: Vec
     for slot in 0..2u64 {
         let .Some(i) = b.slots[slot] else { fail Invalid { reason: "battle: both pokemon slots must be set" } }
         if i >= pk.len() { fail Invalid { reason: "invalid battle slot" } }
-        b.sides[slot] = pk[i].clone()
+    }
+    // Distinct slots can use the caller's move pools for the whole run.
+    // A shared slot needs two snapshots and writes back in slot order.
+    let shared = b.shared_slot()
+    for slot in 0..2u64 {
+        let i = b.slot(slot)
+        if shared { copy_side(mut b.sides[slot], pk[i]) }
+        else { std.mem.swap(mut b.sides[slot], mut pk[i]) }
     }
     defer {
-        for slot in 0..2u64 { pk[b.slot(slot)] = b.sides[slot].clone() }
+        for slot in 0..2u64 {
+            let i = b.slot(slot)
+            if shared { copy_side(mut pk[i], b.sides[slot]) }
+            else {
+                std.mem.swap(mut b.sides[slot], mut pk[i])
+                copy_side(mut b.sides[slot], pk[i])
+            }
+        }
     }
     simulate_observed(g, mut b, mut obs)?
 }

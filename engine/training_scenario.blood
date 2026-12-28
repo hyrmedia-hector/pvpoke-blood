@@ -37,7 +37,7 @@ pub fn Scenarios.get(s: Scenarios, kind: ScenarioKind) -> view TrainingScenario 
 }
 
 // A reset adds the native stages of the start form. Save only the other stages.
-priv fn scenario_start(g: Game, mut p: Side, bait: i64, farm: bool) fails { Invalid } {
+priv fn scenario_start(g: Game, mut p: Side) fails { Invalid } {
     if p.shields < 0 || p.shields > 2 { fail Invalid { reason: "training: a Pokemon has more than 2 shields" } }
     let native = g.data.pokemon[p.fighter.species].native_stat_buffs
     p.starting_hp = p.hp
@@ -47,19 +47,16 @@ priv fn scenario_start(g: Game, mut p: Side, bait: i64, farm: bool) fails { Inva
     p.start_cooldown = p.cooldown
     p.starting_shields = p.shields
     p.start_form = .Some(p.fighter.species)
-    p.fighter.limit = 1500
-    p.fighter.set_level_cap(50.0)
-    check_moves(g, p.fighter)?
-    p.bait_shields = bait
-    p.farm_energy = farm
 }
 
-priv fn restore_scenario_side(g: Game, mut p: Side, saved: Side, opponent: Side) fails { Invalid } {
+priv fn restore_scenario_side(mut p: Side, saved: Side) {
     p.starting_shields = saved.starting_shields
     p.starting_hp = saved.starting_hp
     p.start_energy = saved.start_energy
     p.start_cooldown = saved.start_cooldown
-    p.reset_for_battle(g, .Some(opponent))?
+}
+
+priv fn restore_scenario_flags(g: Game, mut p: Side, saved: Side) {
     p.index = saved.index
     p.real_time = saved.real_time
     p.farm_energy = false
@@ -74,23 +71,43 @@ priv fn restore_scenario_side(g: Game, mut p: Side, saved: Side, opponent: Side)
 /// Simulate every shield pair in order. Keep the random stream of the live battle.
 pub fn Ai.run_scenario(ai: Ai, g: Game, mut b: RealTimeBattle, kind: ScenarioKind, poke: u64, opponent: u64) -> TrainingScenario fails { Invalid } {
     let bait: i64 = if kind is .BothBait | .Farm { 1 } else { 0 }
-    scenario_start(g, mut b.pk[poke], bait, kind == .Farm)?
-    scenario_start(g, mut b.pk[opponent], bait, false)?
     let pair = [poke, opponent]
+    for i in pair { scenario_start(g, mut b.pk[i])? }
+    b.pk[poke].bait_shields = bait
+    b.pk[poke].farm_energy = kind == .Farm
+    b.pk[opponent].bait_shields = bait
+    b.pk[opponent].farm_energy = false
+    for i in pair {
+        b.pk[i].fighter.limit = 1500
+        b.pk[i].fighter.set_level_cap(50.0)
+        check_moves(g, b.pk[i].fighter) catch {
+            Invalid { reason, problems } => fail Invalid { reason: "training: battle: $reason", problems },
+        }
+    }
     // Resetting a form changes the damage version, even when the form ID stays the same.
     for i in pair {
         let active = b.battle.slots[0] == .Some(i) || b.battle.slots[1] == .Some(i)
         if active && current_form_change(g, b.pk[i].fighter).is_some() { b.battle.damage_table.clear() }
     }
     let slots: [Option<u64>; 2] = [.Some(poke), .Some(opponent)]
-    let s = Battle { sides: [b.pk[poke].clone(), b.pk[opponent].clone()], slots, rng: b.battle.rng }
+    // One scenario battle holds its buffers across all AI calls. The sides
+    // are separate from the live battle until the last shield pair finishes.
+    let s = std.mem.replace(mut b.scenario, Battle.new())
+    defer { b.scenario = move s }
+    s.slots = slots
+    s.rng = b.battle.rng
+    copy_side(mut s.sides[0], b.pk[poke])
+    copy_side(mut s.sides[1], b.pk[opponent])
     for i in 0..2u64 {
         s.sides[i].index = i
         s.sides[i].real_time = false
-        reset_side(g, mut s.sides[i], false)?
+        reset_side(g, mut s.sides[i], false) catch {
+            Invalid { reason, problems } => fail Invalid { reason: "training: battle: $reason", problems },
+        }
     }
     b.battle.venues.attach_scenario(ai.side, slots, pair)
-    let matchups: Vec<i64> = []
+    let count = (b.pk[poke].shields + 1) * (b.pk[opponent].shields + 1)
+    let matchups: Vec<i64> = Vec.with_capacity(count.to_u64())
     let weights: [i64; 3] = [4, 4, 1]
     let sum: i64 = 0
     let total: i64 = 0
@@ -100,7 +117,10 @@ pub fn Ai.run_scenario(ai: Ai, g: Game, mut b: RealTimeBattle, kind: ScenarioKin
             s.sides[0].starting_shields = i.to_i64()
             s.sides[1].starting_shields = j.to_i64()
             simulate(g, mut s) catch {
-                error => { b.battle.rng = s.rng; fail error }
+                Invalid { reason, problems } => {
+                    b.battle.rng = s.rng
+                    fail Invalid { reason: "training: $reason", problems }
+                }
             }
             let score = s.battle_ratings[0]
             matchups.push(score)
@@ -112,9 +132,13 @@ pub fn Ai.run_scenario(ai: Ai, g: Game, mut b: RealTimeBattle, kind: ScenarioKin
     }
     b.battle.rng = s.rng
     for i in 0..2u64 {
-        let target = s.sides[1 - i].clone()
-        restore_scenario_side(g, mut s.sides[i], b.pk[pair[i]], target)?
-        b.pk[pair[i]] = s.sides[i].clone()
+        restore_scenario_side(mut s.sides[i], b.pk[pair[i]])
+        reset_side(g, mut s.sides[i], false) catch {
+            Invalid { reason, problems } => fail Invalid { reason: "training: $reason", problems },
+        }
+        reset_for_opponent(g, mut s, i)
+        restore_scenario_flags(g, mut s.sides[i], b.pk[pair[i]])
+        copy_side(mut b.pk[pair[i]], s.sides[i])
     }
     TrainingScenario { opponent, kind, matchups: move matchups, average: sum.to_f64() / total.to_f64(), min_shields }
 }

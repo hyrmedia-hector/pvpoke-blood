@@ -16,6 +16,7 @@ priv struct DecisionValues {
     own: [i64; 3],
     opponent: [i64; 3],
     turns_to_ko: f64,
+    shared: bool = false,
 }
 
 priv fn decision_values(a: Side, d: Side) -> DecisionValues {
@@ -26,9 +27,39 @@ priv fn decision_values(a: Side, d: Side) -> DecisionValues {
     }
 }
 
-priv fn predicts_shield(g: Game, a: Side, d: Side, slot: u64, mut hits: [i64; 3]) -> bool {
-    let result = shield_decision(g, a, d, slot)
-    hits[slot] = result.hit
+// Reuse the search buffers across both decisions and subsequent battles.
+// No storage is allocated until a decision needs a search.
+priv struct Planning {
+    search: PlanSearch = PlanSearch {},
+    stack: Vec<SurvivalState> = [],
+}
+
+@inline(always)
+priv fn decision_damage_at(g: Game, a: Side, d: Side, m: u64, attack: i64, defense: i64, mut table: DamageTable) -> i64 {
+    if a.index > 1 {
+        return damage_at(g, a, d, g.data.moves[m], attack, defense)
+    }
+    damage_cached_at(g, mut table, a.index, a, d, m, attack, defense)
+}
+
+@inline(always)
+priv fn decision_hit(g: Game, a: Side, d: Side, m: u64, mut table: DamageTable) -> i64 {
+    decision_damage_at(g, a, d, m, a.attack, d.defense, mut table)
+}
+
+@inline(always)
+priv fn cached_charge_hit(g: Game, a: Side, d: Side, slot: u64, mut table: DamageTable) -> i64 {
+    decision_hit(g, a, d, a.fighter.charged[slot], mut table)
+}
+
+priv fn set_decision_hit(mut values: DecisionValues, slot: u64, hit: i64, opposing: bool) {
+    if !opposing || values.shared { values.own[slot] = hit }
+    if opposing || values.shared { values.opponent[slot] = hit }
+}
+
+priv fn predicts_shield(g: Game, a: Side, d: Side, slot: u64, mut values: DecisionValues, opposing: bool, mut table: DamageTable) -> bool {
+    let result = shield_decision(g, a, d, slot, mut table, values.shared)
+    set_decision_hit(mut values, slot, result.hit, opposing)
     result.protect
 }
 
@@ -40,10 +71,12 @@ priv fn can_charge(g: Game, a: Side) -> bool {
 pub fn decide(g: Game, a: Side, d: Side) -> i64 {
     if a.cooldown > 0 { return -1 }
     if a.fighter.count == 0 || a.farm_energy { return 0 }
+    let planning = Planning {}
+    let table = DamageTable {}
     if a.active.fast_damage > 0 && d.active.fast_damage > 0 {
         if !can_charge(g, a) { return 0 }
         let values = decision_values(a, d)
-        return decide_action(g, a, d, mut values)
+        return decide_action(g, a, d, mut values, mut planning, mut table)
     }
     let user = a.clone()
     let target = d.clone()
@@ -51,35 +84,42 @@ pub fn decide(g: Game, a: Side, d: Side) -> i64 {
     if target.active.fast_damage == 0 { reset_active(g, mut target, user) }
     if !can_charge(g, user) { return 0 }
     let values = decision_values(user, target)
-    decide_action(g, user, target, mut values)
+    decide_action(g, user, target, mut values, mut planning, mut table)
 }
 
 /// Both decisions use the starting cooldowns. Keep damage updates for the next decision.
 pub fn decide_pair(g: Game, mut sides: [Side; 2], actor: u64) -> i64 {
+    let planning = Planning {}
+    let table = DamageTable {}
+    decide_in_battle(g, mut sides, actor, mut planning, mut table, false)
+}
+
+priv fn decide_in_battle(g: Game, mut sides: [Side; 2], actor: u64, mut planning: Planning, mut table: DamageTable, shared: bool) -> i64 {
     if sides[actor].cooldown > 0 { return -1 }
     if !can_charge(g, sides[actor]) { return 0 }
-    let other = 1 - actor
+    let other = if shared { actor } else { 1 - actor }
     let values = decision_values(sides[actor], sides[other])
-    let choice = decide_action(g, sides[actor], sides[other], mut values)
+    values.shared = shared
+    let choice = decide_action(g, sides[actor], sides[other], mut values, mut planning, mut table)
     sides[actor].active.charged_damage = values.own
-    sides[other].active.charged_damage = values.opponent
+    sides[1 - actor].active.charged_damage = values.opponent
     sides[actor].turns_to_ko = values.turns_to_ko
     choice
 }
 
-priv fn decide_action(g: Game, a: Side, d: Side, mut values: DecisionValues) -> i64 {
-    let ttl = turns_to_live(g, a, d)
+priv fn decide_action(g: Game, a: Side, d: Side, mut values: DecisionValues, mut planning: Planning, mut table: DamageTable) -> i64 {
+    let ttl = turns_to_live(g, a, d, mut planning.stack, mut table)
     let fast = g.data.moves[a.fighter.fast]
     let lifetime_ms = ttl.turns * 500.0
     if ttl.limited && (lifetime_ms < fast.cooldown.to_f64() || (lifetime_ms == fast.cooldown.to_f64() &&
         (a.fighter.stats.atk < d.fighter.stats.atk || a.hp <= d.active.fast_damage))) {
-        return most_damaging_move(g, a, d)
+        return most_damaging_move(g, a, d, mut table)
     }
     if d.shields == 0 && d.hp > a.active.fast_damage {
         for i in 0..a.fighter.count {
             let slot = a.active.order[i]
             if (i == 0 || (i == 1 && a.bait_shields == 0)) && !a.active.debuff[slot] &&
-                a.energy >= charge_cost(g, a, slot) && d.hp <= charge_hit(g, a, d, slot) {
+                a.energy >= charge_cost(g, a, slot) && d.hp <= cached_charge_hit(g, a, d, slot, mut table) {
                 return slot.to_i64() + 1
             }
         }
@@ -94,26 +134,26 @@ priv fn decide_action(g: Game, a: Side, d: Side, mut values: DecisionValues) -> 
         100 - a.energy >= fast.gain && (!ttl.limited || ttl.turns > turns(fast).to_f64()) {
         return 0
     }
-    if a.optimize_move_timing && optimize_timing(g, a, d, ttl, mut values) { return 0 }
+    if a.optimize_move_timing && optimize_timing(g, a, d, ttl, mut values, mut table) { return 0 }
     if is_cramorant_active(g, a) {
         if gulp_move(g, a, d, values) is .Some(slot) { return slot.to_i64() + 1 }
     }
-    if many_cycles_move(g, a, d, mut values) is .Some(choice) { return choice }
+    if many_cycles_move(g, a, d, mut values, mut table) is .Some(choice) { return choice }
     let finish = 0.0
-    let .Some(plan) = search_plan_with_turn(g, a, d, mut finish) else { return 0 }
+    if !search_plan(g, a, d, mut finish, mut planning.search, mut table) { return 0 }
     values.turns_to_ko = a.turn.to_f64() + finish
-    select_from_plan(g, a, d, plan, mut values)
+    select_from_plan(g, a, d, planning.search.plan, mut values, mut table)
 }
 
 // If two moves do equal damage, keep the last one in the active order.
-priv fn most_damaging_move(g: Game, a: Side, d: Side) -> i64 {
+priv fn most_damaging_move(g: Game, a: Side, d: Side, mut table: DamageTable) -> i64 {
     let best: i64 = 0
     let previous: i64 = -1
     for i in 0..a.fighter.count {
         let slot = a.active.order[a.fighter.count - 1 - i]
         let cost = charge_cost(g, a, slot)
         if a.energy < cost { continue }
-        let hit = charge_hit(g, a, d, slot)
+        let hit = cached_charge_hit(g, a, d, slot, mut table)
         if a.energy >= cost * 2 && a.fighter.stats.atk > d.fighter.stats.atk { hit *= 2 }
         if hit > previous {
             best = slot.to_i64() + 1
@@ -141,12 +181,12 @@ priv fn gulp_move(g: Game, a: Side, d: Side, values: DecisionValues) -> Option<u
 }
 
 // None starts the plan search. Some(0) means that this rule chose the fast move.
-priv fn many_cycles_move(g: Game, a: Side, d: Side, mut values: DecisionValues) -> Option<i64> {
+priv fn many_cycles_move(g: Game, a: Side, d: Side, mut values: DecisionValues, mut table: DamageTable) -> Option<i64> {
     let best = a.active.best
     let fastest = a.active.fastest
     let fast = g.data.moves[a.fighter.fast]
-    let quick = damage(g, a, d, fast)
-    let hit = charge_hit(g, a, d, best).to_f64()
+    let quick = decision_hit(g, a, d, a.fighter.fast, mut table)
+    let hit = cached_charge_hit(g, a, d, best, mut table).to_f64()
     let cost = charge_cost(g, a, best)
     let cycle_damage = hit + quick.to_f64() * (cost.to_f64() / fast.gain.to_f64()).ceil()
     let hp = d.hp.to_f64()
@@ -171,7 +211,7 @@ priv fn many_cycles_move(g: Game, a: Side, d: Side, mut values: DecisionValues) 
             if a.active.debuff[best] && !a.active.debuff[slot] && a.active.dpe[selected] / a.active.dpe[slot] < 2.0 {
                 selected = slot
             }
-            if a.bait_shields != 0 && d.shields > 0 && !a.active.debuff[first] && predicts_shield(g, a, d, slot, mut values.own) {
+            if a.bait_shields != 0 && d.shields > 0 && !a.active.debuff[first] && predicts_shield(g, a, d, slot, mut values, false, mut table) {
                 selected = first
             }
         }
