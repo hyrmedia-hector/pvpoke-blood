@@ -1,0 +1,142 @@
+namespace pvpoke
+
+test "reset separates energy order, bait preference and plain DPE" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "registeel", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["LOCK_ON", "FLAME_CHARGE", "BODY_SLAM"])?
+        let a = side(p, 0, 0)
+        reset_neutral(g, mut a)
+        assert a.active.fastest == 1
+        assert a.active.order[0] == 0
+        assert a.active.dpe[0] == 65.0 / 50.0
+        assert a.active.best == 1
+        // Flame Charge moves the first entry to the end of the list.
+        select_moveset(g, mut a.fighter, ["LOCK_ON", "BODY_SLAM", "FLAME_CHARGE", "ICE_PUNCH"])?
+        reset_neutral(g, mut a)
+        assert a.active.fastest == 0
+        assert a.active.order[0] == 2 && a.active.order[1] == 1 && a.active.order[2] == 0
+        assert a.active.best == 0
+    }
+}
+
+test "reset starts meters and damage refresh preserves them" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "medicham", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["PSYCHO_CUT", "AIR_CUTTER", "OCTAZOOKA"])?
+        let a = side(p, 0, 0)
+        let d = side(fighter(g, "registeel", 1500, 50.0, false)?, 0, 0)
+        reset_active(g, mut a, d)
+        assert a.meters[1] == 0.125 && a.meters[2] == 0.0
+        assert a.active.fast_damage == damage(g, a, d, g.data.moves[p.fast])
+        assert a.active.eps == 4.5
+        assert a.active.deps == a.active.fast_dps * a.active.eps
+        let initial = a.active.clone()
+        a.meters[2] = 0.5
+        a.attack = 4
+        refresh_damage(g, mut a, d)
+        assert a.meters[2] == 0.5
+        assert a.active.charged_damage[0] > initial.charged_damage[0]
+        assert a.active.dpe[0] == initial.dpe[0]
+        reset_active(g, mut a, d)
+        assert a.meters[2] == 0.0
+        assert a.active.dpe[0] > initial.dpe[0]
+    }
+}
+
+test "reset removes the Focus Blast mark when Zap Cannon loses effectiveness" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "registeel", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["LOCK_ON", "FOCUS_BLAST", "ZAP_CANNON"])?
+        let a = side(p, 0, 0)
+        reset_neutral(g, mut a)
+        assert a.active.fastest == 0 && a.active.order[0] == 1
+        assert a.active.marked[0] && a.active.debuff[0]
+        assert !a.active.attack_debuff[0] && !a.active.defense_debuff[0]
+        let d = side(fighter(g, "stunfisk_galarian", 1500, 50.0, false)?, 0, 0)
+        reset_active(g, mut a, d)
+        assert !a.active.marked[0] && !a.active.debuff[0]
+        assert a.active.order[0] == 0 && a.active.best == 0
+    }
+}
+
+test "reset keeps Aegislash marks across forms and clears them on replacement" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "aegislash_shield", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["PSYCHO_CUT", "SHADOW_BALL", "FLASH_CANNON"])?
+        let a = side(p, 0, 0)
+        reset_neutral(g, mut a)
+        assert a.active.marked[0] && a.active.marked[1]
+        a.fighter.species = g.find("aegislash_blade")?
+        reset_neutral(g, mut a)
+        assert a.active.debuff[0] && a.active.debuff[1]
+        select_moveset(g, mut a.fighter, ["PSYCHO_CUT", "DRAGON_ASCENT", "SUPER_POWER"])?
+        reset_neutral(g, mut a)
+        assert !a.active.debuff[0] && !a.active.marked[1]
+        assert a.active.attack_debuff[1] && a.active.defense_debuff[1]
+    }
+}
+
+test "reset resolves buff chance ties and the Obstruct preference" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "registeel", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["LOCK_ON", "LIQUIDATION", "CRUNCH"])?
+        let a = side(p, 0, 0)
+        reset_neutral(g, mut a)
+        assert a.active.dpe[0] == a.active.dpe[1]
+        assert a.active.order[0] == 0 && a.active.best == 0
+        select_moveset(g, mut a.fighter, ["LOCK_ON", "BODY_SLAM", "OBSTRUCT"])?
+        reset_neutral(g, mut a)
+        assert a.active.boost[1] && !a.active.debuff[1]
+        assert a.active.order[0] == 1 && a.active.best == 1
+        select_moveset(g, mut a.fighter, ["LOCK_ON", "FLAME_CHARGE", "ICE_PUNCH"])?
+        reset_neutral(g, mut a)
+        assert a.active.fastest == 1
+        a.fighter.count = 0
+        reset_neutral(g, mut a)
+        assert a.active.fastest == 1
+        assert a.active.charged_damage[0] == 0 && a.active.charged_damage[1] == 0
+    }
+}
+
+test "cached reset restores the pair or leaves the side intact" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "medicham", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["PSYCHO_CUT", "PSYCHIC", "ICE_PUNCH"])?
+        let a = side(p, 2, 10)
+        let d = side(fighter(g, "registeel", 1500, 50.0, false)?, 0, 0)
+        reset_active(g, mut a, d)
+        let table = DamageTable {}
+        table.seed_base(g, 0, a, d)
+        let initial = a.active.clone()
+        a.hp = 0
+        a.energy = 50
+        a.shields = 0
+        a.attack = 3
+        a.defense = -2
+        a.cooldown = 1000
+        a.fainted_by_charged = true
+        a.meters[1] = 0.9
+        refresh_damage(g, mut a, d)
+        assert a.active.charged_damage[0] > initial.charged_damage[0]
+        a.start_attack = 1
+        assert !reset_for_battle_cached(g, table, 0, mut a, d)
+        a.start_attack = 0
+        assert !reset_for_battle_cached(g, table, 1, mut a, d)
+        assert a.hp == 0 && a.attack == 3 && a.meters[1] == 0.9
+        assert a.active.charged_damage[0] > initial.charged_damage[0]
+        assert reset_for_battle_cached(g, table, 0, mut a, d)
+        assert a.hp == p.stats.hp && a.energy == 10 && a.shields == 2
+        assert a.attack == 0 && a.defense == 0 && a.cooldown == 0
+        assert !a.fainted_by_charged && a.meters[1] == 0.1
+        assert a.active.fast_damage == initial.fast_damage
+        assert a.active.charged_damage[0] == initial.charged_damage[0]
+        assert a.active.charged_damage[1] == initial.charged_damage[1]
+        assert a.active.best == initial.best && a.active.fastest == initial.fastest
+    }
+}

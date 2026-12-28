@@ -1,0 +1,117 @@
+namespace pvpoke
+
+@derive(Copy, std.Eq)
+pub enum Gulp { Arrokuda, Pikachu }
+
+pub fn Gulp.move_id(kind: Gulp) -> str {
+    match kind {
+        .Arrokuda => "GULP_MISSILE_ARROKUDA",
+        .Pikachu => "GULP_MISSILE_PIKACHU",
+    }
+}
+
+@derive(Copy, std.Eq)
+pub enum ChargedMove { Slot(u64), Gulp(Gulp) }
+
+@derive(Copy, std.Eq)
+pub enum ActionKind { Fast, Charged(ChargedMove), Switch(u64) }
+
+@derive(Copy, std.Eq)
+pub struct Action {
+    pub kind: ActionKind,
+    pub actor: u64,
+    pub turn: i64,
+    pub priority: i64,
+    pub valid: bool = false,
+    pub processed: bool = false,
+}
+
+// A team stores indexes into the list of all battle participants.
+pub struct Player {
+    pub index: u64,
+    pub team: Vec<u64> = [],
+    pub shields: i64 = 2,
+    pub switch_timer: i64 = 0,
+    pub switch_time: i64 = 45000,
+    pub priority: i64,
+}
+
+pub fn Player.new(index: u64) -> Player { Player { index, priority: index.to_i64() } }
+
+pub fn Player.reset(mut p: Player) {
+    p.shields = 2
+    p.switch_timer = 0
+}
+
+pub fn Player.set_team(mut p: Player, mut pk: Vec<Side>, move team: Vec<u64>) {
+    for i in team { pk[i].shields_used = 0 }
+    p.team = move team
+}
+
+pub fn Player.use_shield(mut p: Player) -> bool {
+    if p.shields <= 0 { return false }
+    p.shields -= 1
+    true
+}
+
+pub fn Player.start_switch_timer(mut p: Player) { p.switch_timer = p.switch_time }
+
+pub fn Player.remaining_pokemon(p: Player, pk: [Side]) -> u64 {
+    let count: u64 = 0
+    for i in p.team { if pk[i].hp > 0 { count += 1 } }
+    count
+}
+
+@derive(Copy, std.Eq)
+pub enum Venue { Live, Scenario(u64) }
+
+pub struct Venues {
+    of: Vec<Venue> = [],
+    scenarios: [[Option<u64>; 2]; 2] = [[.None, .None], [.None, .None]],
+}
+
+pub fn Venues.live(list_len: u64) -> Venues {
+    Venues { of: Vec.filled(list_len, Venue.Live) }
+}
+
+pub fn Venues.get(v: Venues, i: u64) -> Venue { v.of.get_cloned(i) ?? .Live }
+
+pub fn Venues.scenario_slots(v: Venues, i: u64) -> Option<[Option<u64>; 2]> {
+    match v.get(i) {
+        .Live => .None,
+        .Scenario(side) => .Some(v.scenarios[side]),
+    }
+}
+
+pub fn Venues.attach_scenario(mut v: Venues, side: u64, slots: [Option<u64>; 2], attached: [u64]) {
+    v.scenarios[side] = slots
+    for i in attached { v.of[i] = .Scenario(side) }
+}
+
+pub fn Battle.attach(mut b: Battle, mut pk: Vec<Side>, i: u64) {
+    if i < b.venues.of.len() { b.venues.of[i] = .Live }
+    pk[i].fighter.set_level_cap(b.level_cap)
+    pk[i].fighter.limit = b.cp
+}
+
+pub fn Battle.slot(b: Battle, k: u64) -> u64 {
+    assert b.slots[k].is_some()
+    b.slots[k] ?? 0
+}
+
+pub fn Battle.random(mut b: Battle) -> f64 {
+    let .Some(rng) = b.rng else { return 0.0 }
+    let value = rng.next_f64()
+    b.rng = .Some(rng)
+    value
+}
+
+pub fn Battle.set_up_simulated_players(mut b: Battle, move players: [Player; 2], list_len: u64) fails { Invalid } {
+    if !b.players.is_empty() { fail Invalid { reason: "the battle is not new" } }
+    for p in players {
+        let player = p.clone()
+        player.reset()
+        b.players.push(move player)
+    }
+    b.venues = Venues.live(list_len)
+}

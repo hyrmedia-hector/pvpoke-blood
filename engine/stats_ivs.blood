@@ -1,0 +1,182 @@
+namespace pvpoke
+
+@derive(Copy, std.Eq)
+pub enum IvStat { Level, Atk, Def, Hp, Overall, Cp }
+
+@derive(Copy, std.Eq)
+pub enum IvOrder { Descending, Ascending }
+
+@derive(Copy)
+pub struct IvFilter {
+    pub stat: IvStat,
+    pub minimum: f64,
+}
+
+pub fn Stats.stat(s: Stats, stat: IvStat) -> f64 {
+    match stat {
+        .Level => s.level,
+        .Atk => s.atk,
+        .Def => s.def,
+        .Hp => s.hp.to_f64(),
+        .Overall => s.product(),
+        .Cp => s.cp.to_f64(),
+    }
+}
+
+@derive(Copy)
+pub struct LevelFit {
+    pub index: u64,
+    pub cp: i64,
+}
+
+priv fn spread_cp(scale: f64, index: u64) -> i64 {
+    let m = CPMS[index]
+    stat_integer(scale * (m * m) / 10.0)
+}
+
+// Stop at the first exact CP match. If the first level exceeds the limit,
+// the preceding half level can still fit.
+priv fn fit_level(scale: f64, first: u64, last: u64, limit: i64) -> Option<LevelFit> {
+    if first > last || last >= NUM_CPMS { return .None }
+    let index = first
+    let cp = spread_cp(scale, index)
+    while index < last && cp < limit {
+        index += 1
+        cp = spread_cp(scale, index)
+    }
+    if cp > limit {
+        if index == 0 { return .None }
+        index -= 1
+        cp = spread_cp(scale, index)
+    }
+    if cp > limit { return .None }
+    .Some(LevelFit { index, cp })
+}
+
+priv fn combination(b: Base, v: Ivs, fit: LevelFit) -> Stats {
+    measured_stats(b, v, 1.0 + fit.index.to_f64() / 2.0, CPMS[fit.index], fit.cp)
+}
+
+pub fn highest_level(b: Base, v: Ivs, limit: i64, floor: f64, cap: f64) -> Option<Stats> {
+    let .Some(first) = level_index(floor) else { return .None }
+    let .Some(last) = level_index(cap) else { return .None }
+    let .Some(found) = fit_level(factor(b, v), first, last, limit) else { return .None }
+    .Some(combination(b, v, found))
+}
+
+pub fn iv_spreads(floor: i64) -> Vec<Ivs> {
+    let n = (16 - std.num.clamp(floor, 0, 16)).to_u64()
+    let out: Vec<Ivs> = Vec.with_capacity(n * n * n)
+    for i in 0..(n * n * n) {
+        out.push(Ivs { atk: 15 - (i % n).to_i64(), def: 15 - (i / n % n).to_i64(), hp: 15 - (i / n / n).to_i64() })
+    }
+    move out
+}
+
+pub fn for_each_highest_level(b: Base, floor: i64, first: u64, last: u64, limit: i64,
+                              visit: (Ivs, Option<LevelFit>) -> ()) {
+    let n = (16 - std.num.clamp(floor, 0, 16)).to_u64()
+    let roots: [f64; 16] = [0.0; 16]
+    for i in 0..n { roots[i] = (b.def + (15 - i).to_f64()).sqrt() }
+    for h in 0..n {
+        let hp = 15 - h.to_i64()
+        let root = (b.hp + hp.to_f64()).sqrt()
+        let row_start = first
+        for d in 0..n {
+            let start = row_start
+            for a in 0..n {
+                let v = Ivs { hp, def: 15 - d.to_i64(), atk: 15 - a.to_i64() }
+                let scale = (b.atk + v.atk.to_f64()) * roots[d] * root
+                let found = fit_level(scale, start, last, limit)
+                // A lower IV fits at the previous level or a higher level.
+                if found is .Some(fit) { start = std.num.max(start, fit.index) }
+                if a == 0 { row_start = start }
+                visit(v, found)
+            }
+        }
+    }
+}
+
+priv fn lowest_iv(s: Species, minimum: i64, shadow: bool, has_return: bool) -> i64 {
+    if has_return { return 2 }
+    if s.tags.contains("untradeable") { return 10 }
+    if minimum != 0 { return std.num.max(0, minimum) }
+    if s.tags.contains("legendary") || s.tags.contains("ultrabeast") {
+        if shadow || s.tags.contains("shadow") { return 6 }
+        if !s.tags.contains("wildlegendary") { return 1 }
+    }
+    0
+}
+
+priv fn default_floor(s: Species, limit: i64, minimum: i64) -> i64 {
+    let pool = charged_pool(s, limit)
+    for i in 0..std.num.min(2, pool.len()) {
+        if pool[i] == "RETURN" { return 2 }
+    }
+    lowest_iv(s, minimum, false, false)
+}
+
+pub fn iv_floor(s: Species, limit: i64) -> i64 { default_floor(s, limit, 0) }
+
+priv fn iv_compare(a: f64, b: f64, order: IvOrder) -> Ordering {
+    if a < b { return if order == .Ascending { .Less } else { .Greater } }
+    if a > b { return if order == .Ascending { .Greater } else { .Less } }
+    .Equal
+}
+
+priv fn rank_spreads(floor_level: f64, b: Base, limit: i64, cap: f64, floor: i64, sort: IvStat,
+                     order: IvOrder, count: u64, filters: [IvFilter]) -> Vec<Stats> {
+    let end = std.num.min(((cap - 1.0) * 2.0).ceil(), (NUM_CPMS - 1).to_f64())
+    let low = if floor_level == 0.0 { 1.0 } else { floor_level }
+    let start = std.num.clamp((low - 1.0) * 2.0, -1.0, NUM_CPMS.to_f64())
+    let first = if limit > 500 { (start.to_i64() + 1).to_u64() } else { 0 }
+    if first.to_f64() > end || count == 0 { return [] }
+    let out: Vec<Stats> = Vec.with_capacity(if count == 1 { 16 } else { 4096 })
+    let best: Option<f64> = .None
+    for_each_highest_level(b, floor, first, end.to_u64(), limit) { ivs, found =>
+        let .Some(fit) = found else { return }
+        let stats = combination(b, ivs, fit)
+        if count == 1 {
+            // PvPoke updates the best value before it checks the filters.
+            let value = stats.stat(sort)
+            if best is .Some(previous) {
+                if iv_compare(value, previous, order) == .Greater { return }
+            }
+            best = .Some(value)
+        }
+        for f in filters {
+            if stats.stat(f.stat) < f.minimum { return }
+        }
+        out.push(stats)
+    }
+    // Stable sort preserves the descending HP, defense, attack order.
+    out.sort_by { a, b => iv_compare(a.stat(sort), b.stat(sort), order) }
+    out.truncate(count)
+    move out
+}
+
+pub fn spreads(s: Species, limit: i64, cap: f64, minimum: i64) -> Vec<Stats> {
+    rank_spreads(s.level_floor ?? s.floor, s.base, limit, level_cap(s, cap, limit < 10000), default_floor(s, limit, minimum),
+                 .Overall, .Descending, 4096, [])
+}
+
+pub fn generate_iv_combinations(g: Game, p: Fighter, sort: IvStat, order: IvOrder,
+                                count: u64, filters: [IvFilter], minimum: i64) -> Vec<Stats> {
+    let s = g.data.pokemon[p.original]
+    let floor = lowest_iv(s, minimum, p.shadow_type == .Shadow, has_move(g, p, "RETURN"))
+    rank_spreads(p.base_level_floor, g.data.pokemon[p.species].base, p.limit, p.cap, floor, sort, order, count, filters)
+}
+
+pub fn maximize_stat(g: Game, mut p: Fighter, sort: IvStat) {
+    let rows = generate_iv_combinations(g, p, sort, .Descending, 1, [], 0)
+    let ivs = Ivs {}
+    let level = p.cap
+    if !rows.is_empty() {
+        ivs = rows[0].ivs
+        level = rows[0].level
+    }
+    p.cap = std.num.max(p.cap, level)
+    p.stats = stats_for_level(g.data.pokemon[p.species].base, ivs, level)
+    p.start_hp = .Some(p.stats.hp)
+    p.custom = true
+}

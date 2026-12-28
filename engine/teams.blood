@@ -1,177 +1,131 @@
 namespace pvpoke
 
-@derive(std.Json)
-pub struct Candidate {
-    pub id: str,
-    pub ratings: Vec<i64>,
-    pub score: f64,
-    pub alternative: f64,
+@derive(Copy, Eq)
+pub enum Strategy {
+    Default, Shield, SwitchBasic, SwitchFarm, SwitchAdvanced, FarmEnergy, Overfarm,
+    BaitShields, WaitClock, OptimizeTiming, PreserveSwitchAdvantage, AdvancedShielding,
+    BadDecisionProtection, SacrificialSwap,
 }
 
-pub fn average_shield_rating(zero: i64, one: i64) -> i64 {
-    (zero.to_f64() * one.to_f64().pow(3.0)).pow(0.25).round().to_i64()
-}
-
-pub fn team_rank(g: Game, candidates: [Fighter], team: [Fighter]) -> Vec<Candidate> fails { Invalid } {
-    if team.is_empty() { fail Invalid { reason: "empty target team" } }
-    let zero = matrix(g, candidates, team, g.scenario("closers")?)?
-    let one = matrix(g, candidates, team, g.scenario("leads")?)?
-    let rows: Vec<Candidate> = []
-    for i in 0..candidates.len() {
-        let row = Candidate { id: g.data.pokemon[candidates[i].original].id.clone(), ratings: [], score: 0.0, alternative: 0.0 }
-        for j in 0..team.len() {
-            let value = average_shield_rating(zero[i][j].rating, one[i][j].rating)
-            let d = value.to_f64() - 500.0
-            row.ratings.push(value)
-            row.score += if d > 0.0 { 500.0 + d.pow(0.75) } else { value.to_f64() / 2.0 }
-            row.alternative += if d > 0.0 { 500.0 + d.pow(0.85) } else { value.to_f64() / 2.0 }
-        }
-        rows.push(move row)
+pub fn Strategy.parse(name: str) -> Option<Strategy> {
+    match name {
+        "DEFAULT" => .Some(.Default),
+        "SHIELD" => .Some(.Shield),
+        "SWITCH_BASIC" => .Some(.SwitchBasic),
+        "SWITCH_FARM" => .Some(.SwitchFarm),
+        "SWITCH_ADVANCED" => .Some(.SwitchAdvanced),
+        "FARM_ENERGY" => .Some(.FarmEnergy),
+        "OVERFARM" => .Some(.Overfarm),
+        "BAIT_SHIELDS" => .Some(.BaitShields),
+        "WAIT_CLOCK" => .Some(.WaitClock),
+        "OPTIMIZE_TIMING" => .Some(.OptimizeTiming),
+        "PRESERVE_SWITCH_ADVANTAGE" => .Some(.PreserveSwitchAdvantage),
+        "ADVANCED_SHIELDING" => .Some(.AdvancedShielding),
+        "BAD_DECISION_PROTECTION" => .Some(.BadDecisionProtection),
+        "SACRIFICIAL_SWAP" => .Some(.SacrificialSwap),
+        _ => .None
     }
-    rows.sort_by { a, b => if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { .Equal } }
-    move rows
 }
+
+@derive(Copy, Eq)
+pub enum Tactic { Default, SwitchBasic, SwitchFarm, BaitShields, Farm }
+
+pub fn Tactic.as_str(t: Tactic) -> str {
+    match t {
+        .Default => "DEFAULT",
+        .SwitchBasic => "SWITCH_BASIC",
+        .SwitchFarm => "SWITCH_FARM",
+        .BaitShields => "BAIT_SHIELDS",
+        .Farm => "FARM"
+    }
+}
+
+pub fn Tactic.is_switch(t: Tactic) -> bool { t is .SwitchBasic | .SwitchFarm }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct ArchetypeFile {
+    name: str = "",
+    level: i32 = 0,
+    charged_move_count: i32 = 0,
+    energy_guess_range: i32 = 0,
+    move_guess_certainty: i32 = 0,
+    reaction_time: i32 = 0,
+    iv_combo_range: i32 = 0,
+    strategies: Vec<str> = [],
+}
+
 pub struct Archetype {
     pub name: str = "",
     pub level: i64 = 0,
-    pub charged_move_count: i64 = 2,
+    pub charged_move_count: i64 = 0,
     pub energy_guess_range: i64 = 0,
     pub move_guess_certainty: i64 = 0,
     pub reaction_time: i64 = 0,
     pub iv_combo_range: i64 = 0,
-    pub strategies: Vec<str> = [],
+    pub strategies: Vec<Strategy> = [],
 }
 
+pub fn Archetype.has(a: Archetype, s: Strategy) -> bool { a.strategies.contains(s) }
+
+/// The position in the file sets the difficulty. Ignore names that have no rule.
 pub fn parse_archetypes(text: str) -> Vec<Archetype> fails { Invalid, std.json.Bad } {
-    let levels = std.json.decode<Vec<Archetype>>(text)?
-    if levels.is_empty() { fail Invalid { reason: "no training levels" } }
-    move levels
-}
-
-pub struct Player {
-    pub team: Vec<Side>,
-    pub active: u64 = 0,
-    pub shields: i64 = 2,
-    pub cooldown: i64 = 0,
-    pub switches: i64 = 0,
-}
-
-pub fn player(team: [Fighter]) -> Player fails { Invalid } {
-    if team.is_empty() { fail Invalid { reason: "empty team" } }
-    let sides: Vec<Side> = []
-    for p in team { sides.push(side(p, 2, 0)) }
-    Player { team: move sides }
-}
-
-priv fn Player.alive(p: Player) -> bool {
-    for s in p.team { if s.hp > 0 { return true } }
-    false
-}
-
-priv fn pressure(g: Game, a: Side, d: Side) -> f64 {
-    let m = g.data.moves[a.fighter.fast]
-    let hit = damage(g, a, d, m).to_f64()
-    (hit + m.gain.to_f64() * 1.5) / m.cooldown.to_f64() / d.hp.to_f64()
-}
-
-priv fn replacement(g: Game, p: Player, enemy: Side) -> u64 {
-    if enemy.hp <= 0 {
-        for i in 0..p.team.len() { if p.team[i].hp > 0 { return i } }
-    }
-    let best = p.active
-    let high = -1.0
-    for i in 0..p.team.len() {
-        if p.team[i].hp == 0 { continue }
-        let score = pressure(g, p.team[i], enemy) / pressure(g, enemy, p.team[i])
-        if score > high { best = i; high = score }
-    }
-    best
-}
-
-pub fn switch_to(g: Game, mut p: Player, index: u64) fails { Invalid } {
-    if index >= p.team.len() || p.team[index].hp == 0 || index == p.active { fail Invalid { reason: "invalid replacement" } }
-    let old = p.active
-    if p.team[old].hp > 0 {
-        if p.cooldown > 0 { fail Invalid { reason: "switch cooldown" } }
-        p.cooldown = 100
-        p.switches += 1
-    }
-    p.team[old].remaining = 0
-    p.team[old].attack = 0
-    p.team[old].defense = 0
-    let original = g.data.pokemon[p.team[old].fighter.original].id
-    if original == "aegislash_shield" || original == "cramorant" || original == "morpeko_full_belly" {
-        transform(g, mut p.team[old].fighter, original)
-    }
-    p.active = index
-}
-
-@derive(std.Json)
-pub struct TeamResult {
-    pub turns: i64,
-    pub winner: Option<u64>,
-    pub left_hp: Vec<i64>,
-    pub right_hp: Vec<i64>,
-    pub switches: Vec<i64>,
-}
-
-priv fn health(p: Player) -> Vec<i64> {
-    let hp: Vec<i64> = []
-    for member in p.team { hp.push(member.hp) }
-    move hp
-}
-
-// Each side retains energy on the bench and shares shields across the team.
-pub fn training(g: Game, mut players: [Player; 2], ai: Archetype) -> TeamResult fails { Invalid } {
-    let turns: i64 = 0
-    while players[0].alive() && players[1].alive() && turns < 480 {
-        let choices: [i64; 2] = [-1, -1]
-        let sides = [players[0].team[players[0].active], players[1].team[players[1].active]]
-        for i in 0..2u64 {
-            let enemy = sides[1 - i]
-            let forced = sides[i].hp == 0
-            let ready = players[i].cooldown == 0 && sides[i].remaining == 0 && turns >= ai.reaction_time
-            let may_switch = ai.strategies.contains("SWITCH_BASIC") || ai.strategies.contains("SWITCH_ADVANCED")
-            if forced || (ready && may_switch && enemy.hp > 0 && pressure(g, sides[i], enemy) < pressure(g, enemy, sides[i]) * 0.8) {
-                let next = replacement(g, players[i], enemy)
-                if next != players[i].active {
-                    switch_to(g, mut players[i], next)?
-                    sides[i] = players[i].team[next]
-                    continue
-                }
-            }
-            choices[i] = decide(g, sides[i], enemy)
+    let levels = std.json.decode<Vec<ArchetypeFile>>(text)?
+    if levels.is_empty() { fail Invalid { reason: "training: no AI archetypes" } }
+    let result: Vec<Archetype> = []
+    for a in levels {
+        let strategies: Vec<Strategy> = []
+        for name in a.strategies {
+            if Strategy.parse(name) is .Some(s) { strategies.push(s) }
         }
-        for i in 0..2u64 { sides[i].shields = players[i].shields }
-        let b = Battle { sides, turn: turns }
-        let shield = ai.strategies.contains("SHIELD") || ai.strategies.contains("ADVANCED_SHIELDING")
-        step(g, mut b, choices, [shield, shield])?
-        for i in 0..2u64 {
-            let active = players[i].active
-            players[i].team[active] = b.sides[i]
-            players[i].shields = b.sides[i].shields
-            players[i].cooldown = std.num.max(0, players[i].cooldown - 1)
-        }
-        turns = b.turn
+        result.push(Archetype {
+            name: a.name.clone(), level: a.level.to_i64(),
+            charged_move_count: a.charged_move_count.to_i64(),
+            energy_guess_range: a.energy_guess_range.to_i64(),
+            move_guess_certainty: a.move_guess_certainty.to_i64(),
+            reaction_time: a.reaction_time.to_i64(),
+            iv_combo_range: a.iv_combo_range.to_i64(),
+            strategies: move strategies,
+        })
     }
-    let winner: Option<u64> = if players[0].alive() == players[1].alive() { .None }
-        else if players[0].alive() { .Some(0) } else { .Some(1) }
-    TeamResult { turns, winner, left_hp: health(players[0]), right_hp: health(players[1]), switches: [players[0].switches, players[1].switches] }
+    move result
 }
 
-test "training replaces fainted leads and spends shared shields" {
-    provide { std.sys.Host } {
-        let g = load("data/gamemaster.json")?
-        let left = prepare(g, ["venusaur", "blastoise"], 1500, 50.0)?
-        let right = prepare(g, ["charizard", "medicham"], 1500, 50.0)?
-        let players = [player(left)?, player(right)?]
-        let result = training(g, mut players, Archetype { strategies: ["SHIELD", "SWITCH_BASIC"] })?
-        assert result.turns > 0 && result.turns < 480
-        assert players[0].shields < 2 && players[1].shields < 2
-        assert !players[0].alive() || !players[1].alive()
-        assert team_rank(g, left, right)?.len() == 2
+pub fn round_half_up(x: f64) -> f64 {
+    let r = x.round()
+    if x - r == 0.5 { r + 1.0 } else { r }
+}
+
+pub fn switch_weight(average: f64, locked: bool) -> f64 {
+    let base = if average < 500.0 { average / 100.0 }
+        else if locked { (average - 250.0) / 100.0 }
+        else { (1000.0 - average) / 100.0 }
+    let power = base.pow(4.0)
+    std.num.max(1.0, round_half_up(if average < 500.0 { power / 20.0 } else { power }))
+}
+
+/// Keep the original order for equal weights. Only the second option can be removed.
+pub fn protect_switch_options(mut options: Vec<Weighted<u64>>) {
+    options.sort_by { a, b =>
+        if a.weight > b.weight { .Less } else if a.weight < b.weight { .Greater } else { .Equal }
     }
+    if options.len() > 1 && options[0].weight > options[1].weight * 4.0 {
+        for i in 2..options.len() { options[i - 1] = options[i] }
+        let _ = options.pop() ?? return
+    }
+}
+
+/// The four difficulty levels for battles with user-supplied teams.
+pub fn standard_archetypes() -> Vec<Archetype> {
+    [
+        Archetype { name: "Novice", energy_guess_range: 15, reaction_time: 12, strategies: [.Default, .Shield] },
+        Archetype { name: "Rival", level: 1, energy_guess_range: 10, reaction_time: 8,
+            strategies: [.Default, .Shield, .SwitchBasic] },
+        Archetype { name: "Elite", level: 2, energy_guess_range: 5, reaction_time: 4,
+            strategies: [.Default, .Shield, .SwitchBasic, .FarmEnergy, .BaitShields] },
+        Archetype { name: "Champion", level: 3, strategies: [
+            .Default, .Shield, .SwitchBasic, .SwitchFarm, .FarmEnergy, .Overfarm, .BaitShields,
+            .WaitClock, .PreserveSwitchAdvantage, .AdvancedShielding, .BadDecisionProtection,
+        ] },
+    ]
 }

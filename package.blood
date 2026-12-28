@@ -2,5 +2,5 @@ Package {
     name: "pvpoke_cli"
     version: "0.1.0-experimental"
     entry: "pvpoke_cli.main"
-    deps: [Dep { name: "pvpoke", source: .Path { path: "engine" } }]
+    deps: [Dep { name: "pvpoke", caps: [.Scheduler], source: .Path { path: "engine" } }]
 }

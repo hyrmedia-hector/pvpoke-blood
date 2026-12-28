@@ -1,6 +1,6 @@
 namespace pvpoke_cli
 
-priv const USAGE: str = "pvpoke-blood (experimental)\n  battle LEFT RIGHT [CP [SHIELDS]]\n  iv SPECIES CP\n  roster CUP CP\n  rank CUP CP SCENARIO [SPECIES ...]\n  counters CUP CP TEAM_IDS\n  check-team CUP CP TEAM_IDS\n  trim FILE\n  team CP LEFT_IDS RIGHT_IDS\nUse comma-separated IDs for each team. With no arguments, run the Great League example.\n"
+priv const USAGE: str = "pvpoke-blood (experimental)\n  battle LEFT RIGHT [CP [SHIELDS]]\n  iv SPECIES CP\n  roster CUP CP\n  rank CUP CP SCENARIO [SPECIES ...]\n  counters CUP CP TEAM_IDS\n  check-team CUP CP TEAM_IDS\n  trim FILE\n  team CP LEFT_IDS RIGHT_IDS [SEED]\nUse comma-separated IDs for each team. With no arguments, run the Great League example.\n"
 
 priv fn number(args: [str], index: u64, fallback: i64) -> i64 fails { pvpoke.Invalid } {
     if args.len() <= index { return fallback }
@@ -39,12 +39,12 @@ priv fn ranked(g: pvpoke.Game, ids: [str], cp: i64, cap: f64) -> Vec<pvpoke.Figh
         previous = pvpoke.rankings(read_text(path)?) ?? fail pvpoke.Invalid { reason: "invalid rankings in $path" }
     }
     if std.sys.Env.var("PVPOKE_OVERRIDES") is .Some(path) {
-        overrides = std.json.decode<Vec<pvpoke.Override>>(read_text(path)?) ?? fail pvpoke.Invalid { reason: "invalid overrides in $path" }
+        overrides = pvpoke.overrides(read_text(path)?) ?? fail pvpoke.Invalid { reason: "invalid overrides in $path" }
     }
     pvpoke.prepare_ranked(g, ids, cp, cap, previous, overrides)?
 }
 
-pub fn command(g: pvpoke.Game, args: [str]) -> str needs { std.sys.Fs, std.sys.Env } fails { pvpoke.Invalid } {
+pub fn command(g: pvpoke.Game, args: [str]) -> str needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { pvpoke.Invalid } {
     if args.is_empty() { return example(g)? }
     if args[0] == "trim" && args.len() == 2 {
         return pvpoke.trim_rankings(read_text(args[1])?) ?? fail pvpoke.Invalid { reason: "invalid ranking file" }
@@ -93,42 +93,63 @@ pub fn command(g: pvpoke.Game, args: [str]) -> str needs { std.sys.Fs, std.sys.E
         let cup = g.cup(args[1])?
         let ids = pvpoke.roster(g, cup, cp)?
         if args[0] == "roster" { return std.json.encode(ids) }
+        let cfg = if std.sys.Env.var("PVPOKE_SOURCES") is .Some(root) {
+            pvpoke.sources_config(g, args[1], cp, root)?
+        } else { pvpoke.Config { cp, cup: cup.clone(), ranking_data: .Some([]) } }
+        if std.sys.Env.var("PVPOKE_RANKINGS") is .Some(path) {
+            let data = pvpoke.rankings(read_text(path)?) ?? fail pvpoke.Invalid { reason: "invalid rankings in $path" }
+            if cup.ranking_cup() == "all" { cfg.all_overall = .Some(data.clone()) }
+            cfg.ranking_data = .Some(move data)
+        }
+        if std.sys.Env.var("PVPOKE_OVERRIDES") is .Some(path) {
+            let edits = pvpoke.overrides(read_text(path)?) ?? fail pvpoke.Invalid { reason: "invalid overrides in $path" }
+            cfg.overrides.push(pvpoke.OverrideSet { league: cp, cup: cup.name.clone(), pokemon: move edits })
+        }
         if args.len() > 4 {
             let picks: Vec<str> = []
             for i in 4..args.len() {
                 if !ids.contains(args[i]) || picks.contains(args[i]) { fail pvpoke.Invalid { reason: "ineligible or duplicate species ${args[i]}" } }
                 picks.push(args[i].clone())
             }
-            ids = move picks
+            cfg.species = .Some(move picks)
         }
-        let team = ranked(g, ids, cp, cup.cap)?
-        if args[3] == "overall" { return std.json.encode(pvpoke.pipeline(g, team, cup.name == "custom")?) }
-        return std.json.encode(pvpoke.rank(g, team, g.scenario(args[3])?, cup.name == "custom")?)
+        let options = pvpoke.RunOptions {}
+        if args[3] == "overall" || args[3] == "consistency" {
+            let result = pvpoke.run_pipeline(g, cfg, options)?
+            if args[3] == "consistency" { return std.json.encode(result.overall.consistency) }
+            return std.json.encode(result.overall.overall)
+        }
+        cfg.scenarios = .Some([g.scenario(args[3])?])
+        let result = pvpoke.run(g, cfg, options)?
+        return std.json.encode(result.scenarios[0].entries)
     }
-    if args[0] == "team" && args.len() == 4 {
+    if args[0] == "team" && (args.len() == 4 || args.len() == 5) {
         let cp = number(args, 1, 1500)?
         let left = pvpoke.prepare(g, args[2].split(","), cp, 50.0)?
         let right = pvpoke.prepare(g, args[3].split(","), cp, 50.0)?
-        let players = [pvpoke.player(left)?, pvpoke.player(right)?]
-        let ai = pvpoke.Archetype { strategies: ["SHIELD", "SWITCH_BASIC"] }
-        return std.json.encode(pvpoke.training(g, mut players, ai)?)
+        let ai = pvpoke.standard_archetypes()
+        let seed = if args.len() == 5 {
+            std.num.parse_u64(args[4]) ?? fail pvpoke.Invalid { reason: "invalid seed" }
+        } else { 0u64 }
+        if seed > 4294967295 { fail pvpoke.Invalid { reason: "seed exceeds 32 bits" } }
+        return std.json.encode(pvpoke.ai_battle(g, left, right, ai, [3, 3], seed, 0)?)
     }
     fail pvpoke.Invalid { reason: USAGE }
 }
 
 pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
         if args.len() == 1 && args[0] == "--help" { std.sys.Stdio.write_out(USAGE)?; return 0 }
         let path = std.sys.Env.var("PVPOKE_DATA") ?? "data/gamemaster.json"
         let g = pvpoke.load(path) catch {
-            pvpoke.Invalid { reason } => { std.sys.Stdio.eprintln(reason); return 1 },
+            pvpoke.Invalid { reason, .. } => { std.sys.Stdio.eprintln(reason); return 1 },
             std.Malformed { .. } => { std.sys.Stdio.eprintln("invalid UTF-8 in $path"); return 1 },
             std.json.Bad { .. } => { std.sys.Stdio.eprintln("invalid game master at $path"); return 1 },
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("cannot read $path"); return 1 }
         }
         let output = command(g, args) catch {
-            pvpoke.Invalid { reason } => { std.sys.Stdio.eprintln(reason); return 2 }
+            pvpoke.Invalid { reason, .. } => { std.sys.Stdio.eprintln(reason); return 2 }
         }
         std.sys.Stdio.write_out(output)?
         if !output.ends_with("\n") { std.sys.Stdio.write_out("\n")? }

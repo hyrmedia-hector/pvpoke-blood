@@ -1,19 +1,14 @@
 namespace pvpoke
 
 pub fn Game.cup(g: Game, name: str) -> Cup fails { Invalid } {
-    for c in g.data.cups {
-        if c.name == name { return c.clone() }
-    }
-    fail Invalid { reason: "unknown cup $name" }
+    let .Some(cup) = g.cup_by_name(name) else { fail Invalid { reason: "unknown cup $name" } }
+    cup.to_owned()
 }
 
-pub fn evolution(s: Species) -> i64 {
-    if !s.family.evolutions.is_empty() { return if s.family.parent.is_empty() { 1 } else { 2 } }
-    if s.family.parent.is_empty() { 0 } else { 3 }
-}
+pub fn evolution(s: Species) -> i64 { s.evolution_stage() }
 
 pub fn charged_pool(s: Species, cp: i64) -> Vec<str> {
-    let ids = s.charged.clone()
+    let ids = s.charged.filter { id => id != "none" }
     if ids.is_empty() { ids.push("STRUGGLE") }
     if s.tags.contains("shadoweligible") && s.level25 > 0 && s.level25 <= cp { ids.push("RETURN") }
     if s.tags.contains("shadow") { ids.push("FRUSTRATION") }
@@ -21,50 +16,80 @@ pub fn charged_pool(s: Species, cp: i64) -> Vec<str> {
     move ids
 }
 
-priv fn hits(g: Game, s: Species, f: Filter, cp: i64, forms: bool) -> i64 {
-    let numbers = std.json.decode<Vec<i64>>(f.values) ?? []
+pub struct ListOptions {
+    pub include: Vec<Filter> = [],
+    pub exclude: Vec<Filter> = [],
+    pub ranking_data: Option<Vec<Entry>> = .None,
+    pub overrides: Vec<OverrideSet> = [],
+    pub exclude_by_stat_product: bool = true,
+}
+
+// Earlier callers can provide the raw values field directly.
+priv fn raw_filter(f: Filter) -> bool {
+    f.strings.is_empty() && f.numbers.is_empty() && f.values != "[]"
+}
+
+priv fn reads_move_pools(filters: [Filter]) -> bool {
+    for f in filters {
+        if (f.kind == "move" || f.kind == "moveType") && (!f.strings.is_empty() || raw_filter(f)) { return true }
+    }
+    false
+}
+
+priv fn filter_hits(g: Game, s: Species, f: Filter, forms: bool, p: Option<view Fighter>) -> i64 {
+    if raw_filter(f) {
+        let decoded = parse_filter(std.json.encode(f)) ?? return 0
+        decoded.values = "[]"
+        return filter_hits(g, s, decoded, forms, p)
+    }
+    let n: i64 = 0
     match f.kind {
         "dex" => {
-            for i in 0..(numbers.len() / 2) {
-                if s.dex() >= numbers[2 * i] && s.dex() <= numbers[2 * i + 1] { return 1 }
+            let dex = s.dex().to_f64()
+            for i in 0..(f.numbers.len() / 2) {
+                if dex >= f.numbers[2 * i] && dex <= f.numbers[2 * i + 1] { return 1 }
             }
         },
-        "cost" => { if numbers.contains(std.num.parse_i64(s.cost) ?? -1) { return 1 } },
-        "distance" => { if numbers.contains(s.distance) { return 1 } },
-        "evolution" => { if numbers.contains(evolution(s)) { return 1 } },
-        _ => {}
-    }
-    let values = std.json.decode<Vec<str>>(f.values) ?? []
-    let n: i64 = 0
-    for value in values {
-        match f.kind {
-            "type" => { if s.types.contains(value) { return 1 } },
-            "tag" => { if s.tags.contains(value) { n += 1 } },
-            "id" => {
-                if s.id == value || (forms && s.id.replace("_shadow", "").replace("_xs", "") == value) { return 1 }
-            },
-            "move" => { if s.fast.contains(value) || charged_pool(s, cp).contains(value) { n += 1 } },
-            "moveType" => {
-                let ids = charged_pool(s, cp)
-                for id in s.fast { ids.push(id.clone()) }
-                for id in ids {
-                    if g.moves.lookup(id) is .Some(i) {
-                        if g.data.moves[i].element == value { n += 1; break }
-                    }
+        "cost" => {
+            if s.third_move_cost is .Some(cost) {
+                if cost != 0 && f.numbers.contains(cost.to_f64()) { return 1 }
+            }
+        },
+        "distance" => { if f.numbers.contains(s.distance.to_f64()) { return 1 } },
+        "evolution" => { if f.numbers.contains(evolution(s).to_f64()) { return 1 } },
+        "type" => {
+            if f.strings.contains(s.types[0]) || f.strings.contains(s.types[1]) { return 1 }
+        },
+        "tag" => {
+            for value in f.strings {
+                if s.tags.contains(value) { n += 1 }
+            }
+        },
+        "id" => {
+            if f.strings.contains(s.id) || (forms && f.strings.contains(base_id(s.id))) { return 1 }
+        },
+        "move" | "moveType" => {
+            if p is .Some(built) {
+                for value in f.strings {
+                    if f.kind == "move" {
+                        if knows_move(g, built, value) { n += 1 }
+                    } else if knows_move_type(g, built, value) { n += 1 }
                 }
-            },
-            _ => {}
-        }
+            }
+        },
+        _ => {}
     }
     n
 }
 
-priv fn passes(g: Game, s: Species, cup: Cup, cp: i64) -> bool {
+// A tag or move can contribute several matches. An explicit inclusion by ID
+// overrides all exclusions and can satisfy the other inclusion filters.
+priv fn passes_filters(g: Game, s: Species, cup: Cup, cp: i64, p: Option<view Fighter>) -> bool {
     let required = cup.include.len().to_i64()
     let count: i64 = 0
     for f in cup.include {
         if !f.leagues.is_empty() && !f.leagues.contains(cp) { required -= 1; continue }
-        let matches = hits(g, s, f, cp, f.shadows)
+        let matches = filter_hits(g, s, f, f.shadows, p)
         if f.kind == "id" {
             if matches > 0 { return true }
             if cup.include.len() > 1 { required -= 1 }
@@ -74,33 +99,122 @@ priv fn passes(g: Game, s: Species, cup: Cup, cp: i64) -> bool {
     if count < required { return false }
     for f in cup.exclude {
         if !f.leagues.is_empty() && !f.leagues.contains(cp) { continue }
-        if hits(g, s, f, cp, true) > 0 { return false }
+        if filter_hits(g, s, f, true, p) > 0 { return false }
     }
     true
 }
 
+priv fn league_ban(g: Game, s: Species, cp: i64) -> bool {
+    cp < 2500 && g.data.banned.contains(s.id)
+}
+
+priv fn duplicate(g: Game, s: Species, cup: Cup, cp: i64) -> bool {
+    if g.rules == .PvPoke && s.tags.contains("duplicateeuic") && cup.name != "euic2027" { return true }
+    let keep = cup.name == "all" || cup.name == "retro" || (g.rules == .PvPRank && cup.name == "halloween")
+    s.tags.contains("duplicate1500") && !(cp == 1500 && keep)
+}
+
+priv fn stat_floor(cp: i64) -> f64 {
+    match cp { 500 => 0.0, 1500 => 1370.0, 2500 => 2800.0, _ => 4900.0 }
+}
+
+priv fn stat_exempt(s: Species, cup: Cup, cp: i64) -> bool {
+    cup.low || s.tags.contains("mega") ||
+        ((cp == 1500 || cp == 2500 || cp == 10000) && s.tags.contains("include$cp"))
+}
+
+// An upper bound lets us reject entries before they need a move pool.
+// Negative base stats or IVs make this bound inapplicable.
+priv fn can_reach_floor(s: Species, minimum: f64) -> bool {
+    if !(s.base.atk >= 0.0 && s.base.def >= 0.0 && s.base.hp >= 0.0) { return true }
+    let highest = 15.0
+    for key in s.defaults.keys_view() {
+        if s.defaults.get_view(key) is .Some(spread) {
+            for i in 1..spread.len() {
+                if spread[i] < 0.0 { return true }
+                highest = std.num.max(highest, spread[i])
+            }
+        }
+    }
+    let m = CPMS[NUM_CPMS - 1]
+    let hp = std.num.max(10.0, (m * (s.base.hp + highest)).floor())
+    hp * (m * (s.base.atk + highest)) * (m * (s.base.def + highest)) / 1000.0 >= minimum
+}
+
+priv fn low_shadow(s: Species, cp: i64, level: f64) -> bool {
+    cp == 500 && s.tags.contains("shadow") && level < 8.0
+}
+
+priv fn roster_member(g: Game, id: str, cp: i64, cap: f64) -> Fighter fails { Invalid } {
+    fighter(g, id, cp, cap, false) catch {
+        Invalid { reason, .. } => fail Invalid { reason: "roster: $reason" },
+    }
+}
+
 pub fn exclusions(g: Game, s: Species, cup: Cup, cp: i64) -> Vec<str> fails { Invalid } {
+    exclusion_reasons(g, s, cup, cp, stat_floor(cp))?
+}
+
+priv fn exclusion_reasons(g: Game, s: Species, cup: Cup, cp: i64, minimum: f64) -> Vec<str> fails { Invalid } {
+    let p = roster_member(g, s.id, cp, cup.cap)?
+    let data = g.data.pokemon[p.original]
     let reasons: Vec<str> = []
-    if !s.released { reasons.push("Unreleased") }
-    if cp < 2500 && g.data.banned.contains(s.id) { reasons.push("LeagueBan") }
-    if (s.tags.contains("duplicateeuic") && cup.name != "euic2027") ||
-       (s.tags.contains("duplicate1500") && !(cp == 1500 && (cup.name == "all" || cup.name == "retro"))) {
-        reasons.push("Duplicate")
-    }
-    let stats = initialize(s, cp, cup.cap)?
-    let minimum = match cp { 500 => 0.0, 1500 => 1370.0, 2500 => 2800.0, _ => 4900.0 }
-    if !cup.low && !s.tags.contains("mega") && !s.tags.contains("include$cp") && stats.product() / 1000.0 < minimum {
-        reasons.push("StatProduct")
-    }
-    if cp == 500 && s.tags.contains("shadow") && stats.level < 8.0 { reasons.push("ShadowLevel") }
-    if !passes(g, s, cup, cp) { reasons.push("Filters") }
+    if !data.released { reasons.push("Unreleased") }
+    if league_ban(g, data, cp) { reasons.push("LeagueBan") }
+    if duplicate(g, data, cup, cp) { reasons.push("Duplicate") }
+    if !stat_exempt(data, cup, cp) && !(p.stats.product() / 1000.0 >= minimum) { reasons.push("StatProduct") }
+    if low_shadow(data, cp, p.stats.level) { reasons.push("ShadowLevel") }
+    if !passes_filters(g, data, cup, cp, .Some(p)) { reasons.push("Filters") }
     move reasons
 }
 
-pub fn roster(g: Game, cup: Cup, cp: i64) -> Vec<str> fails { Invalid } {
+pub fn filtered_species(g: Game, cup: Cup, cp: i64, species: Option<Vec<str>>) -> Vec<str> fails { Invalid } {
+    eligible_species(g, cup, cp, species, stat_floor(cp))?
+}
+
+priv fn eligible_species(g: Game, cup: Cup, cp: i64, species: Option<Vec<str>>, minimum: f64) -> Vec<str> fails { Invalid } {
+    let selected: Set<str> = Set.new()
+    if species is .Some(ids) {
+        for id in ids { let _ = selected.insert(id.clone()) }
+    }
+    let pools = reads_move_pools(cup.include) || reads_move_pools(cup.exclude)
     let ids: Vec<str> = []
-    for s in g.data.pokemon {
-        if exclusions(g, s, cup, cp)?.is_empty() { ids.push(s.id.clone()) }
+    for entry in g.data.pokemon {
+        let id = strip_first(entry.id, "_xl")
+        if species.is_some() && !selected.contains(id) { continue }
+        let .Some(index) = g.species.lookup(id) else { fail Invalid { reason: "roster: unknown species $id" } }
+        let s = g.data.pokemon[index]
+        if !s.released || league_ban(g, s, cp) || duplicate(g, s, cup, cp) { continue }
+        if !pools && !passes_filters(g, s, cup, cp, .None) { continue }
+        let exempt = stat_exempt(s, cup, cp)
+        if !exempt && !can_reach_floor(s, minimum) { continue }
+        let p = roster_member(g, entry.id, cp, cup.cap)?
+        if !exempt && !(p.stats.product() / 1000.0 >= minimum) { continue }
+        if low_shadow(s, cp, p.stats.level) { continue }
+        if pools && !passes_filters(g, s, cup, cp, .Some(p)) { continue }
+        ids.push(move id)
     }
     move ids
+}
+
+pub fn roster(g: Game, cup: Cup, cp: i64) -> Vec<str> fails { Invalid } {
+    filtered_species(g, cup, cp, .None)?
+}
+
+priv fn list_cup(cup: Cup, options: ListOptions) -> Cup {
+    Cup {
+        name: cup.name.clone(), cap: cup.cap, low: cup.low,
+        include: options.include.clone(), exclude: options.exclude.clone(),
+    }
+}
+
+pub fn filtered_list(g: Game, cup: Cup, cp: i64, options: ListOptions) -> Vec<Fighter> fails { Invalid } {
+    let minimum = if options.exclude_by_stat_product { stat_floor(cp) } else { 0.0 }
+    let ids = eligible_species(g, list_cup(cup, options), cp, .None, minimum)?
+    prepare_roster(g, ids, cp, cup.cap, cup.name, options.ranking_data, options.overrides)?
+}
+
+pub fn list_exclusions(g: Game, cup: Cup, cp: i64, options: ListOptions, id: str) -> Vec<str> fails { Invalid } {
+    let minimum = if options.exclude_by_stat_product { stat_floor(cp) } else { 0.0 }
+    exclusion_reasons(g, g.data.pokemon[g.find(id)?], list_cup(cup, options), cp, minimum)?
 }

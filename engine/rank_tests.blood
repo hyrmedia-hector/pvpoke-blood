@@ -1,0 +1,125 @@
+namespace pvpoke
+
+test "rank workers commit the same files and progress in list order" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let g = load("data/gamemaster.json")?
+        let team = prepare(g, ["blastoise", "charizard", "venusaur"], 1500, 50.0)?
+        let scenarios: Vec<Scenario> = [g.scenario("closers")?, g.scenario("attackers")?]
+        let serial = rank_team(g, team, [0, 1, 2], scenarios, "all", false, [], RunOptions { matrix: true, workers: 1 },
+            { => false }, { _, _, _ => () })?
+        let log: Vec<str> = []
+        let parallel = rank_team(g, team, [0, 1, 2], scenarios, "all", false, [], RunOptions { matrix: true, workers: 3 },
+            { => false }, { slug, done, total => log.push("$slug $done/$total") })?
+        assert serial.real_cells == 15 && parallel.real_cells == 15
+        assert std.text.join(log, ",") == "closers 1/3,attackers 1/3,closers 2/3,attackers 2/3,closers 3/3,attackers 3/3"
+        for k in 0..scenarios.len() {
+            assert std.json.encode(serial.scenarios[k].matrix) == std.json.encode(parallel.scenarios[k].matrix)
+            assert std.json.encode(serial.scenarios[k].entries) == std.json.encode(parallel.scenarios[k].entries)
+        }
+        let auto = rank_team(g, team, [0, 1, 2], scenarios, "all", true, [], RunOptions { workers: 2 },
+            { => false }, { _, _, _ => () })?
+        assert auto.real_cells == 6 && auto.scenarios.len() == 1
+        for entry in auto.scenarios[0].entries { assert entry.rating == 500 }
+    }
+}
+
+test "rank matchups retain only unvisited opponent ratings" {
+    let line: Vec<Cell> = []
+    for i in 0..7u64 {
+        let value = if i < 5 { 400i64 - i.to_i64() } else { 600i64 + i.to_i64() }
+        line.push(Cell { rating: value, adjusted: value.to_f64(), opponent: 1000 - value, score: value.to_f64(), op_score: (7 - i).to_f64() })
+    }
+    let ids: Vec<str> = ["a", "b", "c", "d", "e", "f", "g"]
+    let (wins, losses) = key_matchups(ids, line, false)
+    assert wins.len() == 2 && losses.len() == 5
+    assert wins[0].opponent == "g" && (wins[0].op_rating ?? -1) == 394
+    assert losses[0].opponent == "e" && losses[0].op_rating.is_none()
+    let (all_wins, all_losses) = key_matchups(ids, line, true)
+    assert all_wins.len() == 5 && all_losses.len() == 5 && all_wins[0].opponent == "a"
+    assert all_wins[0].op_rating.is_none()
+}
+
+test "rank score is null when every opponent has zero weight" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let team = prepare(g, ["charizard"], 1500, 50.0)?
+        let rows = rank(g, team, g.scenario("closers")?, true)?
+        assert rows[0].rating == 500 && !rows[0].has_score
+        let text = std.json.encode(rows)
+        assert text.contains(r#""score":null"#) && !text.contains("opRating")
+        let reread = ranking_rows(text)?
+        assert !reread[0].has_score && reread[0].score.is_nan()
+    }
+}
+
+test "rank resets the form and move order before it sets scenario energy" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = fighter(g, "aegislash_shield", 1500, 50.0, false)?
+        let d = fighter(g, "tyrunt_shadow", 1500, 50.0, false)?
+        select_moveset(g, mut a, ["PSYCHO_CUT", "SHADOW_BALL", "GYRO_BALL"])?
+        select_moveset(g, mut d, ["DRAGON_TAIL", "ROCK_TOMB", "STOMP"])?
+        let switches = rank_battle(g, a, d, g.scenario("switches")?, false)?
+        assert switches.starting_values[0].energy == 12
+        let chargers = rank_battle(g, a, d, g.scenario("chargers")?, false)?
+        assert chargers.starting_values[0].energy == 18
+        let closers = matchup(g, a, d, g.scenario("closers")?)?
+        assert closers.rating == 751 && closers.opponent == 248
+    }
+}
+
+test "rank workers stop on cancellation between rows" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let g = load("data/gamemaster.json")?
+        let team = prepare(g, ["blastoise", "charizard", "venusaur"], 1500, 50.0)?
+        let scenarios: Vec<Scenario> = [g.scenario("closers")?]
+        let checks: u64 = 0
+        let reports: u64 = 0
+        let result = try rank_team(g, team, [0, 1, 2], scenarios, "all", false, [], RunOptions { workers: 2 },
+            { => checks += 1; checks == 2 }, { _, _, _ => reports += 1 })
+        assert result.is_err() && reports == 1
+    }
+}
+
+test "rank files preserve array fast moves and absent scores" {
+    let text = r#"[{"speciesId":"x","moveset":[["FAST"],"CHARGE","none"],"score":null,"scores":[95.5,null],"matchups":[{"opponent":"y","rating":700,"opRating":299}]}]"#
+    let rows = ranking_rows(text)?
+    assert rows[0].fast_array && rows[0].moveset[0] == "FAST" && rows[0].scores[1].is_nan()
+    let wire = std.json.encode(rows)
+    assert wire.contains(r#""moveset":[["FAST"],"CHARGE","none"]"#)
+    assert wire.contains(r#""scores":[95.5,null]"#) && wire.contains(r#""opRating":299"#)
+}
+
+test "rank parallel passes preserve custom scores and filtered target order" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let g = load("data/gamemaster.json")?
+        let team = prepare(g, ["gengar", "altaria", "venusaur", "blastoise", "charizard", "machamp", "swampert"], 1500, 50.0)?
+        let scenarios: Vec<Scenario> = [g.scenario("switches")?, g.scenario("chargers")?]
+        let targets: Vec<u64> = [0, 1, 3, 4, 6]
+        let serial = rank_team(g, team, targets, scenarios, "custom", false, [], RunOptions { matrix: true, workers: 1 },
+            { => false }, { _, _, _ => () })?
+        let parallel = rank_team(g, team, targets, scenarios, "custom", false, [], RunOptions { matrix: true, workers: 3 },
+            { => false }, { _, _, _ => () })?
+        assert serial.real_cells == parallel.real_cells
+        for k in 0..scenarios.len() {
+            assert std.json.encode(serial.scenarios[k].matrix) == std.json.encode(parallel.scenarios[k].matrix)
+            assert std.json.encode(serial.scenarios[k].entries) == std.json.encode(parallel.scenarios[k].entries)
+        }
+    }
+}
+
+test "rank checks cancellation before each scenario score pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let g = load("data/gamemaster.json")?
+        let team = prepare(g, ["charizard", "venusaur"], 1500, 50.0)?
+        let scenarios: Vec<Scenario> = [g.scenario("leads")?, g.scenario("switches")?]
+        for workers in [1u64, 3u64] {
+            let checks: u64 = 0
+            let reports: u64 = 0
+            let result = try rank_team(g, team, [0, 1], scenarios, "custom", false, [], RunOptions { workers },
+                { => checks += 1; checks == 4 }, { _, _, _ => reports += 1 })
+            let .Err(err) = move result else { fail Invalid { reason: "expected cancellation" } }
+            assert err.reason == "ranker: run canceled" && reports == 4
+        }
+    }
+}

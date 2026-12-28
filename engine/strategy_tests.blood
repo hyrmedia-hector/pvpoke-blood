@@ -1,0 +1,140 @@
+namespace pvpoke
+
+test "Abomasnow uses Icy Wind before Weather Ball against Swampert" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "abomasnow", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["POWDER_SNOW", "WEATHER_BALL_ICE", "ICY_WIND"])?
+        let q = fighter(g, "swampert", 1500, 50.0, false)?
+        select_moveset(g, mut q, ["MUD_SHOT", "HYDRO_CANNON", "EARTHQUAKE"])?
+        let a = side(p, 0, 45)
+        let d = side(q, 0, 0)
+        a.optimize_move_timing = false
+        reset_active(g, mut a, d)
+        reset_active(g, mut d, a)
+        assert a.active.best == 0 && !a.active.boost[0] && a.active.boost[1]
+        assert a.active.dpe[1] / a.active.dpe[0] > 0.6
+        assert decide(g, a, d) == 2
+        let pair = [move a, move d]
+        assert decide_pair(g, mut pair, 0) == 2
+        pair[0].farm_energy = true
+        assert decide_pair(g, mut pair, 0) == 0
+        pair[0].cooldown = 500
+        assert decide_pair(g, mut pair, 0) == -1
+    }
+}
+
+test "the move timing rule counts queued fast moves and refreshes both damage lists" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "medicham", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["PSYCHO_CUT", "ICE_PUNCH"])?
+        let q = fighter(g, "azumarill", 1500, 50.0, false)?
+        select_moveset(g, mut q, ["BUBBLE", "ICE_BEAM"])?
+        let a = side(p, 0, 90)
+        let d = side(q, 0, 0)
+        reset_active(g, mut a, d)
+        reset_active(g, mut d, a)
+        let ttl = TurnsToLive {}
+        let values = decision_values(a, d)
+        assert optimize_timing(g, a, d, ttl, mut values)
+        a.queued_fast_moves = 1
+        values.own[0] = 0
+        values.opponent[0] = 0
+        assert !optimize_timing(g, a, d, ttl, mut values)
+        assert values.own[0] == charge_hit(g, a, d, 0)
+        assert values.opponent[0] == charge_hit(g, d, a, 0)
+        a.hp = d.active.fast_damage
+        d.cooldown = 1000
+        assert turns_to_live(g, a, d).turns == 1.0
+        d.hp = a.active.fast_damage
+        assert turns_to_live(g, a, d).turns == 2.0
+    }
+}
+
+test "a fast-only plan can use a boost and two self-debuffing moves can stack" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "medicham", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["PSYCHO_CUT", "POWER_UP_PUNCH", "ICY_WIND"])?
+        let a = side(p, 1, 80)
+        let d = side(fighter(g, "registeel", 1500, 50.0, false)?, 0, 0)
+        reset_active(g, mut a, d)
+        reset_active(g, mut d, a)
+        let values = decision_values(a, d)
+        assert plan_boost(g, a) == .Some(1)
+        // The efficiency rule prefers Power-Up Punch against Steel.
+        assert a.active.dpe[0] > a.active.dpe[1]
+        assert select_from_plan(g, a, d, [], mut values) == 1
+        select_moveset(g, mut a.fighter, ["PSYCHO_CUT", "SUPER_POWER"])?
+        reset_active(g, mut a, d)
+        values = decision_values(a, d)
+        d.shields = 1
+        a.energy = 79
+        assert select_from_plan(g, a, d, [0], mut values) == 0
+        a.energy = 80
+        assert select_from_plan(g, a, d, [0], mut values) == 1
+    }
+}
+
+test "turn margin accounts for the energy before clamping the time" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "medicham", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["PSYCHO_CUT", "ICE_PUNCH"])?
+        let b = Battle { sides: [side(p, 0, 0), side(p, 0, 100)] }
+        b.sides[0].hp = 50
+        b.sides[1].hp = 0
+        b.sides[1].active.fast_damage = 5
+        b.sides[1].active.charged_damage[0] = 50
+        assert turn_margin(g, b) == 13.0
+        b.sides[1].energy = 40
+        assert turn_margin(g, b) == 1.0
+        b.sides[0].hp = 0
+        assert turn_margin(g, b) == 0.0
+    }
+}
+
+test "the turn margin is finite for every shield count" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = fighter(g, "medicham", 1500, 50.0, false)?
+        select_moveset(g, mut a, ["COUNTER", "ICE_PUNCH", "PSYCHIC"])?
+        let d = fighter(g, "registeel", 1500, 50.0, false)?
+        select_moveset(g, mut d, ["LOCK_ON", "FOCUS_BLAST", "FLASH_CANNON"])?
+        for left in 0..3u64 {
+            for right in 0..3u64 {
+                let b = Battle { sides: [side(a, left.to_i64(), 100), side(d, right.to_i64(), 100)] }
+                simulate(g, mut b)?
+                let margin = turn_margin(g, b)
+                assert margin >= 0.0 && margin <= 100.0
+            }
+        }
+    }
+}
+
+test "the plan records an absolute knockout turn and updates damage on both sides" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "venusaur", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["VINE_WHIP", "SLUDGE_BOMB", "FRENZY_PLANT"])?
+        let a = side(p, 0, 100)
+        let q = fighter(g, "charizard", 1500, 50.0, false)?
+        select_moveset(g, mut q, ["AIR_SLASH", "AIR_CUTTER"])?
+        let d = side(q, 1, 0)
+        reset_active(g, mut a, d)
+        reset_active(g, mut d, a)
+        d.hp = a.active.charged_damage[0] + 1
+        a.turn = 17
+        a.bait_shields = 2
+        let pair = [move d, move a]
+        assert decide_pair(g, mut pair, 1) == 2
+        assert pair[1].turns_to_ko == 19.0
+        pair[0].shields = 0
+        pair[1].active.charged_damage[1] = 0
+        pair[0].active.charged_damage[0] = 0
+        let _ = decide_pair(g, mut pair, 1)
+        assert pair[1].active.charged_damage[1] == charge_hit(g, pair[1], pair[0], 1)
+        assert pair[0].active.charged_damage[0] == charge_hit(g, pair[0], pair[1], 0)
+    }
+}

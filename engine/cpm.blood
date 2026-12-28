@@ -112,3 +112,34 @@ pub const CPMS: [f64; 109] = [
     0.862803624012168,
     0.865299999713897,
 ]
+
+pub const NUM_CPMS: u64 = 109
+
+pub fn level_index(level: f64) -> Option<u64> {
+    let n = (level - 1.0) * 2.0
+    if n < 0.0 || n >= NUM_CPMS.to_f64() || n.floor() != n { return .None }
+    .Some(n.to_u64())
+}
+
+pub fn cpm_by_level(level: f64) -> Option<f64> {
+    let .Some(index) = level_index(level) else { return .None }
+    .Some(CPMS[index])
+}
+
+pub fn cpm(level: f64) -> f64 fails { Invalid } {
+    cpm_by_level(level) ?? fail Invalid { reason: "invalid level" }
+}
+
+pub fn cpm_index(multiplier: f64) -> Option<u64> {
+    for i in 0..NUM_CPMS {
+        if CPMS[i] == multiplier { return .Some(i) }
+    }
+    .None
+}
+
+// A level setter keeps the requested level and uses the grid point below it.
+pub fn level_multiplier(level: f64) -> f64 {
+    let index = ((level - 1.0) * 2.0).floor()
+    if !(index >= 0.0) { return CPMS[0] }
+    CPMS[std.num.min(index, (NUM_CPMS - 1).to_f64()).to_u64()]
+}

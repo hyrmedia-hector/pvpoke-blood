@@ -1,0 +1,122 @@
+namespace pvpoke
+
+test "a custom cup counts tag matches and ignores filters for other leagues" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let selected: Vec<str> = ["swampert_shadow", "swampert", "charizard", "registeel"]
+        let cup = Cup { name: "custom", low: true, include: [
+            Filter { kind: "type", strings: ["fire"] },
+            Filter { kind: "tag", strings: ["starter", "shadoweligible"] },
+            Filter { kind: "type", strings: ["dragon"], leagues: [2500] },
+        ] }
+        let ids = filtered_species(g, cup, 1500, .Some(selected.clone()))?
+        assert std.text.join(ids, ",") == "charizard,swampert"
+        assert filtered_species(g, cup, 1500, .Some([]))?.is_empty()
+        cup.include = [Filter { kind: "unknown" }]
+        assert filtered_species(g, cup, 1500, .Some(selected))?.is_empty()
+    }
+}
+
+test "an ID inclusion can add shadow forms and overrides exclusions" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let cup = Cup { name: "custom", include: [Filter { kind: "id", strings: ["swampert"] }] }
+        let ids = roster(g, cup, 1500)?
+        assert std.text.join(ids, ",") == "swampert"
+        cup.include[0].shadows = true
+        cup.include.push(Filter { kind: "type", strings: ["dragon"] })
+        cup.exclude = [Filter { kind: "type", strings: ["water"] }]
+        let included = roster(g, cup, 1500)?
+        assert included.contains("swampert") && included.contains("swampert_shadow")
+        assert included.contains("dragonite") && !included.contains("lanturn")
+        cup.include = []
+        cup.exclude = [Filter { kind: "id", strings: ["swampert"] }]
+        let result = roster(g, cup, 1500)?
+        assert !result.contains("swampert") && !result.contains("swampert_shadow") && result.contains("medicham")
+    }
+}
+
+test "custom roster filters inspect numbers, types and the full move pools" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let cup = std.json.decode<Cup>(r#"{"name":"custom","include":[
+            {"filterType":"dex","values":[2,4,"259.5","260.5",999]},
+            {"filterType":"cost","values":[10000]},
+            {"filterType":"evolution","values":[3]},
+            {"filterType":"distance","values":[3]},
+            {"filterType":"move","values":["hydro_cannon"]},
+            {"filterType":"moveType","values":["ground"]}
+        ]}"#)?
+        assert std.text.join(roster(g, cup, 1500)?, ",") == "swampert,swampert_shadow"
+        cup.include.push(Filter { kind: "move", strings: ["RETURN"] })
+        assert roster(g, cup, 1500)?.is_empty()
+        assert std.text.join(roster(g, cup, 2500)?, ",") == "swampert"
+        cup.include = [Filter { kind: "cost", numbers: [0.0] }]
+        let index = g.find("swampert")?
+        g.data.pokemon[index].third_move_cost = .Some(0)
+        assert exclusions(g, g.data.pokemon[index], cup, 1500)?.contains("Filters")
+    }
+}
+
+test "roster eligibility changes with the site, league and cup" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let cup = Cup { name: "halloween" }
+        let i = g.find("swampert")?
+        g.data.pokemon[i].tags.push("duplicate1500")
+        assert exclusions(g, g.data.pokemon[i], cup, 1500)?.contains("Duplicate")
+        assert exclusions(g, g.data.pokemon[g.find("swalotm")?], cup, 1500)?.contains("Duplicate")
+        g.rules = .PvPRank
+        assert !exclusions(g, g.data.pokemon[g.find("swalotm")?], cup, 1500)?.contains("Duplicate")
+        assert !exclusions(g, g.data.pokemon[i], cup, 1500)?.contains("Duplicate")
+        assert exclusions(g, g.data.pokemon[i], cup, 2500)?.contains("Duplicate")
+        let all = Cup { name: "all" }
+        let options = ListOptions {}
+        assert list_exclusions(g, all, 1500, options, "medicham")?.is_empty()
+        assert list_exclusions(g, all, 1500, options, "caterpie")?.contains("StatProduct")
+        assert list_exclusions(g, all, 1500, options, "mewtwo")?.contains("LeagueBan")
+        assert !list_exclusions(g, all, 2500, options, "mewtwo")?.contains("LeagueBan")
+        assert list_exclusions(g, all, 500, options, "swampert_shadow")?.contains("ShadowLevel")
+        options.exclude_by_stat_product = false
+        assert list_exclusions(g, all, 1500, options, "caterpie")?.is_empty()
+    }
+}
+
+test "a custom list applies the first matching override and preserves game master order" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let cup = Cup { name: "custom" }
+        let options = ListOptions {
+            include: [Filter { kind: "id", strings: ["swampert", "medicham"] }],
+            overrides: [OverrideSet { league: 1500, cup: "custom", pokemon: [
+                Override { id: "swampert", weight: .Some(4.0) },
+                Override { id: "swampert", weight: .Some(3.0) },
+            ] }],
+        }
+        let list = filtered_list(g, cup, 1500, options)?
+        assert list.len() == 2
+        assert g.data.pokemon[list[0].original].id == "medicham" && list[0].weight == 1.0
+        assert g.data.pokemon[list[1].original].id == "swampert" && list[1].weight == 4.0
+    }
+}
+
+test "a form is eligible if and only if it has no exclusion" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let cup = Cup {
+            name: "custom",
+            include: [Filter { kind: "move", values: r#"["COUNTER","ICE_BEAM","RETURN"]"# }],
+            exclude: [Filter { kind: "tag", strings: ["shadow"] }],
+        }
+        let ids = roster(g, cup, 1500)?
+        assert ids.contains("medicham")
+        let cursor: u64 = 0
+        for s in g.data.pokemon {
+            if exclusions(g, s, cup, 1500)?.is_empty() {
+                assert cursor < ids.len() && s.id == ids[cursor]
+                cursor += 1
+            }
+        }
+        assert cursor == ids.len()
+    }
+}

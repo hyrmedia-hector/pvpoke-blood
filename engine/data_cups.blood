@@ -1,0 +1,165 @@
+namespace pvpoke
+
+@derive(Copy, std.Eq)
+pub enum FilterType { Type, Dex, Tag, Cost, Distance, Evolution, Id, Move, MoveType, Other }
+
+pub struct Filter {
+    pub kind: str,
+    pub values: str = "[]",
+    pub strings: Vec<str> = [],
+    pub numbers: Vec<f64> = [],
+    pub leagues: Vec<i64> = [],
+    pub shadows: bool = false,
+}
+
+pub fn Filter.filter_type(f: Filter) -> FilterType {
+    match f.kind {
+        "type" => .Type,
+        "dex" => .Dex,
+        "tag" => .Tag,
+        "cost" => .Cost,
+        "distance" => .Distance,
+        "evolution" => .Evolution,
+        "id" => .Id,
+        "move" => .Move,
+        "moveType" => .MoveType,
+        _ => .Other,
+    }
+}
+
+@derive(std.Json)
+priv struct FilterFile {
+    @std.Json(rename: "filterType") kind: str,
+    @std.Json(raw: true) values: str = "[]",
+    leagues: Vec<i64> = [],
+    @std.Json(raw: true, rename: "includeShadows") shadows: str = "false",
+}
+
+impl std.Json for Filter {
+    fn absent() -> Filter fails { std.json.Bad } { fail bad_data("filterType", "a filter") }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Filter fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Filter fails { std.json.Bad } {
+        let f: FilterFile = std.Json.from_json_at(bytes, mut at, depth)?
+        for league in f.leagues { check_int(league, "leagues")? }
+        let strings: Vec<str> = []
+        let numbers: Vec<f64> = []
+        let p = std.json.Pull.new(f.values)
+        p.enter_array()?
+        while p.next_elem_kind()? is .Some(kind) {
+            match kind {
+                .Str => {
+                    let s = p.read_str()?
+                    // Keep bad dex text in its pair. NaN cannot match any species.
+                    if f.kind == "dex" { numbers.push(std.num.parse_f64(s.trim()) ?? std.f64.NAN) }
+                    else { strings.push(move s) }
+                },
+                .Number => numbers.push(p.read_f64()?),
+                _ => fail bad_data("values", "strings or numbers"),
+            }
+        }
+        Filter {
+            kind: move f.kind, values: move f.values, leagues: move f.leagues, shadows: flag(f.shadows)?,
+            strings: move strings, numbers: move numbers,
+        }
+    }
+
+    fn to_json(f: Filter, mut out: [u8], mut at: u64) {
+        let file = FilterFile {
+            kind: f.kind.clone(), values: f.values.clone(), leagues: f.leagues.clone(),
+            shadows: std.json.encode(f.shadows),
+        }
+        std.Json.to_json(file, mut out, mut at)
+    }
+}
+
+pub fn parse_filter(text: str) -> Filter fails { std.json.Bad } { std.json.decode<Filter>(text)? }
+
+pub struct Cup {
+    pub alias: str = "",
+    pub name: str = "",
+    pub include: Vec<Filter> = [],
+    pub exclude: Vec<Filter> = [],
+    pub cap: f64 = 50.0,
+    pub level_cap: Option<f64> = .None,
+    pub exclude_low_pokemon: bool = false,
+    pub filter_targets: bool = false,
+    pub low: bool = false,
+    pub size: u64 = 3,
+    pub tiers: str = "null",
+    pub restricted: str = "[]",
+    pub picks: str = "null",
+    pub slots: str = "[]",
+    pub rules: str = "{}",
+}
+
+pub fn Cup.own_level_cap(cup: Cup) -> Option<f64> {
+    if cup.level_cap is .Some(v) {
+        if v == 0.0 { return .None }
+        return .Some(v)
+    }
+    if cup.cap == DEFAULT_LEVEL_CAP || cup.cap == 0.0 { return .None }
+    .Some(cup.cap)
+}
+
+pub fn Cup.ranking_cup(cup: Cup) -> str {
+    if cup.alias.is_empty() { cup.name.clone() } else { cup.alias.clone() }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CupFile {
+    name: str = "",
+    ranking_alias: Option<str>,
+    include: Vec<Filter> = [],
+    exclude: Vec<Filter> = [],
+    level_cap: Option<f64>,
+    @std.Json(raw: true) exclude_low_pokemon: str = "false",
+    @std.Json(raw: true) filter_targets: str = "false",
+    @std.Json(raw: true) include_low_stat_product: str = "false",
+    @std.Json(raw: true) party_size: str = "3",
+    @std.Json(raw: true) tier_rules: str = "null",
+    @std.Json(raw: true) restricted_pokemon: str = "[]",
+    @std.Json(raw: true) restricted_picks: str = "null",
+    @std.Json(raw: true) slots: str = "[]",
+    @std.Json(raw: true) team_rules: str = "{}",
+}
+
+impl std.Json for Cup {
+    fn absent() -> Cup fails { std.json.Bad } { fail bad_data("cup", "a cup") }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Cup fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Cup fails { std.json.Bad } {
+        let c: CupFile = std.Json.from_json_at(bytes, mut at, depth)?
+        let cap = c.level_cap ?? DEFAULT_LEVEL_CAP
+        Cup {
+            name: move c.name, alias: (c.ranking_alias ?? "").clone(),
+            include: move c.include, exclude: move c.exclude,
+            level_cap: c.level_cap, cap: if cap == 0.0 { DEFAULT_LEVEL_CAP } else { cap },
+            exclude_low_pokemon: flag(c.exclude_low_pokemon)?, filter_targets: flag(c.filter_targets)?,
+            low: flag(c.include_low_stat_product)?, size: std.json.decode<u64>(c.party_size) ?? 3,
+            tiers: move c.tier_rules, restricted: move c.restricted_pokemon, picks: move c.restricted_picks,
+            slots: move c.slots, rules: if c.team_rules == "null" { "{}" } else { move c.team_rules },
+        }
+    }
+
+    fn to_json(c: Cup, mut out: [u8], mut at: u64) {
+        let file = CupFile {
+            name: c.name.clone(), ranking_alias: .Some(c.alias.clone()),
+            include: c.include.clone(), exclude: c.exclude.clone(), level_cap: if c.level_cap.is_some() { c.level_cap } else { c.own_level_cap() },
+            exclude_low_pokemon: std.json.encode(c.exclude_low_pokemon), filter_targets: std.json.encode(c.filter_targets),
+            include_low_stat_product: std.json.encode(c.low), party_size: std.json.encode(c.size),
+            tier_rules: c.tiers.clone(), restricted_pokemon: c.restricted.clone(), restricted_picks: c.picks.clone(),
+            slots: c.slots.clone(), team_rules: c.rules.clone(),
+        }
+        std.Json.to_json(file, mut out, mut at)
+    }
+}
+
+pub fn parse_cup(text: str) -> Cup fails { std.json.Bad } { std.json.decode<Cup>(without_bom(text))? }

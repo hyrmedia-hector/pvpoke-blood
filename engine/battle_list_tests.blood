@@ -1,0 +1,90 @@
+namespace pvpoke
+
+@derive(Copy)
+priv struct StepTrace {
+    next: i64 = 1,
+    actions: u64 = 0,
+    events: u64 = 0,
+    last_time: i64 = 0,
+    seen_start: bool = false,
+}
+
+impl Observer for StepTrace {
+    fn start(mut obs: StepTrace, left: Side, right: Side) {
+        obs.seen_start = true
+        assert left.hp == left.fighter.stats.hp && right.hp == right.fighter.stats.hp
+    }
+    fn action(mut obs: StepTrace, action: Action) {
+        assert obs.seen_start && !action.processed && action.turn <= obs.next
+        if action.valid { obs.actions += 1 }
+    }
+    fn event(mut obs: StepTrace, event: TimelineEvent) {
+        assert !event.is_tap()
+        assert event.turn == obs.next || (event.kind == "faint" && event.turn == obs.next + 1)
+        obs.events += 1
+    }
+    fn step(mut obs: StepTrace, turn: i64, time: i64, left: Side, right: Side) {
+        assert turn == obs.next && time >= obs.last_time
+        obs.next += 1
+        obs.last_time = time
+    }
+}
+
+test "list battles validate slots and emit actions, events and steps in order" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let pk: Vec<Side> = [side(fighter(g, "venusaur", 1500, 50.0, false)?, 0, 0),
+            side(fighter(g, "charizard", 1500, 50.0, false)?, 0, 0)]
+        let b = Battle.new()
+        assert (try b.simulate(g, mut pk)).is_err()
+        b.set_new_pokemon(g, mut pk, 0, 0)?
+        assert (try b.simulate(g, mut pk)).is_err()
+        b.set_new_pokemon(g, mut pk, 1, 1)?
+        let obs = StepTrace {}
+        b.observe = true
+        b.taps = false
+        b.simulate_observed(g, mut pk, mut obs)?
+        assert obs.next == b.turns && obs.actions == 13 && obs.events == 14
+        assert b.duration == obs.last_time && pk[1].hp == 89 && pk[0].hp == 0
+        assert b.arena(pk, 1).opponent == .Some(0)
+        b.simulate(g, mut pk)?
+        assert pk[1].hp == 89 && b.battle_ratings == [119, 880]
+        b.clear_pokemon()
+        assert (try b.simulate(g, mut pk)).is_err()
+    }
+}
+
+test "changing the battle CP reinitializes both slots with the league Mega cap" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        for cp in [10000i64, 2500] {
+            let pk: Vec<Side> = [side(initialized_fighter(g, "dragonite_mega", 1500, 50.0, true)?, 0, 0),
+                side(fighter(g, "medicham", 1500, 50.0, false)?, 0, 0)]
+            let b = Battle.new()
+            b.set_new_pokemon(g, mut pk, 0, 0)?
+            b.set_new_pokemon(g, mut pk, 1, 1)?
+            b.set_cp(g, mut pk, cp)?
+            let cap = if cp == 10000 { 50.0 } else { 52.0 }
+            assert pk[0].fighter.cap == cap && pk[0].fighter.stats.level <= cap
+            assert pk[1].fighter.limit == cp && pk[1].hp == pk[1].fighter.stats.hp
+        }
+    }
+}
+
+test "a new pair restores explicit values and uses milliseconds for the first action" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "swampert", 1500, 50.0, false)?
+        let b = Battle { sides: [side(p, 0, 0), side(p, 0, 0)] }
+        b.sides[0].start_cooldown = 501
+        b.sides[0].start_energy = 10
+        b.sides[0].starting_hp = 123
+        b.sides[0].set_shields(1)
+        b.sides[1].start_cooldown = 500
+        simulate(g, mut b)?
+        assert b.starting_values[0].energy == 10 && b.starting_values[0].hp == 123
+        assert b.sides[0].starting_shields == 1
+        assert b.actions[0].actor == 1 && b.actions[0].turn == 1
+        assert b.actions[1].actor == 0 && b.actions[1].turn == 2
+    }
+}

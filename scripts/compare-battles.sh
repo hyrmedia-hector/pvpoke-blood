@@ -25,3 +25,4 @@ paste "$reference" "$work/actual" | awk -F '\t' '
     printf "%d of %d outcomes agree. %d rows match in full.\n", winners, NR, exact
   }
 '
+cmp "$reference" "$work/actual"

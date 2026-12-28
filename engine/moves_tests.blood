@@ -1,0 +1,126 @@
+namespace pvpoke
+
+test "move usage uses the Yawn baseline and preserves ties" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = fighter(g, "venusaur", 1500, 50.0, true)?
+        let b = fighter(g, "charizard", 1500, 50.0, true)?
+        assert std.text.join(moveset(g, a), " ") == "VINE_WHIP FRENZY_PLANT SLUDGE"
+        assert std.text.join(moveset(g, b), " ") == "DRAGON_BREATH BLAST_BURN AIR_CUTTER"
+        let p = fighter(g, "swampert", 1500, 50.0, false)?
+        let u = generate_move_usage(g, p, .None, 2.0)?
+        assert u.fast[0].id == "MUD_SHOT" && (u.fast[0].uses ?? 0.0) == 128.0
+        assert u.charged[0].id == "HYDRO_CANNON" && (u.charged[0].uses ?? 0.0) == 76.0
+        let items: Vec<MoveUse> = [
+            MoveUse { id: "a", uses: .Some(1.0) }, MoveUse { id: "b" },
+            MoveUse { id: "c", uses: .Some(1.0) }, MoveUse { id: "d", uses: .Some(3.0) },
+        ]
+        sort_move_uses(mut items)
+        assert items[0].id == "a" && items[1].id == "b" && items[2].id == "d" && items[3].id == "c"
+    }
+}
+
+test "live move usage includes attack and defense stages" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "swampert", 1500, 50.0, false)?
+        let q = fighter(g, "koraidon", 1500, 50.0, false)?
+        let a = side(p, 0, 0)
+        let d = side(q, 0, 0)
+        a.attack = 1
+        d.defense = -2
+        let u = generate_battle_usage(g, a, d, 1.0)?
+        assert u.fast[0].id == "MUD_SHOT" && (u.fast[0].uses ?? 0.0) == 74.0
+        assert u.charged[0].id == "SLUDGE" && (u.charged[0].uses ?? 0.0) == 34.0
+        let values: Vec<f64> = [-1.0]
+        assert has_unique_pool_ids(p)
+        generate_aligned_usage(g, a, d, 2.0, mut values)?
+        assert values.len() == 9 && values[0] == -1.0 && values[1] == 148.0
+        assert values[3] == 40.0 && values[6] == 68.0
+        p.start_stat_buffs[0] = a.attack
+        q.start_stat_buffs[1] = d.defense
+        auto_select_moves(g, mut p, 2, .Some(q))?
+        assert std.text.join(moveset(g, p), " ") == "MUD_SHOT SLUDGE HYDRO_CANNON"
+    }
+}
+
+test "a free charged move removes the fast move share" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "cramorant", 1500, 50.0, false)?
+        let u = generate_move_usage(g, p, .None, 1.0)?
+        assert u.extra.len() == 2 && u.extra[0].uses.is_none() && u.fast[0].uses.is_none()
+        assert (u.charged[0].uses ?? -1.0) == 0.0
+        assert std.json.encode(u).contains("\"uses\":null")
+        assert (try select_move(g, mut p, .Charged, "GULP_MISSILE_PIKACHU", 0, true)).is_err()
+        assert (try select_move(g, mut p, .Fast, "TRANSFORM", 0, false)).is_err()
+        let shield = fighter(g, "aegislash_shield", 1500, 50.0, false)?
+        generate_move_usage_into(g, shield, .None, 1.0, mut u)?
+        assert u.extra.is_empty() && u.charged[0].uses.is_none()
+    }
+}
+
+test "charged slots retain gaps and replace duplicates" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "beedrill_mega", 1500, 50.0, false)?
+        select_extra_move(g, mut p, "FELL_STINGER_PLUS")?
+        select_move(g, mut p, .Charged, "none", 1, false)?
+        assert p.slot_count() == 3 && p.count == 2 && p.charged_slot(1).is_none()
+        assert moveset(g, p)[3] == "FELL_STINGER_PLUS"
+        assert (try replace_move(g, mut p, .Charged, "FELL_STINGER_PLUS", "DRILL_RUN")).is_err()
+        assert (try select_move(g, mut p, .Charged, "DRILL_RUN", 0, false)).is_err()
+        assert moveset(g, p)[1] == "DRILL_RUN"
+        let q = fighter(g, "medicham_xl", 1500, 50.0, false)?
+        select_move(g, mut q, .Charged, "ICE_PUNCH", 0, false)?
+        select_move(g, mut q, .Charged, "ICE_PUNCH", 1, false)?
+        assert q.charged[0] == q.charged_pool[0]
+        select_move(g, mut q, .Charged, "HYDRO_PUMP", 1, false)?
+        assert q.custom_moves.contains(q.charged[1]) && knows_move(g, q, "hydro_pump")
+        assert remove_move(g, mut q, "HYDRO_PUMP") && !knows_move(g, q, "hydro_pump")
+        assert has_move(g, q, "HYDRO_PUMP")
+        check_moves(g, q)?
+    }
+}
+
+test "recommended selection, shadow changes and form move types" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "medicham", 1500, 50.0, false)?
+        let rows: Vec<Entry> = [
+            Entry { id: "medicham", moveset: ["PSYCHO_CUT", "ICE_PUNCH"], score: 80.5 },
+            Entry { id: "medicham", moveset: ["COUNTER", "PSYCHIC"] },
+        ]
+        select_recommended_moveset(g, mut p, .Some(rows))?
+        assert p.overall == 80.5 && std.text.join(moveset(g, p), " ") == "PSYCHO_CUT ICE_PUNCH"
+        set_shadow_type(g, mut p, .Shadow)?
+        assert knows_move(g, p, "FRUSTRATION") && p.shadow_attack() == 1.2
+        set_shadow_type(g, mut p, .Purified)?
+        assert !knows_move(g, p, "FRUSTRATION") && p.name == "Medicham" && p.shadow_defense() == 1.0
+        let s = fighter(g, "silvally_fire", 1500, 50.0, false)?
+        let multi = g.data.moves[g.move_index("MULTI_ATTACK")?]
+        assert move_type(g, s, multi) == "fire"
+        assert add_new_move(g, mut p, "MULTI_ATTACK", .Charged, false, 0)?
+        assert move_type(g, p, multi) == "normal"
+    }
+}
+
+test "a new fighter has move pools but no selected moves" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = new_fighter(g, "charizard", 1500, 50.0)?
+        assert moveset(g, p).is_empty() && p.stats.cp == 0
+        assert p.fast_pool.len() == 5 && p.charged_pool.len() == 6
+        let .Some(elite) = pool_move(g, p, .Charged, 1) else { assert false; return }
+        assert g.data.moves[elite.index].id == "BLAST_BURN" && elite.elite && !elite.legacy
+        assert add_new_move(g, mut p, "ICE_PUNCH", .Charged, false, 0)?
+        let .Some(custom) = pool_move(g, p, .Charged, 6) else { assert false; return }
+        assert custom.is_custom && !custom.elite && custom.tags == 0
+        let s = g.data.pokemon[p.original]
+        let ids = recommended(g, s, ["VINE_WHIP"], ["FRENZY_PLANT"])?
+        assert std.text.join(ids, " ") == "VINE_WHIP FRENZY_PLANT"
+        let shadow = fighter(g, "swampert_shadow", 1500, 50.0, false)?
+        assert legacy_moves(g.data.pokemon[shadow.original], 1500).contains("FRUSTRATION")
+        assert shadow.shadow_type.as_str() == "shadow"
+    }
+}

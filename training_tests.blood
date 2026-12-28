@@ -1,0 +1,36 @@
+namespace pvpoke_cli
+
+@derive(std.Json)
+priv struct TrainingCase {
+    left: Vec<str>,
+    right: Vec<str>,
+    levels: Vec<u64>,
+    seed: u64,
+    priority: u64,
+    hp: Vec<Vec<i64>>,
+    shields: Vec<i64>,
+    switches: Vec<i64>,
+    faints: Vec<Vec<u64>>,
+    turns: i64,
+    duration: i64,
+    time: i64,
+    draws: u32,
+}
+
+test "replay the seeded three-member Rust teams across all four AI levels" {
+    provide { std.sys.Host } {
+        let g = pvpoke.load("data/gamemaster.json")?
+        let cases = std.json.decode<Vec<TrainingCase>>(std.sys.Fs.read_text("tests/training.json")?)?
+        assert cases.len() == 144
+        let ai = pvpoke.standard_archetypes()
+        for c in cases {
+            let a = pvpoke.prepare(g, c.left, 1500, 50.0)?
+            let d = pvpoke.prepare(g, c.right, 1500, 50.0)?
+            let r = pvpoke.ai_battle(g, a, d, ai, [c.levels[0], c.levels[1]], c.seed, c.priority)?
+            assert r.hp == c.hp && r.shields_used == c.shields
+            assert r.switches == c.switches && r.faints == c.faints
+            assert r.turns == c.turns && r.duration == c.duration && r.time == c.time
+            assert r.draws == c.draws
+        }
+    }
+}

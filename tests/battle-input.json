@@ -1,0 +1,722 @@
+[
+  {
+    "speciesId": "melmetal",
+    "score": 94.1,
+    "moveset": [
+      "THUNDER_SHOCK",
+      "DOUBLE_IRON_BASH",
+      "DYNAMIC_PUNCH"
+    ]
+  },
+  {
+    "speciesId": "mimikyu",
+    "score": 93.5,
+    "moveset": [
+      "SHADOW_CLAW",
+      "SHADOW_SNEAK",
+      "PLAY_ROUGH"
+    ]
+  },
+  {
+    "speciesId": "cramorant",
+    "score": 92.6,
+    "moveset": [
+      "PECK",
+      "SURF",
+      "FLY"
+    ]
+  },
+  {
+    "speciesId": "quagsire_shadow",
+    "score": 92.5,
+    "moveset": [
+      "MUD_SHOT",
+      "AQUA_TAIL",
+      "STONE_EDGE"
+    ]
+  },
+  {
+    "speciesId": "quagsire",
+    "score": 92.4,
+    "moveset": [
+      "MUD_SHOT",
+      "AQUA_TAIL",
+      "STONE_EDGE"
+    ]
+  },
+  {
+    "speciesId": "ninetales_shadow",
+    "score": 92.3,
+    "moveset": [
+      "EMBER",
+      "WEATHER_BALL_FIRE",
+      "ENERGY_BALL"
+    ]
+  },
+  {
+    "speciesId": "clefable",
+    "score": 92.2,
+    "moveset": [
+      "FAIRY_WIND",
+      "MYSTICAL_FIRE",
+      "MOONBLAST"
+    ]
+  },
+  {
+    "speciesId": "altaria",
+    "score": 91.9,
+    "moveset": [
+      "DRAGON_BREATH",
+      "MOONBLAST",
+      "FLAMETHROWER"
+    ]
+  },
+  {
+    "speciesId": "lopunny",
+    "score": 91.9,
+    "moveset": [
+      "LOW_KICK",
+      "TRIPLE_AXEL",
+      "THUNDER_PUNCH"
+    ]
+  },
+  {
+    "speciesId": "florges",
+    "score": 91.8,
+    "moveset": [
+      "FAIRY_WIND",
+      "CHILLING_WATER",
+      "MOONBLAST"
+    ]
+  },
+  {
+    "speciesId": "corsola_galarian",
+    "score": 91.7,
+    "moveset": [
+      "ASTONISH",
+      "NIGHT_SHADE",
+      "POWER_GEM"
+    ]
+  },
+  {
+    "speciesId": "clodsire",
+    "score": 91.6,
+    "moveset": [
+      "POISON_STING",
+      "EARTHQUAKE",
+      "STONE_EDGE"
+    ]
+  },
+  {
+    "speciesId": "corviknight",
+    "score": 91.5,
+    "moveset": [
+      "SAND_ATTACK",
+      "AIR_CUTTER",
+      "IRON_HEAD"
+    ]
+  },
+  {
+    "speciesId": "vigoroth",
+    "score": 91.5,
+    "moveset": [
+      "SCRATCH",
+      "BRICK_BREAK",
+      "ROCK_SLIDE"
+    ]
+  },
+  {
+    "speciesId": "hydreigon_shadow",
+    "score": 91.4,
+    "moveset": [
+      "DRAGON_BREATH",
+      "BRUTAL_SWING",
+      "FLY"
+    ]
+  },
+  {
+    "speciesId": "corviknight_shadow",
+    "score": 91.3,
+    "moveset": [
+      "SAND_ATTACK",
+      "AIR_CUTTER",
+      "IRON_HEAD"
+    ]
+  },
+  {
+    "speciesId": "vigoroth_shadow",
+    "score": 91.3,
+    "moveset": [
+      "SCRATCH",
+      "BRICK_BREAK",
+      "ROCK_SLIDE"
+    ]
+  },
+  {
+    "speciesId": "marowak",
+    "score": 91.2,
+    "moveset": [
+      "MUD_SLAP",
+      "BONE_CLUB",
+      "ROCK_SLIDE"
+    ]
+  },
+  {
+    "speciesId": "marowak_shadow",
+    "score": 91.1,
+    "moveset": [
+      "MUD_SLAP",
+      "BONE_CLUB",
+      "ROCK_SLIDE"
+    ]
+  },
+  {
+    "speciesId": "tinkaton",
+    "score": 91.1,
+    "moveset": [
+      "FAIRY_WIND",
+      "GIGATON_HAMMER",
+      "BULLDOZE"
+    ]
+  },
+  {
+    "speciesId": "guzzlord",
+    "score": 90.9,
+    "moveset": [
+      "DRAGON_TAIL",
+      "BRUTAL_SWING",
+      "SLUDGE_BOMB"
+    ]
+  },
+  {
+    "speciesId": "jellicent",
+    "score": 90.9,
+    "moveset": [
+      "HEX",
+      "SURF",
+      "SHADOW_BALL"
+    ]
+  },
+  {
+    "speciesId": "toxapex",
+    "score": 90.8,
+    "moveset": [
+      "BITE",
+      "BRINE",
+      "SLUDGE_WAVE"
+    ]
+  },
+  {
+    "speciesId": "altaria_shadow",
+    "score": 90.7,
+    "moveset": [
+      "DRAGON_BREATH",
+      "MOONBLAST",
+      "FLAMETHROWER"
+    ]
+  },
+  {
+    "speciesId": "sableye_shadow",
+    "score": 90.7,
+    "moveset": [
+      "SHADOW_CLAW",
+      "FOUL_PLAY",
+      "DRAIN_PUNCH"
+    ]
+  },
+  {
+    "speciesId": "rillaboom",
+    "score": 90.6,
+    "moveset": [
+      "SCRATCH",
+      "DRUM_BEATING",
+      "EARTH_POWER"
+    ]
+  },
+  {
+    "speciesId": "stunfisk",
+    "score": 90.5,
+    "moveset": [
+      "THUNDER_SHOCK",
+      "MUD_BOMB",
+      "DISCHARGE"
+    ]
+  },
+  {
+    "speciesId": "fearow",
+    "score": 90.4,
+    "moveset": [
+      "PECK",
+      "DRILL_PECK",
+      "DRILL_RUN"
+    ]
+  },
+  {
+    "speciesId": "ninetales",
+    "score": 90.4,
+    "moveset": [
+      "EMBER",
+      "WEATHER_BALL_FIRE",
+      "ENERGY_BALL"
+    ]
+  },
+  {
+    "speciesId": "stunfisk_galarian",
+    "score": 90.4,
+    "moveset": [
+      "MUD_SHOT",
+      "ROCK_SLIDE",
+      "EARTHQUAKE"
+    ]
+  },
+  {
+    "speciesId": "annihilape_shadow",
+    "score": 90.3,
+    "moveset": [
+      "LOW_KICK",
+      "RAGE_FIST",
+      "ICE_PUNCH"
+    ]
+  },
+  {
+    "speciesId": "araquanid",
+    "score": 90.3,
+    "moveset": [
+      "INFESTATION",
+      "WATER_PULSE",
+      "MIRROR_COAT"
+    ]
+  },
+  {
+    "speciesId": "empoleon",
+    "score": 90.3,
+    "moveset": [
+      "METAL_SOUND",
+      "HYDRO_CANNON",
+      "DRILL_PECK"
+    ]
+  },
+  {
+    "speciesId": "dunsparce",
+    "score": 90.2,
+    "moveset": [
+      "ROLLOUT",
+      "DRILL_RUN",
+      "ROCK_SLIDE"
+    ]
+  },
+  {
+    "speciesId": "empoleon_shadow",
+    "score": 90.2,
+    "moveset": [
+      "METAL_SOUND",
+      "HYDRO_CANNON",
+      "DRILL_PECK"
+    ]
+  },
+  {
+    "speciesId": "machamp_shadow",
+    "score": 90.2,
+    "moveset": [
+      "KARATE_CHOP",
+      "CROSS_CHOP",
+      "ROCK_SLIDE"
+    ]
+  },
+  {
+    "speciesId": "malamar_shadow",
+    "score": 90.2,
+    "moveset": [
+      "PSYWAVE",
+      "FOUL_PLAY",
+      "SUPER_POWER"
+    ]
+  },
+  {
+    "speciesId": "umbreon",
+    "score": 90.2,
+    "moveset": [
+      "SNARL",
+      "DARK_PULSE",
+      "LAST_RESORT"
+    ]
+  },
+  {
+    "speciesId": "azumarill",
+    "score": 90.1,
+    "moveset": [
+      "BUBBLE",
+      "ICE_BEAM",
+      "PLAY_ROUGH"
+    ]
+  },
+  {
+    "speciesId": "charjabug",
+    "score": 90.1,
+    "moveset": [
+      "VOLT_SWITCH",
+      "X_SCISSOR",
+      "DISCHARGE"
+    ]
+  },
+  {
+    "speciesId": "electrode_hisuian",
+    "score": 90.1,
+    "moveset": [
+      "THUNDER_SHOCK",
+      "WILD_CHARGE",
+      "ENERGY_BALL"
+    ]
+  },
+  {
+    "speciesId": "feraligatr",
+    "score": 90.1,
+    "moveset": [
+      "SHADOW_CLAW",
+      "HYDRO_CANNON",
+      "ICE_BEAM"
+    ]
+  },
+  {
+    "speciesId": "sableye",
+    "score": 90.1,
+    "moveset": [
+      "SHADOW_CLAW",
+      "FOUL_PLAY",
+      "POWER_GEM"
+    ]
+  },
+  {
+    "speciesId": "araquanid_shadow",
+    "score": 90,
+    "moveset": [
+      "INFESTATION",
+      "WATER_PULSE",
+      "MIRROR_COAT"
+    ]
+  },
+  {
+    "speciesId": "deoxys_defense",
+    "score": 90,
+    "moveset": [
+      "LOW_KICK",
+      "PSYCHO_BOOST",
+      "ROCK_SLIDE"
+    ]
+  },
+  {
+    "speciesId": "malamar",
+    "score": 90,
+    "moveset": [
+      "PSYWAVE",
+      "SUPER_POWER",
+      "FOUL_PLAY"
+    ]
+  },
+  {
+    "speciesId": "charjabug_shadow",
+    "score": 89.9,
+    "moveset": [
+      "VOLT_SWITCH",
+      "X_SCISSOR",
+      "DISCHARGE"
+    ]
+  },
+  {
+    "speciesId": "dondozo",
+    "score": 89.9,
+    "moveset": [
+      "WATERFALL",
+      "SURF",
+      "OUTRAGE"
+    ]
+  },
+  {
+    "speciesId": "mantine",
+    "score": 89.9,
+    "moveset": [
+      "WING_ATTACK",
+      "TWISTER",
+      "WATER_PULSE"
+    ]
+  },
+  {
+    "speciesId": "annihilape",
+    "score": 89.8,
+    "moveset": [
+      "LOW_KICK",
+      "RAGE_FIST",
+      "ICE_PUNCH"
+    ]
+  },
+  {
+    "speciesId": "cradily",
+    "score": 89.8,
+    "moveset": [
+      "INFESTATION",
+      "ROCK_SLIDE",
+      "GRASS_KNOT"
+    ]
+  },
+  {
+    "speciesId": "furret",
+    "score": 89.8,
+    "moveset": [
+      "SUCKER_PUNCH",
+      "SWIFT",
+      "BRICK_BREAK"
+    ]
+  },
+  {
+    "speciesId": "lapras",
+    "score": 89.8,
+    "moveset": [
+      "PSYWAVE",
+      "SPARKLING_ARIA",
+      "ICE_BEAM"
+    ]
+  },
+  {
+    "speciesId": "thievul",
+    "score": 89.8,
+    "moveset": [
+      "SUCKER_PUNCH",
+      "NIGHT_SLASH",
+      "ICY_WIND"
+    ]
+  },
+  {
+    "speciesId": "hippowdon",
+    "score": 89.7,
+    "moveset": [
+      "SAND_ATTACK",
+      "WEATHER_BALL_ROCK",
+      "EARTH_POWER"
+    ]
+  },
+  {
+    "speciesId": "medicham",
+    "score": 89.7,
+    "moveset": [
+      "PSYCHO_CUT",
+      "ICE_PUNCH",
+      "DYNAMIC_PUNCH"
+    ]
+  },
+  {
+    "speciesId": "hydreigon",
+    "score": 89.6,
+    "moveset": [
+      "DRAGON_BREATH",
+      "BRUTAL_SWING",
+      "FLY"
+    ]
+  },
+  {
+    "speciesId": "pyukumuku",
+    "score": 89.6,
+    "moveset": [
+      "SOAK",
+      "MIRROR_COAT",
+      "none"
+    ]
+  },
+  {
+    "speciesId": "blastoise",
+    "score": 89.5,
+    "moveset": [
+      "BITE",
+      "HYDRO_CANNON",
+      "SKULL_BASH"
+    ]
+  },
+  {
+    "speciesId": "kingdra",
+    "score": 89.5,
+    "moveset": [
+      "DRAGON_BREATH",
+      "SURF",
+      "SWIFT"
+    ]
+  },
+  {
+    "speciesId": "kingdra_shadow",
+    "score": 89.5,
+    "moveset": [
+      "DRAGON_BREATH",
+      "SURF",
+      "SWIFT"
+    ]
+  },
+  {
+    "speciesId": "cradily_shadow",
+    "score": 89.4,
+    "moveset": [
+      "INFESTATION",
+      "ROCK_SLIDE",
+      "GRASS_KNOT"
+    ]
+  },
+  {
+    "speciesId": "hippowdon_shadow",
+    "score": 89.4,
+    "moveset": [
+      "SAND_ATTACK",
+      "WEATHER_BALL_ROCK",
+      "EARTH_POWER"
+    ]
+  },
+  {
+    "speciesId": "snorlax_shadow",
+    "score": 89.4,
+    "moveset": [
+      "PSYWAVE",
+      "BODY_SLAM",
+      "SUPER_POWER"
+    ]
+  },
+  {
+    "speciesId": "feraligatr_shadow",
+    "score": 89.3,
+    "moveset": [
+      "SHADOW_CLAW",
+      "HYDRO_CANNON",
+      "ICE_BEAM"
+    ]
+  },
+  {
+    "speciesId": "seismitoad",
+    "score": 89.3,
+    "moveset": [
+      "MUD_SHOT",
+      "EARTH_POWER",
+      "ICY_WIND"
+    ]
+  },
+  {
+    "speciesId": "diggersby",
+    "score": 89.2,
+    "moveset": [
+      "MUD_SHOT",
+      "DIG",
+      "RETURN"
+    ]
+  },
+  {
+    "speciesId": "dragonair_shadow",
+    "score": 89.2,
+    "moveset": [
+      "DRAGON_BREATH",
+      "WRAP",
+      "AQUA_TAIL"
+    ]
+  },
+  {
+    "speciesId": "dusclops_shadow",
+    "score": 89.2,
+    "moveset": [
+      "HEX",
+      "ICE_PUNCH",
+      "SHADOW_PUNCH"
+    ]
+  },
+  {
+    "speciesId": "jumpluff",
+    "score": 89.2,
+    "moveset": [
+      "FAIRY_WIND",
+      "ENERGY_BALL",
+      "ACROBATICS"
+    ]
+  },
+  {
+    "speciesId": "mandibuzz",
+    "score": 89.2,
+    "moveset": [
+      "SNARL",
+      "DARK_PULSE",
+      "SHADOW_BALL"
+    ]
+  },
+  {
+    "speciesId": "swampert",
+    "score": 89.2,
+    "moveset": [
+      "MUD_SHOT",
+      "HYDRO_CANNON",
+      "EARTHQUAKE"
+    ]
+  },
+  {
+    "speciesId": "turtonator",
+    "score": 89.2,
+    "moveset": [
+      "INCINERATE",
+      "BRUTAL_SWING",
+      "DRAGON_CLAW"
+    ]
+  },
+  {
+    "speciesId": "lapras_shadow",
+    "score": 89.1,
+    "moveset": [
+      "PSYWAVE",
+      "SPARKLING_ARIA",
+      "ICE_BEAM"
+    ]
+  },
+  {
+    "speciesId": "forretress_shadow",
+    "score": 89,
+    "moveset": [
+      "VOLT_SWITCH",
+      "SAND_TOMB",
+      "ROCK_TOMB"
+    ]
+  },
+  {
+    "speciesId": "muk_alolan",
+    "score": 89,
+    "moveset": [
+      "POISON_JAB",
+      "BRUTAL_SWING",
+      "ICE_PUNCH"
+    ]
+  },
+  {
+    "speciesId": "ninetales_alolan_shadow",
+    "score": 88.9,
+    "moveset": [
+      "POWDER_SNOW",
+      "WEATHER_BALL_ICE",
+      "CHILLING_WATER"
+    ]
+  },
+  {
+    "speciesId": "swampert_shadow",
+    "score": 88.9,
+    "moveset": [
+      "MUD_SHOT",
+      "HYDRO_CANNON",
+      "EARTHQUAKE"
+    ]
+  },
+  {
+    "speciesId": "morpeko_full_belly",
+    "score": 88.8,
+    "moveset": [
+      "THUNDER_SHOCK",
+      "AURA_WHEEL_ELECTRIC",
+      "PSYCHIC_FANGS"
+    ]
+  },
+  {
+    "speciesId": "ninetales_alolan",
+    "score": 88.8,
+    "moveset": [
+      "POWDER_SNOW",
+      "WEATHER_BALL_ICE",
+      "CHILLING_WATER"
+    ]
+  }
+]

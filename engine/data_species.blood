@@ -1,0 +1,205 @@
+namespace pvpoke
+
+@derive(Copy, std.Json)
+pub struct Base { pub atk: f64 = 0.0, pub def: f64 = 0.0, pub hp: f64 = 0.0 }
+
+@derive(std.Json)
+pub struct Family {
+    pub id: str = "",
+    pub parent: str = "",
+    pub evolutions: Vec<str> = [],
+    pub has_parent: bool = false,
+}
+
+@derive(std.Json)
+priv struct FamilyFile {
+    id: str,
+    parent: Option<str>,
+    evolutions: Vec<str> = [],
+}
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum FormChangeType { Set, Toggle }
+
+@derive(Copy, std.Eq)
+pub enum Trigger { BattleStart, Hp, ActivateShield, ActivateCharged, ChargedMove, ChargedMoveDamage, None, Other }
+
+@derive(Copy, std.Eq)
+pub enum FormChangeEffect { Protect, Other }
+
+pub struct FormChange {
+    pub change_type: FormChangeType,
+    pub trigger: Trigger,
+    pub effect: Option<FormChangeEffect> = .None,
+    pub move_id: Option<str> = .None,
+    pub move_ids: Vec<str> = [],
+    pub alternative_form_id: Option<str> = .None,
+    pub default_form_id: Option<str> = .None,
+    pub reset_on_switch: bool = false,
+    pub amount: Option<f64> = .None,
+    pub animation_time: i64 = 0,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct FormFile {
+    @std.Json(rename: "type") change_type: FormChangeType,
+    trigger: str,
+    effect: Option<str>,
+    move_id: Option<str>,
+    @std.Json(rename: "moveIDs") move_ids: Vec<str> = [],
+    alternative_form_id: Option<str>,
+    default_form_id: Option<str>,
+    reset_on_switch: bool = false,
+    amount: Option<f64>,
+    animation_time: i64 = 0,
+}
+
+priv fn decode_form(f: FormFile) -> FormChange fails { std.json.Bad } {
+    check_int(f.animation_time, "animationTime")?
+    let trigger: Trigger = match f.trigger {
+        "battle_start" => .BattleStart,
+        "hp" => .Hp,
+        "activate_shield" => .ActivateShield,
+        "activate_charged" => .ActivateCharged,
+        "charged_move" => .ChargedMove,
+        "charged_move_damage" => .ChargedMoveDamage,
+        "none" => .None,
+        _ => .Other,
+    }
+    let effect: Option<FormChangeEffect> = match f.effect {
+        .None => .None,
+        .Some(e) => if e == "protect" { .Some(.Protect) } else { .Some(.Other) },
+    }
+    FormChange {
+        change_type: f.change_type, trigger, effect, move_id: f.move_id.clone(), move_ids: f.move_ids.clone(),
+        alternative_form_id: f.alternative_form_id.clone(), default_form_id: f.default_form_id.clone(),
+        reset_on_switch: f.reset_on_switch, amount: f.amount, animation_time: f.animation_time,
+    }
+}
+
+@derive(Copy, std.Eq)
+pub struct DefaultIv { pub level: f64, pub atk: i64, pub def: i64, pub hp: i64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct SpeciesFile {
+    dex: i64 = 0,
+    species_id: str,
+    species_name: str,
+    alias_id: Option<str>,
+    original_form_id: Option<str>,
+    base_stats: Base = Base {},
+    types: Vec<str>,
+    fast_moves: Vec<str> = [],
+    charged_moves: Vec<str> = [],
+    extra_charged_moves: Vec<str> = [],
+    legacy_moves: Vec<str> = [],
+    elite_moves: Vec<str> = [],
+    tags: Vec<str> = [],
+    nicknames: Vec<str> = [],
+    @std.Json(rename: "defaultIVs") defaults: Map<str, Vec<f64>> = Map.new(),
+    @std.Json(rename: "level25CP") level25_cp: Option<i64>,
+    level_cap: Option<f64>,
+    level_floor: Option<f64>,
+    buddy_distance: i64 = 0,
+    @std.Json(raw: true) third_move_cost: str = "null",
+    @std.Json(raw: true) released: str = "false",
+    family: Option<FamilyFile>,
+    form_change: Option<FormFile>,
+    native_stat_buffs: Vec<i64> = [0, 0],
+}
+
+pub struct Species {
+    pub id: str,
+    pub name: str,
+    pub dex_value: i64 = 0,
+    pub alias_id: Option<str> = .None,
+    pub original_form_id: Option<str> = .None,
+    pub base: Base = Base {},
+    pub types: Vec<str>,
+    pub fast: Vec<str> = [],
+    pub charged: Vec<str> = [],
+    pub extra: Vec<str> = [],
+    pub legacy: Vec<str> = [],
+    pub elite: Vec<str> = [],
+    pub defaults: Map<str, Vec<f64>> = Map.new(),
+    pub level25: i64 = 0,
+    pub level25_cp: Option<i64> = .None,
+    pub level_cap: Option<f64> = .None,
+    pub level_floor: Option<f64> = .None,
+    pub floor: f64 = 1.0,
+    pub cost: str = "null",
+    pub third_move_cost: Option<i64> = .None,
+    pub distance: i64 = 0,
+    pub tags: Vec<str> = [],
+    pub nicknames: Vec<str> = [],
+    pub released: bool = false,
+    pub family: Family = Family {},
+    pub has_family: bool = false,
+    pub form_change: Option<FormChange> = .None,
+    pub native_stat_buffs: Vec<i64> = [0, 0],
+}
+
+pub fn Species.dex(s: Species) -> i64 { s.dex_value }
+pub fn Species.has_tag(s: Species, tag: str) -> bool { s.tags.contains(tag) }
+pub fn Species.has_third_charged_move(s: Species) -> bool { s.has_tag("mega") }
+
+pub fn Species.evolution_stage(s: Species) -> i64 {
+    let parent = s.family.has_parent || !s.family.parent.is_empty()
+    if !s.family.evolutions.is_empty() { return if parent { 2 } else { 1 } }
+    if parent { 3 } else { 0 }
+}
+
+pub fn Species.default_iv(s: Species, key: str) -> Option<DefaultIv> {
+    let .Some(d) = s.defaults.get_view(key) else { return .None }
+    if d.len() != 4 { return .None }
+    .Some(DefaultIv { level: d[0], atk: d[1].to_i64(), def: d[2].to_i64(), hp: d[3].to_i64() })
+}
+
+priv fn decode_species(move r: SpeciesFile) -> Species fails { std.json.Bad } {
+    check_int(r.dex, "dex")?
+    check_int(r.buddy_distance, "buddyDistance")?
+    check_int(r.level25_cp ?? 0, "level25CP")?
+    check_pair(r.native_stat_buffs, "nativeStatBuffs")?
+    if r.types.len() != 2 { fail bad_data("types", "two types") }
+    for element in r.types { check_element(element)? }
+    let cost: Option<i64> = .None
+    if r.third_move_cost != "null" && r.third_move_cost != "false" {
+        if r.third_move_cost == "true" {
+            fail bad_data("thirdMoveCost", "pokemon ${std.json.encode(r.species_id)}: thirdMoveCost true is not a cost")
+        }
+        let value = std.json.decode<i64>(r.third_move_cost)?
+        check_int(value, "thirdMoveCost")?
+        cost = .Some(value)
+    }
+    let defaults = move r.defaults
+    let spreads = defaults.values_view_mut()
+    for d in mut spreads {
+        if d.len() != 4 { fail bad_data("defaultIVs", "four numbers") }
+        for i in 1..4 { d[i] = std.num.clamp(d[i], -2147483648.0, 2147483647.0).trunc() }
+    }
+    let family = Family {}
+    if r.family is .Some(f) {
+        family = Family { id: f.id.clone(), has_parent: f.parent.is_some(), parent: (f.parent ?? "").clone(), evolutions: f.evolutions.clone() }
+    }
+    let form: Option<FormChange> = .None
+    if r.form_change is .Some(f) { form = .Some(decode_form(f)?) }
+    Species {
+        id: move r.species_id, name: move r.species_name, dex_value: r.dex,
+        alias_id: move r.alias_id, original_form_id: move r.original_form_id,
+        base: r.base_stats, types: move r.types, fast: move r.fast_moves, charged: move r.charged_moves,
+        extra: move r.extra_charged_moves, legacy: move r.legacy_moves, elite: move r.elite_moves,
+        defaults: move defaults, level25: r.level25_cp ?? 0, level25_cp: r.level25_cp,
+        level_cap: r.level_cap, level_floor: r.level_floor, floor: r.level_floor ?? 1.0,
+        cost: move r.third_move_cost, third_move_cost: cost, distance: r.buddy_distance,
+        tags: move r.tags, nicknames: move r.nicknames, released: flag(r.released)?,
+        family: move family, has_family: r.family.is_some(), form_change: move form,
+        native_stat_buffs: move r.native_stat_buffs,
+    }
+}
+
+pub fn parse_species(text: str) -> Species fails { std.json.Bad } {
+    decode_species(std.json.decode<SpeciesFile>(strip_bom(text))?)?
+}

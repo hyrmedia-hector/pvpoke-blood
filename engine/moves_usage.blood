@@ -1,0 +1,290 @@
+namespace pvpoke
+
+@derive(std.Json)
+pub struct MoveUse {
+    @std.Json(rename: "moveId") pub id: str,
+    pub uses: Option<f64> = .None,
+}
+
+@derive(std.Json)
+pub struct MoveUsage {
+    @std.Json(rename: "fastMoves") pub fast: Vec<MoveUse> = [],
+    @std.Json(rename: "chargedMoves") pub charged: Vec<MoveUse> = [],
+    @std.Json(rename: "extraChargedMoves", omit_empty) pub extra: Vec<MoveUse> = [],
+}
+
+pub fn MoveUsage.has_extra(u: MoveUsage) -> bool { !u.extra.is_empty() }
+
+// Missing values stay in place. A move cannot pass an entry with no value.
+pub fn sort_move_uses(mut items: Vec<MoveUse>) {
+    for i in 1..items.len() {
+        let j = i
+        while j > 0 {
+            let .Some(x) = items[j].uses else { break }
+            let .Some(y) = items[j - 1].uses else { break }
+            if !(x > y) { break }
+            items.swap(j, j - 1)
+            j -= 1
+        }
+    }
+}
+
+@derive(Copy)
+priv enum RawUsage { Missing, Free, Value(f64) }
+
+@derive(Copy)
+priv struct UsageItem {
+    index: u64,
+    position: u64,
+    damage: f64,
+    dpe: f64 = 0.0,
+    raw: RawUsage = .Missing,
+}
+
+@derive(Copy)
+priv struct UsageTotal { sum: f64 = 0.0, free: bool = false, missing: bool = false }
+
+priv fn usage_total(items: [UsageItem]) -> UsageTotal {
+    let t = UsageTotal {}
+    for item in items {
+        match item.raw {
+            .Missing => t.missing = true,
+            .Free => t.free = true,
+            .Value(x) => t.sum += x,
+        }
+    }
+    t
+}
+
+priv fn share(total: UsageTotal, raw: RawUsage, weight: f64) -> Option<f64> {
+    if total.missing { return .None }
+    let .Value(x) = raw else { return .None }
+    if total.free { return .Some(0.0) }
+    if total.sum == 0.0 { return .None }
+    .Some(((x / total.sum) * 100.0).round() * weight)
+}
+
+priv fn raw_before(a: RawUsage, b: RawUsage) -> bool {
+    if a is .Missing || b is .Missing { return false }
+    if b is .Free { return false }
+    if a is .Free { return true }
+    let .Value(x) = a else { return false }
+    let .Value(y) = b else { return false }
+    x > y
+}
+
+priv fn charged_weight(m: Move, hit: f64, marked: bool) -> RawUsage {
+    if marked && !m.has_buffs() { return .Missing }
+    let factor = 1.0
+    if m.has_buffs() && !marked {
+        for i in 0..m.buffs.len() {
+            if i == 1 && m.self_debuffing { continue }
+            let mult = stage(m.buffs[i])
+            if m.target == "self" { factor *= mult }
+            if m.target == "opponent" { factor *= 1.0 / mult }
+        }
+        factor = 1.0 + (factor - 1.0) * m.apply_chance
+    }
+    if m.energy == 0 { return if hit > 0.0 { .Free } else { .Missing } }
+    .Value((hit * hit / m.energy.to_f64().pow(4.0)) * (factor * factor))
+}
+
+pub fn calculate_cycle_dpt(fast: Move, fast_damage: f64, charged: Move, charged_damage: f64) -> f64 {
+    let count = 150.0 / fast.gain.to_f64()
+    let duration = count * (fast.cooldown.to_f64() / 500.0) + 1.0
+    let power = count * fast_damage + charged_damage * (150.0 / charged.energy.to_f64() - 1.0) + 1.0
+    power / duration
+}
+
+priv fn fast_weight(m: Move, hit: f64, top: Move, top_damage: f64, baseline: f64, exponent: f64, single: bool) -> RawUsage {
+    if top.energy <= 0 || m.gain == 0 { return .Missing }
+    if single && exponent.is_finite() && hit > 0.0 && m.cooldown > 0 { return .Value(1.0) }
+    let benefit = calculate_cycle_dpt(m, hit, top, top_damage) - baseline
+    let turns = m.cooldown.to_f64() / 500.0
+    let root = (hit / turns * (m.gain.to_f64() / turns).pow(4.0)).pow(0.2)
+    let speed = if exponent == 1.0 { root } else { root.pow(exponent) }
+    .Value((if benefit < 0.1 { 0.1 } else { benefit }) * speed)
+}
+
+priv fn pool_damage(g: Game, a: Side, opponent: Option<view Side>, m: Move) -> i64 {
+    if opponent is .Some(d) { return damage(g, a, d, m) }
+    neutral(g.data.pokemon[a.fighter.species], m).to_i64()
+}
+
+// Reset rewrites the DPE of a selected move. For other moves the DPE includes stat changes.
+priv fn charged_item(g: Game, a: Side, opponent: Option<view Side>, index: u64, position: u64) -> UsageItem {
+    let m = g.data.moves[index]
+    let split = a.fighter.charged_pool.len()
+    let extra = position >= split
+    for i in 0..a.fighter.count {
+        if index != a.fighter.charged[i] || extra != (a.fighter.slot_positions[i] == 2) { continue }
+        // A custom extra can duplicate a pool move. Only the selected copy has plain DPE.
+        let selected = true
+        if extra {
+            for j in 0..(position - split) {
+                if a.fighter.extra_pool[j] == index { selected = false; break }
+            }
+        } else {
+            for j in 0..position {
+                if a.fighter.charged_pool[j] == index { selected = false; break }
+            }
+        }
+        if selected {
+            let hit = a.active.charged_damage[i].to_f64()
+            return UsageItem { index, position, damage: hit, dpe: a.active.dpe[i], raw: charged_weight(m, hit, a.active.marked[i]) }
+        }
+    }
+    let hit = pool_damage(g, a, opponent, m)
+    let dpe = if m.energy > 0 { buffed_dpe(g, m, hit) } else { 0.0 }
+    UsageItem { index, position, damage: hit.to_f64(), dpe, raw: charged_weight(m, hit.to_f64(), false) }
+}
+
+priv fn usage_pools(g: Game, a: Side, opponent: Option<view Side>, mut fast: Vec<UsageItem>, mut charged: Vec<UsageItem>) fails { Invalid } {
+    let p = a.fighter
+    for index in p.charged_pool {
+        charged.push(charged_item(g, a, opponent, index, charged.len()))
+    }
+    for index in p.extra_pool {
+        charged.push(charged_item(g, a, opponent, index, charged.len()))
+    }
+    if charged.is_empty() { fail Invalid { reason: "no charged moves" } }
+    charged.sort_by { x, y =>
+        if x.dpe > y.dpe || (!x.dpe.is_nan() && y.dpe.is_nan()) { .Less }
+        else if x.dpe < y.dpe || (x.dpe.is_nan() && !y.dpe.is_nan()) { .Greater }
+        else { .Equal }
+    }
+    let highest = charged[0].dpe
+    for i in 1..charged.len() {
+        let j = i
+        while j > 0 && raw_before(charged[j].raw, charged[j - 1].raw) {
+            charged.swap(j, j - 1)
+            j -= 1
+        }
+    }
+    for i in 1..charged.len() {
+        let m = g.data.moves[charged[i].index]
+        for j in 0..i {
+            let prior = g.data.moves[charged[j].index]
+            if move_type(g, p, m) == move_type(g, p, prior) && m.energy >= prior.energy &&
+                charged[j].dpe > 0.0 && charged[i].dpe / charged[j].dpe < 1.3 {
+                if charged[i].raw is .Value(x) { charged[i].raw = .Value(x * 0.5) }
+                break
+            }
+        }
+    }
+    let yawn = g.data.moves[g.move_index("YAWN")?]
+    let top = g.data.moves[charged[0].index]
+    let power = charged[0].damage
+    let baseline = if top.energy > 0 { calculate_cycle_dpt(yawn, 1.0, top, power) } else { 0.0 }
+    let exponent = if highest - 1.0 < 1.0 { 1.0 } else { highest - 1.0 }
+    for index in p.fast_pool {
+        let m = g.data.moves[index]
+        let hit = if index == p.fast { a.active.fast_damage.to_f64() } else { pool_damage(g, a, opponent, m).to_f64() }
+        let raw = fast_weight(m, hit, top, power, baseline, exponent, p.fast_pool.len() == 1)
+        fast.push(UsageItem { index, position: fast.len(), damage: hit, raw })
+    }
+}
+
+priv fn collect_usage(g: Game, a: Side, opponent: Option<view Side>, weight: f64, mut dst: MoveUsage) fails { Invalid } {
+    dst.fast.clear()
+    dst.charged.clear()
+    dst.extra.clear()
+    let fast: Vec<UsageItem> = []
+    let charged: Vec<UsageItem> = []
+    usage_pools(g, a, opponent, mut fast, mut charged)?
+    let charges = usage_total(charged)
+    let quick = usage_total(fast)
+    for item in charged {
+        let entry = MoveUse { id: g.data.moves[item.index].id.clone(), uses: share(charges, item.raw, weight) }
+        if a.fighter.charged_pool.contains(item.index) { dst.charged.push(move entry) }
+        else { dst.extra.push(move entry) }
+    }
+    for item in fast {
+        dst.fast.push(MoveUse { id: g.data.moves[item.index].id.clone(), uses: share(quick, item.raw, weight) })
+    }
+    sort_move_uses(mut dst.fast)
+    sort_move_uses(mut dst.charged)
+    sort_move_uses(mut dst.extra)
+}
+
+pub fn generate_battle_usage(g: Game, p: Side, opponent: Side, weight_modifier: f64) -> MoveUsage fails { Invalid } {
+    let a = p.clone()
+    reset_active(g, mut a, opponent)
+    let dst = MoveUsage {}
+    collect_usage(g, a, .Some(opponent), weight_modifier, mut dst)?
+    move dst
+}
+
+priv fn fighter_usage(g: Game, mut a: Side, opponent: Option<view Fighter>, weight: f64, mut dst: MoveUsage) fails { Invalid } {
+    if opponent is .Some(other) {
+        let d = side(other, 0, 0)
+        reset_active(g, mut a, d)
+        collect_usage(g, a, .Some(d), weight, mut dst)?
+    } else {
+        reset_neutral(g, mut a)
+        collect_usage(g, a, .None, weight, mut dst)?
+    }
+}
+
+pub fn generate_move_usage_into(g: Game, p: Fighter, opponent: Option<view Fighter>, weight_modifier: f64, mut dst: MoveUsage) fails { Invalid } {
+    let a = side(p, 0, 0)
+    fighter_usage(g, mut a, opponent, weight_modifier, mut dst)?
+}
+
+pub fn generate_move_usage(g: Game, p: Fighter, opponent: Option<view Fighter>, weight_modifier: f64) -> MoveUsage fails { Invalid } {
+    let dst = MoveUsage {}
+    generate_move_usage_into(g, p, opponent, weight_modifier, mut dst)?
+    move dst
+}
+
+pub fn auto_select_moves(g: Game, mut p: Fighter, count: u64, opponent: Option<view Fighter>) fails { Invalid } {
+    let a = side(p, 0, 0)
+    let usage = MoveUsage {}
+    fighter_usage(g, mut a, opponent, 1.0, mut usage)?
+    if usage.fast.is_empty() || usage.charged.is_empty() { fail Invalid { reason: "no move usage" } }
+    if p.count > 0 {
+        p.pre_auto_best = .Some(p.charged[a.active.best])
+        p.pre_auto_fastest = .Some(p.charged[a.active.fastest])
+    }
+    select_move(g, mut p, .Fast, usage.fast[0].id, 0, false)?
+    select_move(g, mut p, .Charged, usage.charged[0].id, 0, false)?
+    if g.data.pokemon[p.original].id == "smeargle" {
+        select_move(g, mut p, .Charged, "none", 1, false)?
+    } else if usage.charged.len() > 1 && count > 1 {
+        select_move(g, mut p, .Charged, usage.charged[1].id, 1, false)?
+        if usage.has_extra() { select_extra_move(g, mut p, usage.extra[0].id)? }
+    }
+}
+
+priv fn unique_moves(pool: [u64]) -> bool {
+    for i in 0..pool.len() {
+        for j in 0..i {
+            if pool[i] == pool[j] { return false }
+        }
+    }
+    true
+}
+
+pub fn has_unique_pool_ids(p: Fighter) -> bool {
+    for m in p.extra_pool {
+        if p.charged_pool.contains(m) { return false }
+    }
+    unique_moves(p.fast_pool) && unique_moves(p.charged_pool) && unique_moves(p.extra_pool)
+}
+
+// Append one cell in pool order. The ranking loop calls this only for unique move IDs.
+pub fn generate_aligned_usage(g: Game, p: Side, opponent: Side, weight: f64, mut aligned: Vec<f64>) fails { Invalid } {
+    let a = p.clone()
+    reset_active(g, mut a, opponent)
+    let fast: Vec<UsageItem> = Vec.with_capacity(p.fighter.fast_pool.len())
+    let charged: Vec<UsageItem> = Vec.with_capacity(p.fighter.charged_pool.len() + p.fighter.extra_pool.len())
+    usage_pools(g, a, .Some(opponent), mut fast, mut charged)?
+    let quick = usage_total(fast)
+    let charges = usage_total(charged)
+    for item in fast { aligned.push(share(quick, item.raw, weight) ?? std.f64.NAN) }
+    let offset = aligned.len()
+    for item in charged { aligned.push(0.0) }
+    for item in charged {
+        aligned[offset + item.position] = share(charges, item.raw, weight) ?? std.f64.NAN
+    }
+}

@@ -26,7 +26,7 @@ test "invalid moves do not partially commit a turn or a moveset" {
         assert a.fast == first
         let b = Battle { sides: [side(a, 0, 0), side(a, 0, 0)] }
         assert (try step(g, mut b, [0, 1], [false, false])).is_err()
-        assert b.turn == 0 && b.sides[0].remaining == 0
+        assert b.turn == 0 && b.sides[0].cooldown == 0
         b.sides[0].start_hp(0.0)
         assert b.sides[0].hp == 1
     }
@@ -62,8 +62,8 @@ test "equal attack keeps both charged moves valid" {
     }
 }
 
-test "read text dex values and reject invalid fast moves" {
-    let text = r#"{"pokemon":[{"speciesId":"test","speciesName":"Test","dex":"123","types":["water","none"],"baseStats":{"atk":99,"def":90,"hp":87},"fastMoves":["TEST"],"chargedMoves":[]}],"moves":[{"moveId":"TEST","type":"water","power":5,"energyGain":8,"energy":0,"cooldown":1000}]}"#
+test "read numeric dex values and reject invalid fast moves" {
+    let text = r#"{"settings":{"maxBuffStages":4,"buffDivisor":4},"pokemon":[{"speciesId":"test","speciesName":"Test","dex":123,"types":["water","none"],"baseStats":{"atk":99,"def":90,"hp":87},"fastMoves":["TEST"],"chargedMoves":[]}],"moves":[{"moveId":"TEST","type":"water","power":5,"energyGain":8,"energy":0,"cooldown":1000}]}"#
     let g = parse("\u{feff}$text")?
     assert g.data.pokemon[0].dex() == 123
     let zero_cooldown: Option<Game> = try parse(text.replace("1000", "0"))

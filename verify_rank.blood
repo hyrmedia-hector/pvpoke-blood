@@ -1,0 +1,51 @@
+namespace pvpoke_cli.verify_rank
+
+// Use the Mega Cup rules for the custom run in the Rust API test.
+priv fn config(g: pvpoke.Game, data: str, cup: str, cp: i64) -> pvpoke.Config needs { std.sys.Fs } fails { pvpoke.Invalid } {
+    if cup != "custom" { return pvpoke.sources_config(g, cup, cp, data)? }
+    let rules = g.cup("mega")?
+    rules.name = "custom"
+    let all = pvpoke.overall_file(data, "all", cp)?
+    let mega = pvpoke.overall_file(data, "mega", cp)?
+    pvpoke.custom_config(rules, cp, all, mega, [])
+}
+
+priv fn write_rows(out: str, cup: str, cp: i64, category: str, rows: Vec<pvpoke.Row>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(out, pvpoke.ranking_path(cup, category, cp))
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? out.clone())?
+    std.sys.write_text(path, std.json.encode(rows))?
+}
+
+priv fn verify(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { pvpoke.Invalid, std.sys.IoError, std.Malformed, std.json.Bad } {
+    if args.len() < 3 { fail pvpoke.Invalid { reason: "usage: verify_rank <data> <output> <cup/cp>..." } }
+    let g = pvpoke.load(std.path.join(args[0], "gamemaster.json"))?
+    for i in 2..args.len() {
+        let parts = args[i].split("/")
+        if parts.len() != 2 || parts[0].is_empty() || parts[0] == "." || parts[0] == ".." {
+            fail pvpoke.Invalid { reason: "expected cup/cp, got ${args[i]}" }
+        }
+        let cup = parts[0]
+        let cp = std.num.parse_i64(parts[1]) ?? fail pvpoke.Invalid { reason: "invalid CP in ${args[i]}" }
+        let cfg = config(g, args[0], cup, cp)?
+        let run = pvpoke.run_pipeline(g, cfg, pvpoke.RunOptions {})?
+        for sc in run.result.scenarios {
+            if sc.slug.contains("/") || sc.slug == "." || sc.slug == ".." {
+                fail pvpoke.Invalid { reason: "invalid scenario name ${sc.slug}" }
+            }
+            write_rows(args[1], cup, cp, sc.slug, sc.entries)?
+        }
+        write_rows(args[1], cup, cp, "overall", run.overall.overall)?
+        write_rows(args[1], cup, cp, "consistency", run.overall.consistency)?
+        std.sys.Stdio.write_out("$cup/$cp: ${run.overall.overall.len()} species, ${run.result.real_cells} battles\n")?
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        verify(std.os.args()) catch {
+            pvpoke.Invalid { reason } => { std.sys.Stdio.eprintln(reason); return 1 },
+            _ => ?
+        }
+        0
+    }
+}

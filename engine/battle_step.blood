@@ -1,0 +1,206 @@
+namespace pvpoke
+
+pub fn scenario_energy(g: Game, p: Fighter, o: Fighter, energy: [i64; 2]) -> [i64; 2] {
+    let first = g.data.moves[p.fast]
+    let count = std.num.max(1, energy[0] * 500 / first.cooldown)
+    let left = if energy[0] == 0 { 0i64 } else { std.num.min(100, first.gain * count) }
+    let right = if energy[1] == 0 { 0i64 } else { std.num.min(100, g.data.moves[o.fast].gain * count) }
+    [left, right]
+}
+
+priv fn charged_move_of(g: Game, p: Side, c: ChargedMove) -> Option<u64> {
+    match c {
+        .Slot(i) => p.fighter.charged_slot(i),
+        .Gulp(kind) => {
+            let .Some(index) = g.moves.lookup(kind.move_id()) else { return .None }
+            if p.fighter.extra_pool.contains(index) { .Some(index) } else { .None }
+        },
+    }
+}
+
+priv fn new_action(mut b: Battle, kind: ActionKind, actor: u64, priority: i64) -> u64 {
+    let index = b.actions.len()
+    b.actions.push(Action { kind, actor, priority, turn: b.turns })
+    index
+}
+
+priv fn start_turn(mut b: Battle) -> bool {
+    b.round_charged_move_used = 0
+    b.round_shield_used = false
+    b.round_form_animation = false
+    let fresh = b.turns > b.last_processed_turn
+    if fresh { b.turn_actions.clear() }
+    for i in 0..2u64 {
+        b.sides[i].turn = b.turns
+        b.sides[i].cooldown = std.num.max(0, b.sides[i].cooldown - 500)
+        b.sides[i].charged_moves_only = false
+        if fresh { b.sides[i].has_acted = false }
+        b.sides[i].queued_fast_moves = 0
+    }
+    if b.shared_slot() {
+        b.sides[1].cooldown = std.num.max(0, b.sides[1].cooldown - 500)
+        b.sides[0].cooldown = b.sides[1].cooldown
+    }
+    for ai in b.queued {
+        let action = b.actions[ai]
+        if action.kind is .Fast { b.sides[action.actor].queued_fast_moves += 1 }
+    }
+    fresh
+}
+
+priv fn choose_action(g: Game, mut b: Battle, i: u64) -> i64 {
+    if b.policy.is_some() {
+        if override_action(b, i, g) is .Some(slot) { return slot.to_i64() + 1 }
+    }
+    let choice = if b.decision_method == .Random {
+        decide_random_action(g, mut b, i)
+    } else { decide_pair(g, mut b.sides, i) }
+    if choice <= 0 { return choice }
+    let slot = choice.to_u64() - 1
+    b.sides[i].fighter.slot_positions[slot].to_i64() + 1
+}
+
+// Both decisions read the cooldowns from the start of the turn.
+priv fn decide_turn(g: Game, mut b: Battle, manual: Option<[i64; 2]>) {
+    let cooldowns = [b.sides[0].cooldown, b.sides[1].cooldown]
+    for i in 0..2u64 {
+        if i == 0 && b.shared_slot() { continue }
+        if cooldowns[i] != 0 || b.sides[i].has_acted { continue }
+        b.sides[i].has_acted = true
+        let choice = if manual is .Some(input) { input[i] } else { choose_action(g, mut b, i) }
+        if choice < 0 { continue }
+        let priority = b.sides[i].priority
+        let kind = ActionKind.Fast
+        if choice > 0 {
+            priority += 10
+            if b.sides[i].fighter.stats.atk > b.sides[1 - i].fighter.stats.atk { priority += 1 }
+            kind = .Charged(.Slot(choice.to_u64() - 1))
+        }
+        let ai = new_action(mut b, kind, i, priority)
+        if b.charged_last_turn || b.sides[i].hp <= 0 || b.sides[1 - i].hp <= 0 { continue }
+        if choice == 0 {
+            if b.sides[i].charged_moves_only { continue }
+            cooldowns[i] += g.data.moves[b.sides[i].fighter.fast].cooldown
+            if b.observe { tap_event(g, mut b, i) }
+            b.sides[i].queued_fast_moves += 1
+        } else { cooldowns[i] += 500 }
+        b.queued.push(ai)
+    }
+    // A shared list entry acts at index 1. The second cooldown write
+    // restores its value from the start of the turn.
+    if b.shared_slot() { cooldowns[1] = cooldowns[0] }
+    b.sides[0].cooldown = cooldowns[0]
+    b.sides[1].cooldown = cooldowns[1]
+}
+
+priv fn take_due_actions(g: Game, mut b: Battle) {
+    let keep: u64 = 0
+    for i in 0..b.queued.len() {
+        let ai = b.queued[i]
+        let action = b.actions[ai]
+        let since = b.turns - action.turn
+        let due = match action.kind {
+            .Fast => since * 500 >= g.data.moves[b.sides[action.actor].fighter.fast].cooldown - 500 ||
+                (b.charged_last_turn && since > 0),
+            .Charged(_) => since >= 0,
+            .Switch(_) => {
+                if b.charged_last_turn { b.actions[ai].priority -= 40 }
+                true
+            },
+        }
+        if due {
+            b.turn_actions.push(ai)
+        } else {
+            b.queued[keep] = ai
+            keep += 1
+        }
+    }
+    b.queued.truncate(keep)
+}
+
+// Preserve insertion order for actions with equal priority.
+priv fn sort_turn_actions(mut b: Battle) {
+    for i in 1..b.turn_actions.len() {
+        let ai = b.turn_actions[i]
+        let j = i
+        while j > 0 && b.actions[ai].priority > b.actions[b.turn_actions[j - 1]].priority {
+            b.turn_actions[j] = b.turn_actions[j - 1]
+            j -= 1
+        }
+        b.turn_actions[j] = ai
+    }
+}
+
+priv fn validate(g: Game, mut b: Battle, ai: u64) fails { Invalid } {
+    let i = b.actions[ai].actor
+    let fainted = b.sides[i].hp < 1 && b.sides[i].fainted_by_charged
+    match b.actions[ai].kind {
+        .Fast => b.actions[ai].valid = b.sides[1 - i].hp >= 1 && !fainted,
+        .Charged(c) => {
+            let selected = charged_move_of(g, b.sides[i], c)
+            if selected is .Some(index) {
+                if b.sides[i].energy >= g.data.moves[index].energy { b.actions[ai].valid = true }
+                if b.use_priority && fainted && !g.data.moves[index].ignores_faint { b.actions[ai].valid = false }
+            } else if b.use_priority && fainted { fail Invalid { reason: "battle: charged action refers to a missing move" } }
+        },
+        .Switch(_) => {
+            let timer = b.players[i].switch_timer
+            if (b.sides[i].cooldown == 0 && timer == 0) || b.sides[i].hp < 1 { b.actions[ai].valid = true }
+        },
+    }
+}
+
+priv fn advance_time(mut b: Battle) {
+    if b.round_charged_move_used == 0 {
+        b.time += 500
+        b.display_time += 500
+    } else if b.round_shield_used {
+        b.time += 10000 * (b.round_charged_move_used - 1)
+    } else { b.time += 10000 }
+    b.duration = b.time
+    b.last_processed_turn = b.turns
+    b.turn = b.turns
+    b.turns += 1
+}
+
+priv fn resolve_turn<O: Observer>(g: Game, mut b: Battle, shields: Option<[bool; 2]>, mut obs: O, mut cursor: u64) -> bool fails { Invalid } {
+    let charged = false
+    b.action_index = 0
+    while b.action_index < b.turn_actions.len() {
+        let ai = b.turn_actions[b.action_index]
+        b.action_index += 1
+        let actor = b.actions[ai].actor
+        let kind = b.actions[ai].kind
+        if kind is .Charged(_) { charged = true }
+        validate(g, mut b, ai)?
+        if b.observe { send_events(b, mut obs, mut cursor) }
+        obs.action(b.actions[ai])
+        if !b.actions[ai].valid || b.actions[ai].processed { continue }
+        b.actions[ai].processed = true
+        let force: Option<bool> = if shields is .Some(input) { .Some(input[1 - actor]) } else { .None }
+        use_move_shielded(g, mut b, actor, kind, force)?
+        if b.shared_slot() { b.sides[0] = b.sides[1].clone() }
+        if kind is .Charged(_) { b.round_charged_move_used += 1 }
+    }
+    charged
+}
+
+priv fn run_turn<O: Observer>(g: Game, mut b: Battle, manual: Option<[i64; 2]>, shields: Option<[bool; 2]>, mut obs: O) fails { Invalid } {
+    let cursor = b.events.len()
+    if start_turn(mut b) { decide_turn(g, mut b, manual) }
+    take_due_actions(g, mut b)
+    sort_turn_actions(mut b)
+    let charged = resolve_turn(g, mut b, shields, mut obs, mut cursor)?
+    b.charged_last_turn = charged
+    b.turn_actions.clear()
+    advance_time(mut b)
+    if b.observe {
+        push_turn_events(g, mut b)
+        send_events(b, mut obs, mut cursor)
+    }
+    for i in 0..2u64 {
+        if b.sides[i].hp <= 0 && b.turns_to_win[i] == 0 { b.turns_to_win[i] = b.turns }
+        if b.round_charged_move_used > 0 || b.round_form_animation { b.sides[i].cooldown = 500 }
+    }
+    obs.step(b.turn, b.duration, b.sides[0], b.sides[1])
+}

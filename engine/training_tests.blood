@@ -1,0 +1,337 @@
+namespace pvpoke
+
+priv fn invalid_level_file(text: str) -> bool {
+    let result: Option<Vec<Archetype>> = try parse_archetypes(text)
+    result.is_none()
+}
+
+test "training difficulty formats and unknown strategies" {
+    let a = parse_archetypes(r#"[{"level":3,"name":"Champion","strategies":["NEW_IDEA","WAIT_CLOCK"]}]"#)?
+    assert a.len() == 1 && a[0].level == 3 && a[0].has(.WaitClock)
+    assert a[0].strategies.len() == 1
+    assert invalid_level_file("[]")
+    assert invalid_level_file(r#"[{"name":"x","newField":1}]"#)
+    assert invalid_level_file("[{}] []")
+    assert invalid_level_file(r#"[{"reactionTime":2147483648}]"#)
+}
+
+test "training rounds half toward positive infinity" {
+    assert round_half_up(2.5) == 3.0 && round_half_up(-2.5) == -2.0
+    assert round_half_up(-0.5) == 0.0 && round_half_up(1.4) == 1.0
+    assert round_half_up(-1.6) == -2.0 && round_half_up(0.0) == 0.0
+}
+
+test "training switch weights favor hard counters during a lock" {
+    assert switch_weight(300.0, false) == 4.0
+    assert switch_weight(700.0, true) == 410.0
+    assert switch_weight(700.0, false) == 81.0
+    assert switch_weight(50.0, false) == 1.0
+}
+
+priv fn bench_option(name: u64, weight: f64) -> Weighted<u64> { Weighted { name, weight } }
+
+test "training switch protection uses a strict threshold and stable ties" {
+    let choices: Vec<Weighted<u64>> = [bench_option(0, 2.0), bench_option(1, 9.0), bench_option(2, 1.0)]
+    protect_switch_options(mut choices)
+    assert choices.len() == 2 && choices[0].name == 1 && choices[1].name == 2
+    choices = [bench_option(0, 2.0), bench_option(1, 8.0), bench_option(2, 2.0)]
+    protect_switch_options(mut choices)
+    assert choices.len() == 3 && choices[0].name == 1 && choices[1].name == 0 && choices[2].name == 2
+}
+
+priv fn ai_team(g: Game, ids: [str]) -> Vec<Fighter> fails { Invalid } {
+    let team: Vec<Fighter> = []
+    for id in ids { team.push(fighter(g, id, 1500, 50.0, true)?) }
+    move team
+}
+
+priv fn training_fixture(g: Game, seed: u64) -> (RealTimeBattle, AiBattle) fails { Invalid } {
+    let left = ai_team(g, ["medicham", "registeel", "lanturn"])?
+    let right = ai_team(g, ["azumarill", "skarmory", "swampert"])?
+    let pair = training_teams(left, right)?
+    pair.1.seed = seed
+    move pair
+}
+
+@derive(Copy)
+priv struct TrainingObserver {
+    calls: u64 = 0,
+    steps: i64 = 0,
+    draws: u32 = 0,
+    evaluations: u64 = 0,
+    switches: u64 = 0,
+    shields: u64 = 0,
+}
+
+impl AiObserver for TrainingObserver {
+    fn call(mut obs: TrainingObserver, event: AiCall, draws: u32, b: RealTimeBattle, ais: [Ai; 2]) {
+        obs.calls += 1
+        obs.draws += draws
+        assert ai_draws(b) >= obs.draws
+        match event {
+            .Evaluate(k) => {
+                obs.evaluations += 1
+                assert ais[k].current.is_some() && draws > 0
+            },
+            .Action { turn, .. } => assert turn == b.battle.turns,
+            .Switch { side, team_index } => {
+                obs.switches += 1
+                assert team_index < b.battle.players[side].team.len()
+            },
+            .Shield { .. } => {
+                obs.shields += 1
+                assert draws >= 3
+            }
+        }
+    }
+    fn step(mut obs: TrainingObserver, b: RealTimeBattle, ais: [Ai; 2]) {
+        assert b.now() == obs.steps * 500
+        assert ais[0].scenarios.is_some() && ais[1].scenarios.is_some()
+        obs.steps += 1
+    }
+}
+
+test "training observers see every step and all four decisions" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let pair = training_fixture(g, 9)?
+        let observed = run_ai_battle_observed(g, mut pair.0, standard_archetypes(), pair.1, TrainingObserver {})?
+        let obs = observed.1
+        assert obs.steps == 444 && obs.evaluations > 4 && obs.shields > 0 && obs.switches > 0
+        assert obs.calls > obs.evaluations + obs.shields + obs.switches
+        let replay = training_fixture(g, 9)?
+        let result = run_ai_battle(g, mut replay.0, standard_archetypes(), replay.1)?
+        assert observed.0 == result
+        assert result.winner == .Some(0) && result.result == .Some(.Win)
+        for k in 0..2u64 {
+            assert result.faints[k].len() + result.remaining[k] == 3
+            for n in 0..3u64 { assert result.hp[k][n] <= result.max_hp[k][n] }
+        }
+    }
+}
+
+test "training rejects invalid battles, unknown levels, a used battle and time overruns" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let pair = training_fixture(g, 1)?
+        let b = move pair.0
+        let spec = move pair.1
+        let levels = standard_archetypes()
+        assert levels.len() == 4 && levels[3].name == "Champion"
+        assert levels[3].has(.WaitClock) && levels[3].has(.BadDecisionProtection)
+        assert !levels[0].has(.SwitchBasic) && levels[1].has(.SwitchBasic)
+        spec.priority = 2
+        assert (try run_ai_battle(g, mut b, levels, spec)).is_err()
+        spec.priority = 0
+        spec.levels = [3, 4]
+        assert (try run_ai_battle(g, mut b, levels, spec)).is_err()
+        spec.levels = [3, 3]
+        spec.teams[1] = []
+        assert (try run_ai_battle(g, mut b, levels, spec)).is_err()
+        spec.teams[1] = [0, 1, 2]
+        assert (try run_ai_battle(g, mut b, levels, spec)).is_err()
+        spec.teams[1] = [3, 4, 5]
+        spec.max_time = 20000
+        let .Err(error) = try run_ai_battle(g, mut b, levels, spec) else { assert false; return }
+        assert error.reason.contains("time cap")
+        let .Err(reuse) = try run_ai_battle(g, mut b, levels, spec) else { assert false; return }
+        assert reuse.reason.contains("not new")
+    }
+}
+
+priv fn combat_state(p: Side) -> [i64; 4] { [p.hp, p.energy, p.cooldown, p.shields] }
+
+test "training scenarios keep the live state and weight each shield pair" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let pair = training_fixture(g, 3)?
+        let b = move pair.0
+        let run = AiBattleRun.start(g, mut b, standard_archetypes(), pair.1, NoAiObserver {})?
+        let .Some(initial) = run.ais.ai[0].scenarios else { assert false; return }
+        assert initial.get(.BothBait).min_shields == 2 && initial.get(.Farm).min_shields == 3
+        assert std.json.encode(initial.get(.NoBait).matchups) == "[392,303,214,416,327,238,762,465,376]"
+        for _ in 0..30 { assert run.step(g, mut b)? }
+        let p = b.battle.slot(0)
+        let o = b.battle.slot(1)
+        let before = [combat_state(b.pk[p]), combat_state(b.pk[o])]
+        let s = run.ais.ai[0].run_scenario(g, mut b, .NoBait, p, o)?
+        let weight: [i64; 3] = [4, 4, 1]
+        let total: i64 = 0
+        let score: i64 = 0
+        let k: u64 = 0
+        for i in 0..=b.pk[p].shields.to_u64() {
+            for j in 0..=b.pk[o].shields.to_u64() {
+                total += weight[i] * weight[j]
+                score += weight[i] * weight[j] * s.matchups[k]
+                k += 1
+            }
+        }
+        assert k == s.matchups.len() && s.average == score.to_f64() / total.to_f64()
+        assert before[0] == combat_state(b.pk[p]) && before[1] == combat_state(b.pk[o])
+        assert b.pk[p].index == 0 && b.pk[o].index == 1
+        assert b.battle.venues.get(p) == .Scenario(0)
+        b.pk[o].shields = 3
+        assert (try run.ais.ai[0].run_scenario(g, mut b, .NoBait, p, o)).is_err()
+    }
+}
+
+test "training potential damage includes negative stacks and values above i32" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = side(fighter(g, "medicham", 1500, 50.0, true)?, 0, 0)
+        let d = side(fighter(g, "azumarill", 1500, 50.0, true)?, 0, 0)
+        let energies: [i64; 5] = [-1, 0, 35, 70, 100]
+        for energy in energies {
+            let once: i64 = 0
+            let stack: i64 = -9999
+            for i in 0..a.fighter.count {
+                let m = g.data.moves[a.fighter.charged[i]]
+                let hit = damage(g, a, d, m)
+                if energy >= m.energy { once = std.num.max(once, hit) }
+                let n = if energy < 0 { -1 } else { energy / m.energy }
+                stack = std.num.max(stack, n * hit)
+            }
+            assert calculate_potential_damage(g, a, d, energy, false)? == once
+            assert calculate_potential_damage(g, a, d, energy, true)? == stack
+        }
+        let water = side(fighter(g, "swampert", 1500, 50.0, true)?, 0, 0)
+        let steel = side(fighter(g, "registeel", 1500, 50.0, true)?, 0, 0)
+        let big = calculate_potential_damage(g, water, steel, 2147483647, true)?
+        let best: i64 = 0
+        for i in 0..water.fighter.count {
+            let m = g.data.moves[water.fighter.charged[i]]
+            best = std.num.max(best, (2147483647 / m.energy) * damage(g, water, steel, m))
+        }
+        assert big > 2147483647 && big == best
+    }
+}
+
+test "training strategy flags and evaluation order" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let pair = training_fixture(g, 5)?
+        let b = move pair.0
+        let levels = standard_archetypes()
+        let run = AiBattleRun.start(g, mut b, levels, pair.1, NoAiObserver {})?
+        let i = b.battle.slot(0)
+        let ai = run.ais.ai[0].clone()
+        let before = b.pk[i].bait_shields
+        ai.process_strategy(mut b, .Farm)
+        assert b.pk[i].bait_shields == before && b.pk[i].farm_energy
+        ai.process_strategy(mut b, .BaitShields)
+        assert b.pk[i].bait_shields == 1 && !b.pk[i].farm_energy
+        ai.process_strategy(mut b, .Default)
+        assert b.pk[i].bait_shields == 0 && !b.pk[i].farm_energy
+        ai.process_strategy(mut b, .SwitchFarm)
+        assert b.pk[i].bait_shields == 0 && b.pk[i].farm_energy
+        assert ai.previous == .Some(.Default) && ai.current == .Some(.SwitchFarm)
+        let fresh = Ai.new(0, 3, levels)?
+        assert (try fresh.decide_action(g, mut b, 1)).is_err()
+    }
+}
+
+priv fn busted_pair(g: Game, stages: [i64; 2]) -> RealTimeBattle fails { Invalid } {
+    let pair = training_teams(ai_team(g, ["mimikyu"])?, ai_team(g, ["swampert"])?)?
+    let b = move pair.0
+    b.battle.set_up_simulated_players([Player.new(0), Player.new(1)], 2)?
+    b.battle.slots = [.Some(0), .Some(1)]
+    for p in mut b.pk { p.shields = 1 }
+    change_form(g, mut b.pk[0], "mimikyu_busted")?
+    b.pk[0].attack = stages[0]
+    b.pk[0].defense = stages[1]
+    move b
+}
+
+test "training counts native form stages once and caps the next reset" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let plain = g.clone()
+        let index = plain.find("mimikyu_busted")?
+        plain.data.pokemon[index].native_stat_buffs = [0, 0]
+        let ai = Ai.new(0, 3, standard_archetypes())?
+        let cases: [[i64; 2]; 4] = [[0,-1], [2,-4], [-4,4], [1,0]]
+        let kinds: [ScenarioKind; 4] = [.BothBait, .NeitherBait, .NoBait, .Farm]
+        for stages in cases {
+            let b = busted_pair(g, stages)?
+            let control = busted_pair(plain, stages)?
+            for kind in kinds {
+                let result = ai.run_scenario(g, mut b, kind, 0, 1)?
+                let expected = ai.run_scenario(plain, mut control, kind, 0, 1)?
+                assert result.matchups == expected.matchups && result.average == expected.average
+                assert result.min_shields == expected.min_shields
+                assert b.pk[0].fighter.species == index && b.pk[0].attack == stages[0] && b.pk[0].defense == stages[1]
+            }
+            reset_side(g, mut b.pk[0], false)?
+            assert b.pk[0].fighter.species == g.find("mimikyu")?
+            assert b.pk[0].attack.abs() <= 4 && b.pk[0].defense.abs() <= 4
+        }
+    }
+}
+
+// Reference results for the same teams, difficulty levels, priorities and seeds.
+test "training seeded results include switches, faint order, both clocks and random draws" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let standard = ai_team(g, ["medicham", "registeel", "lanturn"])?
+        let special = ai_team(g, ["mimikyu", "aegislash_shield", "morpeko_full_belly"])?
+        let meteor = ai_team(g, ["minior_core", "cramorant", "lanturn"])?
+        let right = ai_team(g, ["azumarill", "skarmory", "swampert"])?
+        let levels: [[u64; 2]; 6] = [[3,3], [0,1], [1,2], [2,3], [3,3], [3,3]]
+        let seeds: [u64; 6] = [9, 3, 128, 753, 9, 123456]
+        let priorities: [u64; 6] = [0, 1, 0, 1, 1, 0]
+        let expected: Vec<AiBattleResult> = [
+            AiBattleResult {
+                winner: .Some(0), result: .Some(.Win), remaining: [2, 0],
+                hp: [[76, 19, 0], [0, 0, 0]], max_hp: [[141, 129, 194], [191, 121, 136]],
+                shields_used: [2, 2], shields_left: [0, 0], switches: [4, 4], faints: [[2], [1, 0, 2]],
+                turns: 136, duration: 168500, time: 221500, draws: 189,
+            },
+            AiBattleResult {
+                winner: .Some(0), result: .Some(.Win), remaining: [1, 0],
+                hp: [[0, 103, 0], [0, 0, 0]], max_hp: [[141, 129, 194], [191, 121, 136]],
+                shields_used: [2, 1], shields_left: [0, 1], switches: [2, 4], faints: [[0, 2], [1, 2, 0]],
+                turns: 125, duration: 153000, time: 216500, draws: 169,
+            },
+            AiBattleResult {
+                winner: .Some(1), result: .Some(.Loss), remaining: [0, 1],
+                hp: [[0, 0, 0], [6, 0, 0]], max_hp: [[141, 129, 194], [191, 121, 136]],
+                shields_used: [1, 2], shields_left: [1, 0], switches: [6, 5], faints: [[2, 1, 0], [1, 2]],
+                turns: 144, duration: 172500, time: 236500, draws: 147,
+            },
+            AiBattleResult {
+                winner: .Some(0), result: .Some(.Win), remaining: [1, 0],
+                hp: [[50, 0, 0], [0, 0, 0]], max_hp: [[141, 129, 194], [191, 121, 136]],
+                shields_used: [2, 2], shields_left: [0, 0], switches: [6, 7], faints: [[2, 1], [0, 2, 1]],
+                turns: 147, duration: 184000, time: 250000, draws: 207,
+            },
+            AiBattleResult {
+                winner: .Some(0), result: .Some(.Win), remaining: [1, 0],
+                hp: [[0, 61, 0], [0, 0, 0]], max_hp: [[107, 139, 118], [191, 121, 136]],
+                shields_used: [2, 2], shields_left: [0, 0], switches: [3, 4], faints: [[0, 2], [2, 1, 0]],
+                turns: 132, duration: 204000, time: 209000, draws: 236,
+            },
+            AiBattleResult {
+                winner: .Some(1), result: .Some(.Loss), remaining: [0, 1],
+                hp: [[0, 0, 0], [29, 0, 0]], max_hp: [[111, 126, 194], [191, 121, 136]],
+                shields_used: [2, 2], shields_left: [0, 0], switches: [5, 5], faints: [[1, 2, 0], [1, 2]],
+                turns: 126, duration: 209000, time: 196000, draws: 214,
+            },
+        ]
+        for i in 0..6u64 {
+            let left = if i == 4 { special } else if i == 5 { meteor } else { standard }
+            let actual = ai_battle(g, left, right, standard_archetypes(), levels[i], seeds[i], priorities[i])?
+            assert actual == expected[i]
+        }
+    }
+}
+
+test "training invalidates the lead damage when the second side resets its form" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let left = ai_team(g, ["annihilape", "skarmory", "trevenant"])?
+        let right = ai_team(g, ["minior_core", "azumarill", "lanturn"])?
+        let result = ai_battle(g, left, right, standard_archetypes(), [1, 2], 264097, 1)?
+        assert result.turns == 109 && result.time == 175000 && result.draws == 1112
+        assert result.remaining[0] == 1 && result.remaining[1] == 0 && result.hp[0][2] == 119
+    }
+}

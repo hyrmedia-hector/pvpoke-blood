@@ -1,0 +1,216 @@
+namespace pvpoke
+
+pub struct MoveGuess {
+    /// Game master move indexes. Each option names a position in this list.
+    pub moves: Vec<u64>,
+    pub options: Vec<Weighted<u64>>,
+}
+
+priv fn no_ai_options() -> Invalid { Invalid { reason: "training: the AI has no option to choose from" } }
+
+pub fn Ai.switch_options(ai: Ai, g: Game, mut b: RealTimeBattle) -> Vec<Weighted<u64>> fails { Invalid } {
+    let poke = b.battle.slot(ai.side)
+    let opponent = b.battle.slot(1 - ai.side)
+    let options: Vec<Weighted<u64>> = []
+    for n in 0..b.battle.players[ai.side].team.len() {
+        let p = b.battle.players[ai.side].team[n]
+        if p == poke || b.pk[p].hp <= 0 { continue }
+        let average = ai.run_scenario(g, mut b, .NoBait, p, opponent)?.average
+        let locked = b.battle.players[b.pk[opponent].index].switch_timer > 10 || b.pk[poke].hp <= 0
+        options.push(Weighted { name: n, weight: switch_weight(average, locked) })
+    }
+    move options
+}
+
+pub fn Ai.decide_switch(ai: Ai, g: Game, mut b: RealTimeBattle) -> u64 fails { Invalid } {
+    let options = ai.switch_options(g, mut b)?
+    if ai.has(.BadDecisionProtection) { protect_switch_options(mut options) }
+    if options.is_empty() { fail no_ai_options() }
+    choose_option(b.battle.random(), options).name
+}
+
+/// Draw the energy estimate once. Insert each affordable move after moves with equal damage.
+pub fn Ai.move_guess(ai: Ai, g: Game, mut b: RealTimeBattle, attacker: u64, defender: u64) -> MoveGuess fails { Invalid } {
+    let range = ai.props.energy_guess_range
+    let offset = (b.battle.random() * (range * 2).to_f64()).floor().to_i64() - range
+    let a = b.pk[attacker]
+    let d = b.pk[defender]
+    check_ai_moves(a)?
+    let minimum: i64 = 100
+    for i in 0..a.fighter.count {
+        minimum = std.num.min(minimum, g.data.moves[a.fighter.charged[i]].energy)
+    }
+    let estimate = std.num.max(a.energy + offset, minimum)
+    let order: Vec<u64> = []
+    for i in 0..a.fighter.count {
+        if g.data.moves[a.fighter.charged[i]].energy > estimate { continue }
+        let j = order.len()
+        order.push(i)
+        while j > 0 && a.active.charged_damage[order[j - 1]] < a.active.charged_damage[i] {
+            order[j] = order[j - 1]
+            j -= 1
+        }
+        order[j] = i
+    }
+    let player = b.battle.players[ai.side]
+    let last = player.remaining_pokemon(b.pk) == 1
+    let moves: Vec<u64> = []
+    let options: Vec<Weighted<u64>> = []
+    for i in 0..order.len() {
+        let index = a.fighter.charged[order[i]]
+        let m = g.data.moves[index]
+        let hit = a.active.charged_damage[order[i]]
+        let weight: f64 = 1.0
+        if i == 0 {
+            if ai_hp_ratio(a) <= 0.25 {
+                weight += 8.0
+                if m.name == "Acid Spray" { weight += 12.0 }
+            }
+            weight += player.shields.to_f64()
+        }
+        if last && hit >= d.hp { weight += 4.0 }
+        if i == 1 && hit < a.active.charged_damage[order[0]] &&
+            m.energy >= g.data.moves[moves[0]].energy && m.name != "Acid Spray" {
+            options[0].weight += 20.0
+        }
+        moves.push(index)
+        options.push(Weighted { name: i, weight })
+    }
+    MoveGuess { moves: move moves, options: move options }
+}
+
+priv fn four_times(a: f64, b: f64) -> bool {
+    if b == 0.0 { a > 0.0 } else { a / b >= 4.0 }
+}
+
+/// Weigh a shield from the guessed move. The move that the attacker selected is private.
+pub fn Ai.shield_options(ai: Ai, g: Game, mut b: RealTimeBattle, attacker: u64, defender: u64) -> [Weighted<bool>; 2] fails { Invalid } {
+    let rating = ai.run_scenario(g, mut b, .NoBait, defender, attacker)?.average
+    let guess = ai.move_guess(g, mut b, attacker, defender)?
+    if guess.options.is_empty() { fail no_ai_options() }
+    let choice = choose_option(b.battle.random(), guess.options).name
+    let player = b.battle.players[ai.side]
+    let remaining = player.remaining_pokemon(b.pk)
+    let a = b.pk[attacker]
+    let d = b.pk[defender]
+    let yes = 4.0 + ((3 - ai.level.to_i64()) * 2).to_f64()
+    let no = yes
+    let hit: i64 = 0
+    for i in 0..a.fighter.count {
+        if a.fighter.charged[i] == guess.moves[choice] { hit = a.active.charged_damage[i]; break }
+    }
+    let hp = std.num.max(d.hp.to_f64(), d.fighter.stats.hp.to_f64() / 2.0)
+    let w = std.num.min(10.0, round_half_up(hit.to_f64() / hp * 10.0))
+    if w >= 5.0 {
+        yes += (w - 3.0) * (player.shields + 1).to_f64()
+    } else {
+        no += (8.0 - w) * 2.0
+    }
+    if w >= 6.0 || hit + a.active.fast_damage * 2 >= d.hp {
+        if remaining > 1 {
+            let pivot = if ai_hp_ratio(d) < 0.35 { 500.0 } else { 400.0 }
+            let factor = if player.switch_timer > 0 { 2.0 } else { 1.0 }
+            yes += round_half_up(((rating - pivot) * factor / 100.0) * w)
+            no += round_half_up(((pivot - rating) * factor / 100.0) * (10.0 - w))
+        } else {
+            yes += w
+            no -= w
+        }
+    }
+    if a.shields_used > 0 && w > 2.0 && !ai.has(.AdvancedShielding) { yes += 4.0 }
+    check_ai_moves(d)?
+    for i in 0..d.fighter.count {
+        let cost = g.data.moves[d.fighter.charged[i]].energy
+        let fast = g.data.moves[d.fighter.fast]
+        let turns = ((cost - d.energy).to_f64() / fast.gain.to_f64()).ceil() * (fast.cooldown.to_f64() / 500.0)
+        if (hit >= a.hp || hit.to_f64() >= d.fighter.stats.hp.to_f64() * 0.8) && turns <= 1.0 && ai.has(.AdvancedShielding) {
+            yes += 4.0
+        }
+    }
+    if remaining > 1 && a.starting_shields >= d.starting_shields && d.shields_used > 0 { yes = round_half_up(yes / 2.0) }
+    if remaining == 1 {
+        yes *= 2.0
+        no = round_half_up(no / 4.0)
+    }
+    if ai.has(.BadDecisionProtection) {
+        if four_times(yes, no) { no = 0.0 } else if four_times(no, yes) { yes = 0.0 }
+    }
+    [Weighted { name: true, weight: yes }, Weighted { name: false, weight: no }]
+}
+
+pub fn Ai.decide_shield(ai: Ai, g: Game, mut b: RealTimeBattle, attacker: u64, defender: u64) -> bool fails { Invalid } {
+    let options = ai.shield_options(g, mut b, attacker, defender)?
+    choose_option(b.battle.random(), options).name
+}
+
+priv fn future_threat(p: Side, future_damage: i64, ratio: f64) -> bool {
+    future_damage >= p.hp || future_damage.to_f64() >= p.fighter.stats.hp.to_f64() * ratio
+}
+
+priv fn overfarm_chance(g: Game, p: Side, o: Side, future_damage: i64) -> f64 fails { Invalid } {
+    check_ai_moves(p)?
+    if future_threat(p, future_damage, 0.15) || p.energy == 100 || ai_hp_ratio(p) < 0.2 { return -1.0 }
+    for i in 0..p.fighter.count {
+        let name = g.data.moves[p.fighter.charged[i]].name
+        if name == "Power-Up Punch" || name == "Acid Spray" { return -1.0 }
+    }
+    2.0 + round_half_up((50 - o.energy).to_f64() / 10.0)
+}
+
+// The first real-time decision can use base damage from a scenario venue.
+// Give the planner a private copy so the next move reset can recompute damage.
+priv fn decision_side(g: Game, mut table: DamageTable, a: Side, d: Side) -> Side {
+    let copy = a.clone()
+    if a.attack == 0 && d.defense == 0 {
+        copy.decision_damages[0] = damage_cached(g, mut table, a.index, a, d, a.fighter.fast)
+        for i in 0..a.fighter.count {
+            copy.decision_damages[i + 1] = damage_cached(g, mut table, a.index, a, d, a.fighter.charged[i])
+        }
+    }
+    move copy
+}
+
+pub fn Ai.decide_action(mut ai: Ai, g: Game, mut b: RealTimeBattle, turn: i64) -> Option<ActionKind> fails { Invalid } {
+    let poke = b.battle.slot(ai.side)
+    let opponent = b.battle.slot(1 - ai.side)
+    b.battle.attach(mut b.pk, poke)
+    reset_member_moves(g, mut b, poke)
+    let .Some(current) = ai.current else { fail Invalid { reason: "training: decideAction before the first evaluateMatchup" } }
+    let own = g.data.moves[b.pk[poke].fighter.fast].cooldown
+    let opposing = g.data.moves[b.pk[opponent].fighter.fast]
+    let remaining = b.pk[opponent].cooldown
+    let extra = ((own - remaining).to_f64() / opposing.cooldown.to_f64()).floor().to_i64()
+    if !current.is_switch() { extra += 1 }
+    if remaining > 0 && remaining < own { extra = std.num.max(1, extra) }
+    let energy = b.pk[opponent].energy + extra * opposing.gain
+    let future = potential_damage_in(g, mut b.battle.damage_table, b.pk[opponent], b.pk[poke], energy, true)?
+    if future >= b.pk[poke].hp && current == .Farm {
+        current = .Default
+        ai.current = .Some(.Default)
+        ai.process_strategy(mut b, .Default)
+    }
+    let action: Option<ActionKind> = .None
+    if current.is_switch() && b.battle.players[ai.side].switch_timer == 0 {
+        let ready = current == .SwitchBasic && turn - ai.turn_last_evaluated >= ai.props.reaction_time
+        let urgent = current == .SwitchFarm && (future_threat(b.pk[poke], future, 0.14) || ai_hp_ratio(b.pk[poke]) < 0.2)
+        if ready || urgent { action = .Some(.Switch(ai.decide_switch(g, mut b)?)) }
+    }
+    if ai.has(.Overfarm) && !current.is_switch() && ai.scenarios is .Some(s) && s.no_bait.average > 450.0 &&
+        b.battle.players[b.pk[opponent].index].remaining_pokemon(b.pk) > 1 {
+        let chance = overfarm_chance(g, b.pk[poke], b.pk[opponent], future)?
+        if (b.battle.random() * chance).floor() > 0.0 { action = .Some(.Fast) }
+    }
+    reset_member_moves(g, mut b, poke)
+    if action.is_some() { return action }
+    if !can_charge(g, b.pk[poke]) { return .None }
+    let pair = [
+        decision_side(g, mut b.battle.damage_table, b.pk[poke], b.pk[opponent]),
+        decision_side(g, mut b.battle.damage_table, b.pk[opponent], b.pk[poke]),
+    ]
+    let choice = decide_pair(g, mut pair, 0)
+    b.pk[poke].active = pair[0].active.clone()
+    b.pk[poke].turns_to_ko = pair[0].turns_to_ko
+    b.pk[opponent].active.charged_damage = pair[1].active.charged_damage
+    if choice <= 0 { return .None }
+    .Some(.Charged(.Slot(b.pk[poke].fighter.slot_positions[(choice - 1).to_u64()])))
+}

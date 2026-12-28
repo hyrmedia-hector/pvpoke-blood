@@ -1,0 +1,238 @@
+namespace pvpoke
+
+test "shield prediction uses temporary stages and the current energy balance" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let user = fighter(g, "medicham", 1500, 50.0, false)?
+        select_moveset(g, mut user, ["COUNTER", "POWER_UP_PUNCH"])?
+        let a = side(user, 1, 0)
+        let d = side(fighter(g, "registeel", 1500, 50.0, false)?, 1, 0)
+        reset_active(g, mut a, d)
+        let boosted = a.clone()
+        boosted.attack = 1
+        let hit = damage(g, boosted, d, g.data.moves[user.fast])
+        assert hit > a.active.fast_damage
+        // Counter gives six energy. Seven Counters include the extra hit.
+        d.hp = a.active.charged_damage[0] + 7 * hit + 1
+        assert would_shield(g, a, d, 0)
+        assert should_shield(g, a, d, 1)
+        assert a.attack == 0 && d.defense == 0
+        d.hp += 1
+        assert !should_shield(g, a, d, 1)
+        a.bait_shields = 2
+        assert should_shield(g, a, d, 1)
+        a.real_time = true
+        assert !would_shield(g, a, d, 0)
+        d.hp -= 1
+        a.energy = 65
+        assert !would_shield(g, a, d, 0)
+    }
+}
+
+test "the shield rule considers a second charged threat and both stat targets" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let user = fighter(g, "obstagoon", 1500, 50.0, false)?
+        select_moveset(g, mut user, ["COUNTER", "OBSTRUCT"])?
+        let d = side(fighter(g, "medicham", 1500, 50.0, false)?, 1, 0)
+        let a = side(user, 0, 0)
+        reset_active(g, mut a, d)
+        assert !should_shield(g, a, d, 1)
+        select_moveset(g, mut a.fighter, ["COUNTER", "HYPER_BEAM", "OBSTRUCT"])?
+        reset_active(g, mut a, d)
+        d.hp = a.active.charged_damage[0]
+        assert should_shield(g, a, d, 2)
+        d.shields = 0
+        assert !should_shield(g, a, d, 2)
+    }
+}
+
+test "a defense drop can delay a shield when the defender can win the race" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let user = fighter(g, "cramorant", 1500, 50.0, false)?
+        select_moveset(g, mut user, ["WATER_GUN", "SURF"])?
+        let target = fighter(g, "machamp", 1500, 50.0, false)?
+        select_moveset(g, mut target, ["COUNTER", "CLOSE_COMBAT"])?
+        let a = side(user, 1, 0)
+        let d = side(target, 1, 0)
+        reset_active(g, mut a, d)
+        reset_active(g, mut d, a)
+        d.hp = 2 * a.active.charged_damage[0]
+        a.energy = 45
+        assert !would_shield(g, a, d, 0)
+        assert !should_shield(g, a, d, 1)
+        a.shields = 0
+        a.hp = d.active.charged_damage[0] + 8 * d.active.fast_damage
+        assert !should_shield(g, a, d, 1)
+        a.hp += 1
+        assert should_shield(g, a, d, 1)
+        d.energy = 100
+        a.hp = 1
+        assert should_shield(g, a, d, 1)
+    }
+}
+
+test "form rules override forced bait and distinguish prediction from impact" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let user = fighter(g, "cramorant", 1500, 50.0, false)?
+        select_moveset(g, mut user, ["WATER_GUN", "DIVE"])?
+        let a = side(user, 1, 0)
+        a.bait_shields = 2
+        let d = side(fighter(g, "medicham", 1500, 50.0, false)?, 1, 0)
+        reset_active(g, mut a, d)
+        d.hp = a.active.charged_damage[0] * 4
+        assert !should_shield(g, a, d, 1)
+        d.hp = a.active.charged_damage[0]
+        assert would_shield(g, a, d, 0)
+        d.hp -= 1
+        assert !would_shield(g, a, d, 0)
+        assert should_shield(g, a, d, 1)
+        for form in ["aegislash_shield", "cramorant_gulping", "cramorant_gorging", "minior_meteor"] {
+            d.fighter.species = g.find(form)?
+            let hit = damage(g, a, d, g.data.moves[user.charged[0]])
+            d.hp = hit * 3
+            assert !would_shield(g, a, d, 0)
+            assert should_shield(g, a, d, 1) == (form == "minior_meteor")
+            d.hp = hit * 2
+            assert should_shield(g, a, d, 1)
+        }
+    }
+}
+
+test "random shields use exact weight boundaries and force a near knockout" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let user = fighter(g, "magikarp", 1500, 50.0, false)?
+        select_moveset(g, mut user, ["SPLASH", "STRUGGLE"])?
+        let a = side(user, 0, 0)
+        let d = side(fighter(g, "medicham", 1500, 50.0, false)?, 1, 0)
+        reset_active(g, mut a, d)
+        assert random_shield(g, a, d, 1, 0.33)
+        assert !random_shield(g, a, d, 1, 1.0 / 3.0)
+        d.hp = a.active.charged_damage[0] + 1
+        assert random_shield(g, a, d, 1, 0.85)
+        assert !random_shield(g, a, d, 1, 0.875)
+        d.hp -= 1
+        assert random_shield(g, a, d, 1, 0.999999)
+    }
+}
+
+test "an Attack drop can justify a shield even with weak fast damage" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let user = fighter(g, "charizard", 1500, 50.0, false)?
+        select_moveset(g, mut user, ["SPLASH", "OVERHEAT"])?
+        let a = side(user, 0, 0)
+        let d = side(fighter(g, "medicham", 1500, 50.0, false)?, 1, 0)
+        reset_active(g, mut a, d)
+        let hit = a.active.charged_damage[0]
+        d.hp = hit * 100 / 55
+        if hit * 100 == d.hp * 55 { d.hp -= 1 }
+        assert would_shield(g, a, d, 0)
+        assert shield_decision(g, a, d, 0).weight == 4.0
+        d.hp += 1
+        assert !would_shield(g, a, d, 0)
+    }
+}
+
+test "a shield costs one shield per defender per turn and limits damage to one" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = fighter(g, "azumarill", 1500, 50.0, false)?
+        let d = fighter(g, "registeel", 1500, 50.0, false)?
+        let b = Battle { sides: [side(a, 2, 0), side(d, 2, 0)], observe: true }
+        simulate(g, mut b)?
+        let last: [i64; 2] = [-1, -1]
+        let left: [i64; 2] = [2, 2]
+        for event in b.timeline {
+            if !event.shielded { continue }
+            let defender = 1 - event.actor
+            assert event.damage == 1
+            assert event.turn > last[defender]
+            last[defender] = event.turn
+            left[defender] -= 1
+        }
+        assert left[0] + left[1] < 4
+        assert b.sides[0].shields == left[0] && b.sides[1].shields == left[1]
+    }
+}
+
+test "Aegislash returns to Shield Form when it spends a shield" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = fighter(g, "aegislash_shield", 1500, 50.0, false)?
+        let d = fighter(g, "medicham", 1500, 50.0, false)?
+        let b = Battle { sides: [side(a, 1, 0), side(d, 1, 100)], observe: true }
+        start_simulated(g, mut b)?
+        assert is_aegislash_shield(g, b.sides[0])
+        let hp = b.sides[1].hp
+        use_move_shielded(g, mut b, 0, .Fast, .None)?
+        assert b.sides[0].energy == 6 && b.sides[1].hp == hp - 1
+        b.sides[0].energy = 100
+        use_move_shielded(g, mut b, 0, .Charged(.Slot(0)), .None)?
+        assert b.sides[0].fighter.species == g.find("aegislash_blade")?
+        b.sides[1].bait_shields = 2
+        use_move_shielded(g, mut b, 1, .Charged(.Slot(0)), .None)?
+        assert b.sides[0].shields == 0 && is_aegislash_shield(g, b.sides[0])
+    }
+}
+
+test "Mimikyu's disguise blocks only the first unshielded charged move" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = fighter(g, "medicham", 1500, 50.0, false)?
+        select_moveset(g, mut a, ["COUNTER", "ICE_PUNCH"])?
+        let d = fighter(g, "mimikyu", 1500, 50.0, false)?
+        let b = Battle { sides: [side(a, 0, 100), side(d, 0, 0)], observe: true }
+        start_simulated(g, mut b)?
+        let hp = b.sides[1].hp
+        use_move_shielded(g, mut b, 0, .Charged(.Slot(0)), .None)?
+        assert b.sides[1].hp == hp - 1 && b.sides[1].shields == 0
+        assert b.sides[1].fighter.species == g.find("mimikyu_busted")?
+        assert b.sides[1].defense == -1 && b.round_shield_used
+        let busted: i64 = 0
+        for event in b.events {
+            if event.kind == "shieldSpecial" {
+                assert event.actor == 1 && event.name == "Disguise Busted"
+                assert event.time == 8500 && event.values.len() == 3
+                busted += 1
+            }
+        }
+        assert busted == 1
+        use_move_shielded(g, mut b, 0, .Charged(.Slot(0)), .None)?
+        assert b.sides[1].hp < hp - 2
+    }
+}
+
+test "a costly knockout does not force a random shield while a weaker move exists" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let user = fighter(g, "medicham", 1500, 50.0, false)?
+        select_moveset(g, mut user, ["SPLASH", "HYPER_BEAM", "ICE_PUNCH"])?
+        let a = side(user, 0, 0)
+        let d = side(user, 1, 0)
+        reset_active(g, mut a, d)
+        d.hp = a.active.charged_damage[0]
+        assert a.active.order[0] == 1
+        assert !random_shield(g, a, d, 1, 0.99)
+        d.hp = a.active.charged_damage[1]
+        assert random_shield(g, a, d, 1, 0.99)
+        assert random_shield(g, a, d, 2, 0.99)
+    }
+}
+
+test "random shields consume one draw even when the move forces a shield" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let user = fighter(g, "medicham", 1500, 50.0, false)?
+        select_moveset(g, mut user, ["COUNTER", "ICE_PUNCH"])?
+        let b = Battle { sides: [side(user, 0, 100), side(user, 1, 0)], decision_method: .Random, rng: .Some(Mulberry32.new(42)) }
+        start_simulated(g, mut b)?
+        b.sides[1].hp = 2
+        use_move_shielded(g, mut b, 0, .Charged(.Slot(0)), .None)?
+        assert b.sides[1].hp == 1 && b.sides[1].shields == 0
+        assert b.rng is .Some(rng) && rng.draws == 1
+    }
+}

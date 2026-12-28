@@ -1,0 +1,225 @@
+namespace pvpoke
+
+pub const DEFAULT_MAX_TIME: i64 = 1800000
+
+pub struct AiBattle {
+    pub teams: [Vec<u64>; 2],
+    pub levels: [u64; 2] = [3, 3],
+    pub priority: u64 = 0,
+    pub seed: u64 = 0,
+    pub max_time: i64 = DEFAULT_MAX_TIME,
+}
+
+@derive(std.Json, Eq)
+pub struct AiBattleResult {
+    pub winner: Option<u64> = .None,
+    pub result: Option<BattleResult>,
+    pub remaining: Vec<u64> = [0, 0],
+    pub hp: Vec<Vec<i64>> = [[], []],
+    pub max_hp: Vec<Vec<i64>> = [[], []],
+    pub shields_used: Vec<i64> = [0, 0],
+    pub shields_left: Vec<i64> = [0, 0],
+    pub switches: Vec<i64>,
+    pub faints: Vec<Vec<u64>>,
+    pub turns: i64,
+    pub duration: i64,
+    pub time: i64,
+    pub draws: u32,
+}
+
+@derive(Copy, Eq)
+pub enum AiCall {
+    Evaluate(u64),
+    Action { side: u64, turn: i64, result: Option<ActionKind> },
+    Switch { side: u64, team_index: u64 },
+    Shield { side: u64, attacker: u64, defender: u64, result: bool },
+}
+
+pub trait AiObserver {
+    fn call(mut obs: Self, event: AiCall, draws: u32, b: RealTimeBattle, ais: [Ai; 2])
+    fn step(mut obs: Self, b: RealTimeBattle, ais: [Ai; 2])
+}
+
+@derive(Copy)
+pub struct NoAiObserver {}
+
+impl AiObserver for NoAiObserver {
+    fn call(mut obs: NoAiObserver, event: AiCall, draws: u32, b: RealTimeBattle, ais: [Ai; 2]) {}
+    fn step(mut obs: NoAiObserver, b: RealTimeBattle, ais: [Ai; 2]) {}
+}
+
+pub struct TrainingAi<O> {
+    pub ai: [Ai; 2],
+    pub observer: O,
+}
+
+pub fn TrainingAi.new<O: AiObserver>(archetypes: [Archetype], levels: [u64; 2], move observer: O) -> TrainingAi<O> fails { Invalid } {
+    TrainingAi {
+        ai: [Ai.new(0, levels[0], archetypes)?, Ai.new(1, levels[1], archetypes)?],
+        observer: move observer,
+    }
+}
+
+priv fn ai_draws(b: RealTimeBattle) -> u32 {
+    if b.battle.rng is .Some(rng) { rng.draws } else { 0 }
+}
+
+impl<O: AiObserver> PlayerAi for TrainingAi<O> {
+    fn evaluate_matchup(mut ai: TrainingAi<O>, g: Game, mut b: RealTimeBattle, side: u64) fails { Invalid } {
+        let before = ai_draws(b)
+        ai.ai[side].evaluate_matchup(g, mut b)?
+        ai.observer.call(.Evaluate(side), ai_draws(b) - before, b, ai.ai)
+    }
+
+    fn decide_action(mut ai: TrainingAi<O>, g: Game, mut b: RealTimeBattle, side: u64, turn: i64) -> Option<ActionKind> fails { Invalid } {
+        let before = ai_draws(b)
+        let result = ai.ai[side].decide_action(g, mut b, turn)?
+        ai.observer.call(.Action { side, turn, result }, ai_draws(b) - before, b, ai.ai)
+        result
+    }
+
+    fn decide_switch(mut ai: TrainingAi<O>, g: Game, mut b: RealTimeBattle, side: u64) -> u64 fails { Invalid } {
+        let before = ai_draws(b)
+        let team_index = ai.ai[side].decide_switch(g, mut b)?
+        ai.observer.call(.Switch { side, team_index }, ai_draws(b) - before, b, ai.ai)
+        team_index
+    }
+
+    fn decide_shield(mut ai: TrainingAi<O>, g: Game, mut b: RealTimeBattle, side: u64, attacker: u64, defender: u64) -> bool fails { Invalid } {
+        let before = ai_draws(b)
+        let result = ai.ai[side].decide_shield(g, mut b, attacker, defender)?
+        ai.observer.call(.Shield { side, attacker, defender, result }, ai_draws(b) - before, b, ai.ai)
+        result
+    }
+
+    fn wait_clock(ai: TrainingAi<O>, side: u64) -> bool { ai.ai[side].has(.WaitClock) }
+}
+
+pub struct AiBattleRun<O> {
+    pub ais: TrainingAi<O>,
+    max_time: i64,
+    next: i64 = 500,
+    slots: [u64; 2],
+    fainted: [Vec<bool>; 2],
+    switches: [i64; 2] = [0, 0],
+    faints: [Vec<u64>; 2] = [[], []],
+}
+
+priv fn validate_ai_battle(b: RealTimeBattle, spec: AiBattle) fails { Invalid } {
+    if spec.priority > 1 { fail Invalid { reason: "training: invalid AI battle: priority ${spec.priority}" } }
+    if !b.is_new() { fail Invalid { reason: "training: invalid AI battle: the battle is not new" } }
+    if spec.seed > 4294967295 { fail Invalid { reason: "training: invalid AI battle: seed exceeds 32 bits" } }
+    for k in 0..2u64 {
+        if spec.teams[k].is_empty() { fail Invalid { reason: "training: invalid AI battle: side $k has no Pokemon" } }
+        for i in spec.teams[k] {
+            if i >= b.pk.len() || b.pk[i].index != k {
+                fail Invalid { reason: "training: invalid AI battle: a Pokemon of side $k is not of that side" }
+            }
+        }
+    }
+}
+
+pub fn AiBattleRun.start<O: AiObserver>(g: Game, mut b: RealTimeBattle, archetypes: [Archetype], spec: AiBattle, move observer: O) -> AiBattleRun<O> fails { Invalid } {
+    validate_ai_battle(b, spec)?
+    let ais = TrainingAi.new(archetypes, spec.levels, move observer)?
+    let players = [Player.new(0), Player.new(1)]
+    players[spec.priority].priority = 1
+    players[1 - spec.priority].priority = 0
+    b.set_up(move players, Mulberry32.new(spec.seed))?
+    for k in 0..2u64 {
+        for i in spec.teams[k] {
+            reset_member(g, mut b.pk[i], true)?
+            reset_member_moves(g, mut b, i)
+        }
+        b.set_team(k, spec.teams[k].clone())?
+    }
+    for k in 0..2u64 { b.set_new_pokemon(g, spec.teams[k][0], k, mut ais)? }
+    b.start(g, mut ais)?
+    ais.observer.step(b, ais.ai)
+    AiBattleRun {
+        ais: move ais, max_time: spec.max_time, slots: [b.battle.slot(0), b.battle.slot(1)],
+        fainted: [Vec.filled(spec.teams[0].len(), false), Vec.filled(spec.teams[1].len(), false)],
+    }
+}
+
+/// Complete one 500 ms interval and record each faint in team order.
+pub fn AiBattleRun.step<O: AiObserver>(mut run: AiBattleRun<O>, g: Game, mut b: RealTimeBattle) -> bool fails { Invalid } {
+    if !b.pending() { return false }
+    if run.next > run.max_time { fail Invalid { reason: "training: the AI battle did not end before the time cap" } }
+    b.run_until(g, run.next, mut run.ais)?
+    for k in 0..2u64 {
+        if b.battle.slot(k) != run.slots[k] {
+            run.slots[k] = b.battle.slot(k)
+            run.switches[k] += 1
+        }
+        let team = b.battle.players[k].team
+        for j in 0..team.len() {
+            if b.pk[team[j]].hp <= 0 && !run.fainted[k][j] {
+                run.fainted[k][j] = true
+                run.faints[k].push(j)
+            }
+        }
+    }
+    run.ais.observer.step(b, run.ais.ai)
+    run.next += 500
+    true
+}
+
+pub fn AiBattleRun.result<O>(run: AiBattleRun<O>, b: RealTimeBattle) -> AiBattleResult {
+    let end = AiBattleResult {
+        result: b.result, switches: [run.switches[0], run.switches[1]], faints: [run.faints[0].clone(), run.faints[1].clone()],
+        turns: b.battle.turns, duration: b.battle.duration, time: b.now(), draws: ai_draws(b),
+    }
+    for k in 0..2u64 {
+        let player = b.battle.players[k]
+        end.remaining[k] = player.remaining_pokemon(b.pk)
+        if end.remaining[k] > 0 && end.winner.is_none() { end.winner = .Some(k) }
+        end.shields_left[k] = player.shields
+        for i in player.team {
+            end.hp[k].push(b.pk[i].hp)
+            end.max_hp[k].push(b.pk[i].fighter.stats.hp)
+            end.shields_used[k] += b.pk[i].shields_used
+        }
+    }
+    move end
+}
+
+pub fn run_ai_battle_observed<O: AiObserver>(g: Game, mut b: RealTimeBattle, archetypes: [Archetype], spec: AiBattle, move observer: O) -> (AiBattleResult, O) fails { Invalid } {
+    let run = AiBattleRun.start(g, mut b, archetypes, spec, move observer)?
+    while run.step(g, mut b)? {}
+    let result = run.result(b)
+    (move result, move run.ais.observer)
+}
+
+pub fn run_ai_battle(g: Game, mut b: RealTimeBattle, archetypes: [Archetype], spec: AiBattle) -> AiBattleResult fails { Invalid } {
+    let observed = run_ai_battle_observed(g, mut b, archetypes, spec, NoAiObserver {})?
+    move observed.0
+}
+
+pub fn training_teams(left: [Fighter], right: [Fighter]) -> (RealTimeBattle, AiBattle) fails { Invalid } {
+    if left.is_empty() || right.is_empty() { fail Invalid { reason: "training: invalid AI battle: empty team" } }
+    let pk: Vec<Side> = []
+    let teams: [Vec<u64>; 2] = [[], []]
+    for k in 0..2u64 {
+        let list = if k == 0 { left } else { right }
+        for p in list {
+            teams[k].push(pk.len())
+            let member = side(p, 0, 0)
+            member.index = k
+            pk.push(move member)
+        }
+    }
+    let battle = Battle {
+        sides: [pk[0].clone(), pk[left.len()].clone()],
+        cp: left[0].limit, level_cap: left[0].cap,
+    }
+    (RealTimeBattle.new(move battle, move pk), AiBattle { teams: move teams })
+}
+
+pub fn ai_battle(g: Game, left: [Fighter], right: [Fighter], archetypes: [Archetype], levels: [u64; 2], seed: u64, priority: u64) -> AiBattleResult fails { Invalid } {
+    let pair = training_teams(left, right)?
+    pair.1.levels = levels
+    pair.1.seed = seed
+    pair.1.priority = priority
+    run_ai_battle(g, mut pair.0, archetypes, pair.1)?
+}

@@ -1,0 +1,155 @@
+namespace pvpoke
+
+priv fn apply_move_buffs(g: Game, mut b: Battle, actor: u64, slot: u64, m: Move) -> bool {
+    let marked = slot > 0 && slot <= 3 && b.sides[actor].active.marked[slot - 1]
+    if !m.has_buffs() && !marked { return false }
+    let roll = b.random()
+    if !b.real_time {
+        roll -= 1.0
+        if m.certain_buffs() { roll += 1.0 }
+        if slot <= 3 && b.sides[actor].meters[slot] >= 0.0 && m.apply_chance < 1.0 {
+            let start = b.sides[actor].meters[slot].floor()
+            b.sides[actor].meters[slot] += m.apply_chance
+            if start < b.sides[actor].meters[slot].floor() { roll += 2.0 }
+        }
+    }
+    let apply = m.certain_buffs() || (m.has_buffs() && roll > 1.0 - m.apply_chance)
+    if !buff_policy(b, apply, actor, m) { return false }
+    if marked { return true }
+    let d = b.opposing(actor)
+    match m.target {
+        "self" => apply_stat_buffs(g, mut b.sides[actor], m.buffs),
+        "opponent" => apply_stat_buffs(g, mut b.sides[d], m.buffs),
+        "both" => {
+            apply_stat_buffs(g, mut b.sides[d], m.opponent)
+            apply_stat_buffs(g, mut b.sides[actor], m.user)
+        },
+        _ => {}
+    }
+    true
+}
+
+priv fn shields_move(g: Game, mut b: Battle, a: u64, slot: u64, m: Move, hit: i64, force: Option<bool>) -> bool fails { Invalid } {
+    let d = b.opposing(a)
+    if b.real_time { return (force ?? false) && b.players[d].shields != 0 }
+    if force is .Some(value) { return value }
+    let choice = slot.to_i64()
+    let use = if b.decision_method == .Random {
+        if b.sides[a].fighter.charged_slot(0).is_none() ||
+            (b.sides[a].fighter.slot_count() > 1 && b.sides[a].fighter.charged_slot(1).is_none()) {
+            fail Invalid { reason: "battle: charged action refers to a missing move" }
+        }
+        let draw = b.random()
+        random_shield(g, b.sides[a], b.sides[d], choice, draw)
+    } else { should_shield(g, b.sides[a], b.sides[d], choice) }
+    shield_policy(b, use, a, m, hit)
+}
+
+priv fn apply_shield(g: Game, mut b: Battle, d: u64, hit: i64, display: i64) -> i64 fails { Invalid } {
+    b.sides[d].shields -= 1
+    b.round_shield_used = true
+    if d < b.players.len() { let _ = b.players[d].use_shield() }
+    if b.real_time { b.sides[d].shields_used += 1 }
+    let old = b.sides[d].fighter.species
+    shield_form(g, mut b.sides[d])?
+    let changed = old != b.sides[d].fighter.species
+    if changed { reset_for_opponent(g, mut b, d) }
+    shield_event(g, mut b, d, hit, changed, false, display)
+}
+
+priv fn insert_missile(g: Game, mut b: Battle, actor: u64) {
+    let .Some(index) = missile(g, b.sides[actor]) else { return }
+    let gulp = if g.data.moves[index].id == "GULP_MISSILE_PIKACHU" { Gulp.Pikachu } else { Gulp.Arrokuda }
+    let priority = b.sides[actor].priority
+    let ai = new_action(mut b, .Charged(.Gulp(gulp)), actor, priority)
+    let pos = std.num.min(b.action_index, b.turn_actions.len())
+    let i = b.turn_actions.len()
+    b.turn_actions.push(ai)
+    while i > pos {
+        b.turn_actions[i] = b.turn_actions[i - 1]
+        i -= 1
+    }
+    b.turn_actions[pos] = ai
+    if b.real_time { b.turns -= 1 }
+}
+
+priv fn hp_trigger(g: Game, mut b: Battle, d: u64, charged: bool) fails { Invalid } {
+    let old = b.sides[d].fighter.species
+    let .Some(delay) = hp_form_change(g, mut b.sides[d])? else { return }
+    reset_for_opponent(g, mut b, d)
+    if b.observe { form_event(g, mut b, d, g.data.pokemon[old].name, charged) }
+    b.round_form_animation = true
+    b.time += delay
+}
+
+priv fn move_slot(p: Fighter, index: u64) -> u64 {
+    for i in 0..p.count { if p.charged[i] == index { return i + 1 } }
+    4
+}
+
+priv fn use_move_shielded(g: Game, mut b: Battle, actor: u64, kind: ActionKind, shield: Option<bool>) fails { Invalid } {
+    let index = match kind {
+        .Fast => b.sides[actor].fighter.fast,
+        .Charged(c) => charged_move_of(g, b.sides[actor], c) ?? fail Invalid { reason: "battle: charged action refers to a missing move" },
+        .Switch(_) => fail Invalid { reason: "switch is not an attack" },
+    }
+    use_move_index(g, mut b, actor, index, shield)?
+}
+
+priv fn use_move_index(g: Game, mut b: Battle, actor: u64, index: u64, shield: Option<bool>) fails { Invalid } {
+    let m = g.data.moves[index]
+    let d = b.opposing(actor)
+    let slot = if m.charged { move_slot(b.sides[actor].fighter, index) } else { 0u64 }
+    let before = m.charged && before_charge(g, mut b.sides[actor], m.id)?
+    if before { reset_for_opponent(g, mut b, actor) }
+    let hit = damage_cached(g, mut b.damage_table, actor, b.sides[actor], b.sides[d], index)
+    if slot == 0 {
+        b.sides[actor].active.fast_damage = hit
+    } else if slot <= 3 { b.sides[actor].active.charged_damage[slot - 1] = hit }
+    let display = b.time
+    let blocked = false
+    let aegis = is_aegislash_shield(g, b.sides[actor])
+    if m.charged {
+        b.sides[actor].energy -= m.energy
+        start_charged_move(g, mut b, actor, m, m.instant)
+        if b.sides[d].shields > 0 && !m.instant && shields_move(g, mut b, actor, slot, m, hit, shield)? {
+            display = apply_shield(g, mut b, d, hit, display)?
+            blocked = true
+            hit = 1
+        }
+        if !blocked && !m.instant && has_disguise(g, b.sides[d]) {
+            b.round_shield_used = true
+            display = shield_event(g, mut b, d, hit, true, true, display)
+            hit = 1
+        }
+        if b.real_time && b.sides[d].hp <= 0 {
+            b.turn_actions.clear()
+            b.queued.clear()
+        }
+    } else {
+        let gain = if aegis { 6 } else { m.gain }
+        b.sides[actor].energy = std.num.min(100, b.sides[actor].energy + gain)
+    }
+    if aegis && m.gain > 0 { hit = 1 }
+    b.sides[d].hp = std.num.max(0, b.sides[d].hp - hit)
+    display += display_offset(b, m, m.charged, m.instant)
+    let buff = apply_move_buffs(g, mut b, actor, slot, m)
+    let values: Vec<TimelineValue> = if b.observe { move_values(g, b, actor, m, hit, buff) } else { [] }
+    let after = m.charged && after_charge(g, mut b.sides[actor], m.id)?
+    if after { reset_for_opponent(g, mut b, actor) }
+    if m.charged && !blocked && !m.instant {
+        insert_missile(g, mut b, d)
+        let old = b.sides[d].fighter.species
+        after_damage(g, mut b.sides[d])?
+        if old != b.sides[d].fighter.species { reset_for_opponent(g, mut b, d) }
+    }
+    hp_trigger(g, mut b, d, m.charged)?
+    if b.observe {
+        move_event(g, mut b, actor, m, m.charged, buff, display, move values, before || after)
+        b.timeline.push(Event { turn: b.turns, actor, move_index: index, damage: hit, shielded: blocked, energy: b.sides[actor].energy })
+    }
+    if b.sides[d].hp <= 0 {
+        b.sides[d].fainted_by_charged = m.charged
+        if b.real_time { b.queued.clear() }
+    }
+}

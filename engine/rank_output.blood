@@ -1,0 +1,113 @@
+namespace pvpoke
+
+@derive(std.Json)
+pub struct Matchup {
+    pub opponent: str,
+    pub rating: i64,
+    @std.Json(rename: "opRating", omit_empty) pub op_rating: Option<i64> = .None,
+}
+
+pub struct Row {
+    pub id: str,
+    pub name: str,
+    pub rating: i64,
+    pub matchups: Vec<Matchup> = [],
+    pub counters: Vec<Matchup> = [],
+    pub moves: MoveUsage = MoveUsage {},
+    pub moveset: Vec<str>,
+    pub fast_array: bool = false,
+    pub score: f64,
+    pub has_score: bool = true,
+    pub scores: Vec<f64> = [],
+    pub editor_score: Option<f64> = .None,
+    pub editor_notes: Option<str> = .None,
+    pub stats: Option<OverallStats> = .None,
+}
+
+@derive(std.Json)
+pub struct Matrix {
+    pub rows: Vec<str> = [],
+    pub cols: Vec<str> = [],
+    pub ratings: Vec<Vec<i64>> = [],
+}
+
+pub struct ScenarioResult {
+    pub slug: str,
+    pub entries: Vec<Row>,
+    pub matrix: Option<Matrix> = .None,
+}
+
+pub struct RunResult {
+    pub scenarios: Vec<ScenarioResult> = [],
+    pub real_cells: u64 = 0,
+}
+
+// Ranking files can use a one-element array for the fast move. Preserve
+// that spelling and the distinction between a missing score and zero.
+@derive(std.Json)
+priv struct RankFileRow {
+    @std.Json(rename: "speciesId") id: str = "",
+    @std.Json(rename: "speciesName") name: str = "",
+    rating: i64 = 0,
+    matchups: Vec<Matchup> = [],
+    counters: Vec<Matchup> = [],
+    moves: MoveUsage = MoveUsage {},
+    @std.Json(raw: true) moveset: str = "[]",
+    score: Option<f64> = .None,
+    @std.Json(omit_empty) scores: Vec<Option<f64>> = [],
+    @std.Json(rename: "editorScore", omit_empty) editor_score: Option<f64> = .None,
+    @std.Json(rename: "editorNotes", omit_empty) editor_notes: Option<str> = .None,
+    @std.Json(omit_empty) stats: Option<OverallStats> = .None,
+}
+
+priv fn rank_moveset_json(row: Row) -> str {
+    if !row.fast_array || row.moveset.is_empty() { return std.json.encode(row.moveset) }
+    let text = "[["
+    text.push(std.json.encode(row.moveset[0]))
+    text.push("]")
+    for i in 1..row.moveset.len() {
+        text.push(",")
+        text.push(std.json.encode(row.moveset[i]))
+    }
+    text.push("]")
+    move text
+}
+
+priv fn from_rank_file(move wire: RankFileRow) -> Row fails { std.json.Bad } {
+    let decoded = decode_moveset(wire.moveset)?
+    let scores: Vec<f64> = []
+    for v in wire.scores { scores.push(v ?? std.f64.NAN) }
+    Row {
+        id: move wire.id, name: move wire.name, rating: wire.rating, matchups: move wire.matchups,
+        counters: move wire.counters, moves: move wire.moves, moveset: move decoded.ids,
+        fast_array: decoded.fast_array, score: wire.score ?? std.f64.NAN, has_score: wire.score.is_some(),
+        scores: move scores, editor_score: wire.editor_score, editor_notes: move wire.editor_notes, stats: wire.stats,
+    }
+}
+
+impl std.Json for Row {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let scores: Vec<Option<f64>> = []
+        for s in x.scores { scores.push(if s.is_finite() { .Some(s) } else { .None }) }
+        let encoded = RankFileRow {
+            id: x.id.clone(), name: x.name.clone(), rating: x.rating, matchups: x.matchups.clone(),
+            counters: x.counters.clone(), moves: x.moves.clone(), moveset: rank_moveset_json(x),
+            score: if x.has_score && x.score.is_finite() { .Some(x.score) } else { .None },
+            scores: move scores, editor_score: x.editor_score, editor_notes: x.editor_notes.clone(), stats: x.stats,
+        }
+        std.Json.to_json(encoded, mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        let wire: RankFileRow = std.Json.from_json(bytes, mut at)?
+        from_rank_file(move wire)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let wire: RankFileRow = std.Json.from_json_at(bytes, mut at, depth)?
+        from_rank_file(move wire)?
+    }
+    fn absent() -> Self fails { std.json.Bad } { from_rank_file(RankFileRow {})? }
+}
+
+pub fn ranking_rows(text: str) -> Vec<Row> fails { std.json.Bad } {
+    std.json.decode<Vec<Row>>(without_bom(text))?
+}

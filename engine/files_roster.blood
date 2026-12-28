@@ -1,0 +1,99 @@
+namespace pvpoke
+
+// Validate every move before selection. select_move ignores unknown IDs.
+pub fn apply_override(g: Game, mut p: Fighter, entry: Override) fails { Invalid } {
+    if entry.fast is .Some(id) { let _ = g.move_index(id)? }
+    if entry.charged is .Some(ids) {
+        for id in ids {
+            if id != "none" { let _ = g.move_index(id)? }
+        }
+    }
+    for id in entry.extra {
+        if id != "none" { let _ = g.move_index(id)? }
+    }
+    select_optional_moveset(g, mut p, entry.fast, entry.charged)?
+    if !entry.extra.is_empty() { select_extra_move(g, mut p, entry.extra[0])? }
+    if entry.weight is .Some(weight) { p.weight = weight }
+}
+
+pub fn override_moveset(g: Game, mut p: Fighter, league: i64, cup: str, sets: [OverrideSet]) fails { Invalid } {
+    for set in sets {
+        if set.league == league && set.cup == cup {
+            if set.find(g.data.pokemon[p.original].id) is .Some(entry) { apply_override(g, mut p, entry)? }
+            return
+        }
+    }
+}
+
+// Force mode uses the usage order. With only one charged move, leave slot 1 as it is.
+priv fn select_from_ranking(g: Game, mut p: Fighter, entry: Entry) fails { Invalid } {
+    let usage = entry.moves
+    if usage.fast.is_empty() || usage.charged.is_empty() {
+        fail Invalid { reason: "no fast or charged move usage" }
+    }
+    select_move(g, mut p, .Fast, usage.fast[0].id, 0, false)?
+    for i in 0..std.num.min(2, usage.charged.len()) {
+        select_move(g, mut p, .Charged, usage.charged[i].id, i, false)?
+    }
+    if !usage.extra.is_empty() { select_extra_move(g, mut p, usage.extra[0].id)? }
+}
+
+priv fn prepare_members(
+    g: Game, ids: [str], cp: i64, cap: f64, ranking_data: Option<[Entry]>, edits: [Override],
+) -> Vec<Fighter> fails { Invalid } {
+    let ranked: Map<str, u64> = Map.new()
+    if ranking_data is .Some(entries) {
+        for i in 0..entries.len() {
+            if !ranked.contains(entries[i].id) { ranked.insert(entries[i].id.clone(), i) }
+        }
+    }
+    let forced: Map<str, u64> = Map.new()
+    for i in 0..edits.len() {
+        if !forced.contains(edits[i].id) { forced.insert(edits[i].id.clone(), i) }
+    }
+    let team: Vec<Fighter> = Vec.with_capacity(ids.len())
+    for id in ids {
+        let p = fighter(g, id, cp, cap, false) catch {
+            Invalid { reason, .. } => fail Invalid { reason: "roster: $reason" },
+        }
+        let species = g.data.pokemon[p.original].id
+        p.weight = 1.0
+        if ranking_data is .Some(entries) {
+            if ranked.lookup(species) is .Some(i) {
+                select_from_ranking(g, mut p, entries[i]) catch {
+                    Invalid { reason, .. } => fail Invalid { reason: "roster: ranking entry $species: $reason" },
+                }
+            } else {
+                auto_select_moves(g, mut p, 2, .None) catch {
+                    Invalid { reason, .. } => fail Invalid { reason: "roster: autoSelectMoves $species: $reason" },
+                }
+            }
+        }
+        if forced.lookup(species) is .Some(i) {
+            apply_override(g, mut p, edits[i]) catch {
+                Invalid { reason, .. } => fail Invalid { reason: "roster: override $species: $reason" },
+            }
+        }
+        team.push(p)
+    }
+    move team
+}
+
+pub fn prepare_ranked(
+    g: Game, ids: [str], cp: i64, cap: f64, entries: [Entry], edits: [Override],
+) -> Vec<Fighter> fails { Invalid } {
+    prepare_members(g, ids, cp, cap, .Some(entries), edits)?
+}
+
+// Missing ranking data keeps the default moves. An empty ranking selects moves automatically.
+pub fn prepare_roster(
+    g: Game, ids: [str], cp: i64, cap: f64, cup: str, entries: Option<Vec<Entry>>, sets: [OverrideSet],
+) -> Vec<Fighter> fails { Invalid } {
+    let ranking_data: Option<[Entry]> = if entries is .Some(rows) { .Some(rows.view_of()) } else { .None }
+    for set in sets {
+        if set.league == cp && set.cup == cup {
+            return prepare_members(g, ids, cp, cap, ranking_data, set.pokemon)?
+        }
+    }
+    prepare_members(g, ids, cp, cap, ranking_data, [])?
+}

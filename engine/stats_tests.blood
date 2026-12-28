@@ -1,0 +1,174 @@
+namespace pvpoke
+
+test "rank all Medicham spreads and keep the HP tie break" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let rows = spreads(g.data.pokemon[g.find("medicham")?], 1500, 50.0, 0)
+        assert rows.len() == 4096
+        assert rows[0].level == 50.0
+        assert rows[0].ivs == Ivs { atk: 5 }
+        assert rows[1].ivs == Ivs { atk: 5, hp: 14 }
+    }
+}
+
+test "level lookups check the grid while level setters clamp to it" {
+    for i in 0..NUM_CPMS {
+        let level = 1.0 + i.to_f64() / 2.0
+        assert (level_index(level) ?? NUM_CPMS) == i
+        assert (cpm_by_level(level) ?? 0.0) == CPMS[i]
+        assert (cpm_index(CPMS[i]) ?? NUM_CPMS) == i
+        if i > 0 { assert CPMS[i - 1] < CPMS[i] }
+    }
+    assert level_index(0.5).is_none() && level_index(40.25).is_none()
+    assert level_index(std.f64.NAN).is_none() && cpm_index(0.5).is_none()
+    assert level_multiplier(-20.0) == CPMS[0]
+    assert level_multiplier(40.25) == CPMS[78]
+    assert level_multiplier(100.0) == CPMS[108]
+}
+
+test "IV search returns the preceding level when the first level exceeds the cap" {
+    let base = Base { atk: 208.0, def: 175.0, hp: 225.0 }
+    let ivs = Ivs {}
+    let cp = cp_at(base, ivs, cpm(20.0)?)
+    let .Some(found) = highest_level(base, ivs, cp, 20.5, 50.0) else { assert false; return }
+    assert found.level == 20.0 && found.cp == cp
+    assert highest_level(base, ivs, cp, 21.0, 50.0).is_none()
+    let small = Base { atk: 1.0, def: 1.0, hp: 1.0 }
+    let zero = Ivs { atk: 0, def: 0, hp: 0 }
+    let .Some(stop) = highest_level(small, zero, 0, 1.0, 50.0) else { assert false; return }
+    assert stop.level == 1.0 && stop.hp == 0
+    assert stats_at(small, zero, 1.0)?.hp == 10
+}
+
+test "IV traversal agrees with separate level searches for every spread" {
+    let base = Base { atk: 175.0, def: 140.0, hp: 160.0 }
+    let all = iv_spreads(0)
+    assert all.len() == 4096 && iv_spreads(16).is_empty()
+    for cp in [60i64, 1500, 10000] {
+        let n: u64 = 0
+        for_each_highest_level(base, 0, 2, 98, cp) { ivs, found =>
+            assert ivs == all[n]
+            n += 1
+            let single = highest_level(base, ivs, cp, 2.0, 50.0)
+            if found is .Some(fit) {
+                let .Some(row) = single else { assert false; return }
+                assert fit.cp == row.cp && (level_index(row.level) ?? NUM_CPMS) == fit.index
+            } else { assert single.is_none() }
+        }
+        assert n == all.len()
+    }
+}
+
+test "sort IV spreads by each statistic and retain the first equal spread" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "medicham", 1500, 50.0, false)?
+        let sorts: Vec<IvStat> = [.Level, .Atk, .Def, .Hp, .Overall, .Cp]
+        for sort in sorts {
+            let rows = generate_iv_combinations(g, p, sort, .Ascending, 4096, [], 12)
+            assert rows.len() == 64
+            for i in 1..rows.len() { assert rows[i - 1].stat(sort) <= rows[i].stat(sort) }
+            let best = generate_iv_combinations(g, p, sort, .Descending, 1, [], 12)
+            assert best.len() == 1 && best[0].stat(sort) == rows[63].stat(sort)
+        }
+        let filters: Vec<IvFilter> = [IvFilter { stat: .Cp, minimum: 1500.0 }, IvFilter { stat: .Level, minimum: 49.0 }]
+        let exact = generate_iv_combinations(g, p, .Atk, .Descending, 20, filters, 0)
+        assert !exact.is_empty() && exact.len() <= 20
+        for row in exact { assert row.cp == 1500 && row.level >= 49.0 }
+        let before = moveset(g, p)
+        maximize_stat(g, mut p, .Overall)
+        assert p.custom && p.stats.ivs == Ivs { atk: 5 }
+        assert moveset(g, p) == before
+        p.limit = 1
+        maximize_stat(g, mut p, .Overall)
+        assert p.stats.ivs == Ivs {} && p.stats.level == p.cap
+    }
+}
+
+test "IV floors use the selected RETURN, trade restrictions, and shadow status" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "registeel", 1500, 50.0, false)?
+        assert generate_iv_combinations(g, p, .Overall, .Descending, 4096, [], 0).len() == 3375
+        p.shadow_type = .Shadow
+        assert generate_iv_combinations(g, p, .Overall, .Descending, 4096, [], 0).len() == 1000
+        assert generate_iv_combinations(g, p, .Overall, .Descending, 4096, [], 14).len() == 8
+        select_move(g, mut p, .Charged, "RETURN", 0, false)?
+        assert generate_iv_combinations(g, p, .Overall, .Descending, 4096, [], 14).len() == 2744
+        let mew = fighter(g, "mew", 1500, 50.0, false)?
+        assert generate_iv_combinations(g, mew, .Overall, .Descending, 4096, [], 12).len() == 216
+    }
+}
+
+test "initialization respects level 40 defaults, super mega caps, and custom values" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let mega = g.data.pokemon[g.find("beedrill_mega")?]
+        assert initialize(mega, 10000, 50.0)?.level == 50.0
+        assert initialize_with(mega, 10000, 50.0, true)?.level == 52.0
+        let medicham = g.data.pokemon[g.find("medicham")?]
+        let classic = initialize(medicham, 1500, 40.0)?
+        assert classic.level == 40.0 && classic.ivs == Ivs {}
+        let unusual = initialize(medicham, 1200, 40.0)?
+        assert unusual.level == 1.0 && unusual.ivs == Ivs {}
+        let p = fighter(g, "swampert", 1500, 50.0, false)?
+        p.custom = true
+        p.set_level_cap(40.0)
+        p.set_level(42.25)
+        assert p.cap == 42.25
+        p.initialize_at_cp(g, 1500, 50.0)?
+        assert p.stats.level == 42.25 && p.stats.cp == p.calculate_cp(g, cpm(42.0)?, p.stats.ivs)
+        p.stats.ivs = Ivs { atk: 0, def: 0, hp: 0 }
+        p.set_level(40.0)
+        p.auto_level = true
+        p.initialize(g, 1500, 50.0, false)?
+        assert p.stats.level == 40.0
+        p.auto_level = false
+        p.initialize(g, 1500, 50.0, false)?
+        assert p.stats.level == 18.5
+    }
+}
+
+test "starting HP, stat stages, and battle rating" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "medicham", 1500, 50.0, false)?
+        assert start_hp_at(p, 0.0001) == 0
+        set_start_hp_fraction(mut p, 0.0001)
+        assert (p.start_hp ?? 0) == 1
+        p.set_start_hp(0)
+        p.set_start_energy(110)
+        assert (p.start_hp ?? 0) == p.stats.hp && p.start_energy == 100
+        let a = side(p, 0, 0)
+        let b = side(p, 0, 0)
+        a.set_shields(2)
+        assert a.starting_shields == 2 && a.shields == 0
+        apply_stat_buffs(g, mut a, [6, -6])
+        assert a.effective_stat(g, 0, false) == 2.0 * a.effective_stat(g, 0, true)
+        assert a.effective_stat(g, 1, false) == 0.5 * a.effective_stat(g, 1, true)
+        assert a.battle_rating(.None) == 0 && a.battle_rating(.Some(b)) == 500
+        b.hp = 0
+        assert a.battle_rating(.Some(b)) == 1000
+    }
+}
+
+test "initialization selects missing moves and preserves custom moves and IVs" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = new_fighter(g, "swampert_xl", 1500, 50.0)?
+        assert !p.fast_selected && p.count == 0
+        p.initialize_at_cp(g, 1500, 50.0)?
+        assert p.fast_selected && p.count == 2 && p.stats.level == 18.5
+        select_move(g, mut p, .Fast, "WATER_GUN", 0, false)?
+        p.set_level(23.0)
+        p.custom = true
+        p.stats.ivs = Ivs { atk: 9, def: 8, hp: 7 }
+        p.initialize(g, 2500, 50.0, true)?
+        assert has_move(g, p, "WATER_GUN")
+        assert p.stats.level == 23.0 && p.stats.ivs.atk == 9
+        p.base_level_floor = 50.0
+        assert generate_iv_combinations(g, p, .Overall, .Descending, 1, [], 0).is_empty()
+        p.limit = 500
+        assert !generate_iv_combinations(g, p, .Overall, .Descending, 1, [], 0).is_empty()
+    }
+}

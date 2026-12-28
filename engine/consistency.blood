@@ -1,0 +1,148 @@
+namespace pvpoke
+
+priv struct CycleMove {
+    index: u64,
+    element: str,
+    damage: f64,
+    marked: bool,
+    dpe: f64 = 0.0,
+}
+
+// A number precedes NaN. A stable sort retains the order of equal scores.
+priv fn higher_first(a: f64, b: f64) -> Ordering {
+    if a > b || (!a.is_nan() && b.is_nan()) { .Less }
+    else if a < b || (a.is_nan() && !b.is_nan()) { .Greater }
+    else { .Equal }
+}
+
+priv fn chance_factor(m: Move, damage: f64) -> f64 {
+    let chance = m.apply_chance
+    if !m.has_buffs() || !(chance > 0.15 && chance < 1.0) { return 1.0 }
+    let stages = (m.buffs[0].abs() + m.buffs[1].abs()).to_f64()
+    let steady = 0.5 + (0.5 - chance).abs()
+    damage / (damage + stages * 25.0 * (1.0 - steady))
+}
+
+priv fn consistency_factor(g: Game, fast: Move, fast_damage: f64, mut moves: Vec<CycleMove>, left: f64, right: f64) -> f64 {
+    // The first two names set the type multipliers. A third move can share either type.
+    moves.sort_by { a, b => std.text.cmp(g.data.moves[b.index].name, g.data.moves[a.index].name) }
+    for i in 0..moves.len() {
+        let scale = if i == 0 { left }
+            else if i == 1 { right }
+            else if moves[i].element == moves[0].element { left }
+            else if moves[i].element == moves[1].element { right }
+            else { 1.0 }
+        let base = moves[i].damage / g.data.moves[moves[i].index].energy.to_f64()
+        moves[i].dpe = base * scale
+    }
+    moves.sort_by { a, b => higher_first(a.dpe, b.dpe) }
+    let last = moves.len() - 1
+    if g.data.moves[moves[last].index].id == "POWER_UP_PUNCH" {
+        moves[last].dpe *= 2.0
+        moves.sort_by { a, b => higher_first(a.dpe, b.dpe) }
+    }
+
+    let a = g.data.moves[moves[0].index]
+    let b = g.data.moves[moves[1].index]
+    let energy = a.energy.to_f64()
+    let other = b.energy.to_f64()
+    let quick = fast_damage * (energy / fast.gain.to_f64()).ceil()
+    let total = quick + moves[0].damage
+    if fast.element == moves[0].element { quick *= left }
+    else if fast.element == moves[1].element { quick *= right }
+
+    let factor = 1.0
+    let debuff = a.self_attack_debuffing || ((a.self_debuffing || moves[0].marked) && energy > 50.0)
+    if energy > other || (energy == other && b.id == "ACID_SPRAY") ||
+        (debuff && !b.self_debuffing && !moves[1].marked && other - energy <= 10.0) {
+        factor = quick / total + (moves[0].damage / total) * (moves[1].dpe / moves[0].dpe)
+        if other < energy {
+            if a.self_buffing {
+                factor += (1.0 - factor) * ((other - 20.0) / (energy - 20.0))
+            } else {
+                factor += (1.0 - factor) * ((other - 30.0) / (energy - 30.0)) * 0.5
+            }
+        }
+    }
+
+    let chance = 0.0
+    for item in moves {
+        chance += if item.marked { 1.0 } else { chance_factor(g.data.moves[item.index], item.damage) }
+    }
+    factor * (chance / moves.len().to_f64())
+}
+
+// A move reset can give a move the self-debuff flag and clear its stat changes.
+// A later selection from the same pool retains that mark.
+priv fn consistency_marks(g: Game, p: Fighter, mut marks: Set<u64>) {
+    if p.count < 2 { return }
+    if g.data.pokemon[p.species].id != "aegislash_shield" &&
+        !(has_move(g, p, "FOCUS_BLAST") && has_move(g, p, "ZAP_CANNON")) { return }
+    let actor = side(p, 0, 0)
+    reset_neutral(g, mut actor)
+    for i in 0..p.count {
+        if actor.active.marked[i] { let _ = marks.insert(p.charged[i]) }
+    }
+}
+
+pub fn consistency(g: Game, p: Fighter) -> f64 {
+    let marks: Set<u64> = Set.new()
+    consistency_marks(g, p, mut marks)
+    consistency_with_marks(g, p, marks)
+}
+
+priv fn consistency_with_marks(g: Game, p: Fighter, marks: Set<u64>) -> f64 {
+    let score = 1.0
+    if p.count > 1 {
+        let s = g.data.pokemon[p.species]
+        let fast = g.data.moves[p.fast]
+        let fast_damage = fast.power.to_f64() * stab(s, fast)
+        let moves: Vec<CycleMove> = []
+        for i in 0..p.count {
+            let index = p.charged[i]
+            let m = g.data.moves[index]
+            let element = move_type(g, p, m).to_owned()
+            let damage = m.power.to_f64() * (if s.types.contains(element) { STAB } else { 1.0 })
+            moves.push(CycleMove { index, element: move element, damage, marked: marks.contains(index) })
+        }
+        let distinct = moves[0].element != moves[1].element
+        score = consistency_factor(g, fast, fast_damage, mut moves, 1.0, 1.0)
+        if distinct {
+            score *= consistency_factor(g, fast, fast_damage, mut moves, 0.625, 1.0)
+            score *= consistency_factor(g, fast, fast_damage, mut moves, 1.0, 0.625)
+            score = score.pow(1.0 / 3.0)
+        }
+    }
+
+    // Apply each penalty once, in this order, even if two slots hold the same move.
+    for id in ["POWER_UP_PUNCH", "LUNGE", "FEATHER_DANCE", "BUBBLE_BEAM"] {
+        if has_move(g, p, id) { score *= if id == "POWER_UP_PUNCH" || id == "LUNGE" { 0.85 } else { 0.75 } }
+    }
+    (score * 1000.0).round() / 10.0
+}
+
+test "consistency includes type, chance, self-debuff and stacking effects" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "venusaur", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["VINE_WHIP", "FRENZY_PLANT", "SLUDGE"])?
+        assert consistency(g, p) == 84.7
+        p = fighter(g, "sneasler", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["SHADOW_CLAW", "CLOSE_COMBAT", "X_SCISSOR"])?
+        assert consistency(g, p) == 81.4
+        p = fighter(g, "ariados", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["POISON_STING", "LUNGE", "FOUL_PLAY"])?
+        assert consistency(g, p) == 82.4
+        select_moveset(g, mut p, ["POISON_STING", "LUNGE"])?
+        assert consistency(g, p) == 85.0
+        p = fighter(g, "shelmet", 500, 50.0, false)?
+        select_moveset(g, mut p, ["INFESTATION", "BODY_SLAM", "BUG_BUZZ"])?
+        assert consistency(g, p) == 84.1
+        p = fighter(g, "grimmsnarl", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["SUCKER_PUNCH", "POWER_UP_PUNCH", "PLAY_ROUGH"])?
+        assert consistency(g, p) == 70.2
+        p = fighter(g, "greninja_mega", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["WATER_SHURIKEN", "HYDRO_CANNON", "BRUTAL_SWING", "SURF_PLUS"])?
+        assert consistency(g, p) == 92.3
+    }
+}

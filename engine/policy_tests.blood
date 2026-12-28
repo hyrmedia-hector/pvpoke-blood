@@ -1,0 +1,131 @@
+namespace pvpoke
+
+priv fn policy_battle(g: Game) -> Battle fails { Invalid } {
+    let a = fighter(g, "azumarill", 1500, 50.0, false)?
+    select_moveset(g, mut a, ["BUBBLE", "ICE_BEAM", "PLAY_ROUGH"])?
+    let d = fighter(g, "medicham", 1500, 50.0, false)?
+    select_moveset(g, mut d, ["COUNTER", "ICE_PUNCH", "PSYCHIC"])?
+    Battle { sides: [side(a, 1, 0), side(d, 1, 0)] }
+}
+
+test "policy requires a valid and affordable slot on the specified turn" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = policy_battle(g)?
+        b.turns = 4
+        b.policy = .Some(Policy { overrides: [
+            BattleOverride { actor: 0, turn: 4, move_id: "ICE_BEAM", charged_index: .Some(0) },
+            BattleOverride { actor: 1, turn: 4, move_id: "PSYCHIC", charged_index: .Some(2) },
+        ] })
+        assert override_action(b, 0, g).is_none()
+        b.sides[0].energy = charge_cost(g, b.sides[0], 0)
+        assert override_action(b, 0, g) == .Some(0)
+        b.sides[1].energy = 100
+        assert override_action(b, 1, g).is_none()
+        // The second dense move can occupy the third selection slot.
+        b.sides[1].fighter.slot_positions[1] = 2
+        assert override_action(b, 1, g) == .Some(2)
+        b.turns += 1
+        assert override_action(b, 0, g).is_none()
+    }
+}
+
+test "policy applies move overrides before the shield mode and random decision" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = policy_battle(g)?
+        let psychic = g.data.moves[g.move_index("PSYCHIC")?]
+        let punch = g.data.moves[g.move_index("ICE_PUNCH")?]
+        let hp = b.sides[0].hp
+        assert !shield_policy(b, false, 1, psychic, hp)
+        b.policy = .Some(Policy {})
+        assert shield_policy(b, true, 1, psychic, 1)
+        b.policy = .Some(Policy { shield_mode: .Ko })
+        assert !shield_policy(b, true, 1, psychic, hp - 1)
+        assert shield_policy(b, false, 1, psychic, hp)
+        b.policy = .Some(Policy { shield_mode: .Always, overrides: [
+            BattleOverride { actor: 1, turn: b.turns, move_id: "PSYCHIC", force_shield: .Some(false), force_buff: .Some(true) },
+        ] })
+        assert !shield_policy(b, true, 1, psychic, hp)
+        assert shield_policy(b, false, 1, punch, 1)
+        assert buff_policy(b, false, 1, psychic)
+        assert !buff_policy(b, false, 0, psychic)
+        assert !buff_policy(b, false, 1, punch)
+        b.decision_method = .Random
+        assert !shield_policy(b, true, 1, psychic, hp)
+        assert !shield_policy(b, false, 1, punch, 1)
+        b.turns += 1
+        assert !buff_policy(b, false, 1, psychic)
+        assert shield_policy(b, true, 1, psychic, hp)
+    }
+}
+
+test "random action draws once per decision and updates only affordable moves" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = policy_battle(g)?
+        b.rng = .Some(Mulberry32.new(42))
+        assert decide_random_action(g, mut b, 0) == 0
+        b.sides[0].energy = 55
+        b.sides[0].active.best = 1
+        assert decide_random_action(g, mut b, 0) == 0
+        assert b.sides[0].active.charged_damage[0] > 0
+        assert b.sides[0].active.charged_damage[1] == 0
+        b.sides[0].energy = 100
+        assert decide_random_action(g, mut b, 0) == 2
+        b.sides[1].hp = 1
+        b.sides[1].shields = 0
+        assert decide_random_action(g, mut b, 0) == 1
+        assert b.rng is .Some(rng) && rng.draws == 4
+    }
+}
+
+test "random action keeps active order and avoids a self-debuff against a shield" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = policy_battle(g)?
+        b.sides[0].energy = 100
+        b.sides[0].active.order = [1, 0, 2]
+        b.sides[1].hp = 1
+        assert decide_random_action(g, mut b, 0) == 2
+        b.sides[0].active.debuff[1] = true
+        assert decide_random_action(g, mut b, 0) == 1
+        select_moveset(g, mut b.sides[0].fighter, ["BUBBLE", "ICE_BEAM", "PLAY_ROUGH", "HYDRO_PUMP"])?
+        b.sides[0].active.order = [2, 1, 0]
+        assert decide_random_action(g, mut b, 0) == 3
+        b.rng = .Some(Mulberry32.new(42))
+        assert decide_random_action(g, mut b, 0) == 2
+        assert decide_random_action(g, mut b, 0) == 2
+        // Draw 0.852 selects active index 2. PvPoke uses the fast move.
+        assert decide_random_action(g, mut b, 0) == 0
+    }
+}
+
+test "seeded replay repeats the timeline and applies the first turn policy" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = policy_battle(g)?
+        b.observe = true
+        b.decision_method = .Random
+        b.rng = .Some(Mulberry32.new(7))
+        b.sides[1].start_energy = 100
+        b.policy = .Some(Policy { overrides: [
+            BattleOverride {
+                actor: 1, turn: 1, move_id: "PSYCHIC", charged_index: .Some(1),
+                force_shield: .Some(false), force_buff: .Some(true),
+            },
+        ] })
+        let replay = b.clone()
+        simulate(g, mut b)?
+        simulate(g, mut replay)?
+        assert b.rng is .Some(rng) && rng.draws > 0
+        assert b.rng == replay.rng
+        assert b.battle_ratings == replay.battle_ratings
+        assert std.json.encode(b.events) == std.json.encode(replay.events)
+        assert !b.timeline.is_empty()
+        let first = b.timeline[0]
+        assert first.actor == 1 && first.turn == 1 && !first.shielded
+        assert g.data.moves[first.move_index].id == "PSYCHIC"
+        assert b.sides[0].defense < 0
+    }
+}

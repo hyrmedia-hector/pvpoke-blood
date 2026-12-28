@@ -8,6 +8,7 @@ To use this repository from another Blood package, add this dependency to its `p
 deps: [
     Dep {
         name: "pvpoke"
+        caps: [.Scheduler]
         source: .Git { url: "https://github.com/hyrmedia-hector/pvpoke-blood.git", branch: "main", path: "engine" }
     }
 ]
@@ -35,7 +36,17 @@ pub fn play(text: str) -> i64 fails { pvpoke.Invalid, std.json.Bad } {
 
 The result is 89 for the included data. The last argument of `fighter` selects automatic moves when true. For a specific moveset, call `pvpoke.select_moveset(g, mut a, ["VINE_WHIP", "FRENZY_PLANT", "SLUDGE"])?` before you create the sides. The arguments after the fighter in `side` are the shield count and start energy. Call `start_hp` on a side to set its HP fraction.
 
-Use `battle.winner()` for the winning side. Read `battle.timeline` for damage, shields, and energy. Look up each event with `g.data.moves[event.move_index]`. To control actions, call `pvpoke.step(g, mut battle, choices, shields)?`. Set each choice to −1 to wait, 0 for a fast move, or 1 through 3 for a charged move. Wait while a fast move is in progress. The shield flags apply to the defending sides.
+Use `battle.winner()` for the winning side. Read `battle.result` for the winner values and `battle.battle_ratings` for both ratings. The time unit is one millisecond. One turn is 500 ms. A charged move adds time for its animation. Use `battle.turns` for the Rust turn counter and `battle.duration` for the battle time.
+
+Read `battle.events` for the complete timeline. Each event has the type, actor, time, turn, forms, values, and edit flag. Set `battle.taps` to false to omit taps and swipes. Implement [Observer](../engine/battle_observer.blood) and call `simulate_observed` to receive each start, action, event, and step.
+
+Read `battle.timeline` for damage, shields, and energy. Look up each event with `g.data.moves[event.move_index]`. To control actions, call `pvpoke.step(g, mut battle, choices, shields)?`. Set each choice to −1 to wait, 0 for a fast move, or 1 through 3 for a charged move. Wait while a fast move is in progress. The shield flags apply to the defending sides.
+
+## Reuse a list
+
+Create a `Vec<pvpoke.Side>` and a `pvpoke.Battle.new()`. Call `b.set_new_pokemon(g, mut list, index, slot)?` once for each slot. Set the start values on the list entries. Call `b.simulate(g, mut list)?` to play the pair and write the results to the list. If both slots have the same index, only player 1 acts. Use `b.clear_pokemon()` before you replace the list.
+
+Use `parse_with_rules(text, .PvPRank)` for the PvPRank form rules. The default is `.PvPoke`. For custom moves, use `select_move` or `select_optional_moveset`. Use `generate_iv_combinations` for sorted IV results with filters and `maximize_stat` to apply the best spread.
 
 ## Select a cup and rank a team
 
@@ -44,5 +55,13 @@ Use `battle.winner()` for the winning side. Read `battle.timeline` for damage, s
 3. Call `pvpoke.rank(g, team, g.scenario("leads")?, false)?` to calculate one ranking. Use `pipeline` for the overall ranking. Set the last argument to true for the seven scoring passes of a custom cup.
 4. Call `matrix` to keep ratings in target order. Use `team_rank` to compare candidates with a team across zero and one shield.
 5. Use `team_rules` and `violation` to check a proposed team. The check reserves points and minimum pool counts for empty slots. Check individual eligibility with `roster` first.
+
+## Run the ranking pipeline
+
+Use `provide { std.sys.Host, std.tasks.PoolTasks }` at the entry point. Build a config with `sources_config(g, "fantasy", 1500, root)?`. The root is the PvPoke `src/data` directory. Call `run_pipeline(g, cfg, pvpoke.RunOptions { matrix: true, workers: 3 })?` to get the scenarios, matrices, overall rankings, and consistency rankings. A worker count of zero selects the default. Use `run_observed` with a cancellation check and a progress function to track the rows. See the [ranking driver](../verify_rank.blood) for a custom cup and JSON output.
+
+## Run a training battle
+
+Call `prepare` for each team. Call `ai_battle(g, left, right, standard_archetypes(), [3, 3], 9, 0)?` for two Champion players, seed 9, and priority for player 0. The result includes HP, maximum HP, shields, switches, faint order, battle time, virtual time, and the number of random draws. For individual decisions and 500 ms updates, use [AiBattleRun and AiObserver](../engine/training_battle.blood). Use [RealTimeBattle](../engine/realtime.blood) and `PlayerAi` to supply your own decisions.
 
 The [reference program](../reference.blood) shows how to query IVs, levels, rosters, and battle results. See [teams.blood](../engine/teams.blood) for training battles and switches.

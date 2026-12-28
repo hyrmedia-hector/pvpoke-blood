@@ -1,0 +1,45 @@
+namespace pvpoke
+
+// An action reaches the observer after validation and before it changes either side.
+pub trait Observer {
+    fn start(mut obs: Self, left: Side, right: Side)
+    fn action(mut obs: Self, action: Action)
+    fn event(mut obs: Self, event: TimelineEvent)
+    fn step(mut obs: Self, turn: i64, time: i64, left: Side, right: Side)
+}
+
+@derive(Copy)
+pub struct NoObserver {}
+
+impl Observer for NoObserver {
+    fn start(mut obs: NoObserver, left: Side, right: Side) {}
+    fn action(mut obs: NoObserver, action: Action) {}
+    fn event(mut obs: NoObserver, event: TimelineEvent) {}
+    fn step(mut obs: NoObserver, turn: i64, time: i64, left: Side, right: Side) {}
+}
+
+priv fn send_events<O: Observer>(b: Battle, mut obs: O, mut cursor: u64) {
+    while cursor < b.events.len() {
+        obs.event(b.events[cursor])
+        cursor += 1
+    }
+}
+
+pub fn simulate_observed<O: Observer>(g: Game, mut b: Battle, mut obs: O) fails { Invalid } {
+    run_simulation(g, mut b, mut obs) catch {
+        Invalid { reason, problems } => {
+            if reason.starts_with("battle: ") { fail Invalid { reason, problems } }
+            fail Invalid { reason: "battle: $reason", problems }
+        },
+    }
+}
+
+priv fn run_simulation<O: Observer>(g: Game, mut b: Battle, mut obs: O) fails { Invalid } {
+    begin_pair(g, mut b)?
+    obs.start(b.sides[0], b.sides[1])
+    loop {
+        run_turn(g, mut b, .None, .None, mut obs)?
+        if b.done() { break }
+    }
+    finish_simulated(mut b)
+}

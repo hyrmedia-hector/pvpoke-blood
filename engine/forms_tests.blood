@@ -1,0 +1,142 @@
+namespace pvpoke
+
+test "PvPRank reproduces Aegislash battle form CP at level 20" {
+    provide { std.sys.Host } {
+        let g = load_with_rules("data/gamemaster.json", .PvPRank)?
+        let blade = g.data.pokemon[g.find("aegislash_blade")?].base
+        for limit in [1500i64, 2500] {
+            let p = fighter(g, "aegislash_shield", limit, 50.0, false)?
+            p.stats = stats_at(g.data.pokemon[p.species].base, Ivs {}, 20.0)?
+            assert p.stats.cp == 882 && p.stats.hp == 101
+            let .Some(fs) = form_stats(g, p, "aegislash_blade") else { fail Invalid { reason: "missing Blade stats" } }
+            let multiplier = fs.atk / (blade.atk + 15.0)
+            let want: i64 = if limit == 1500 { 812 } else { 742 }
+            assert cp_at(blade, p.stats.ivs, multiplier) == want
+            assert fs.level == 20.0 && fs.hp == 101
+        }
+        let p = fighter(g, "aegislash_blade", 1500, 50.0, false)?
+        p.stats = stats_at(blade, Ivs { atk: 4, def: 14 }, 40.0)?
+        let s = side(p, 0, 0)
+        assert (try change_form(g, mut s, "aegislash_shield")).is_err()
+        assert is_aegislash_shield(g, s)
+        assert s.fighter.fast == p.fast && s.fighter.stats.atk == p.stats.atk
+        assert form_stats(g, p, "variable").is_none()
+        assert (try change_form(g, mut s, "variable")).is_err()
+    }
+}
+
+test "Aegislash swaps moves while CP, HP and level stay fixed" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let d = side(fighter(g, "registeel", 1500, 50.0, false)?, 0, 0)
+        for fast in ["AIR_SLASH", "PSYCHO_CUT"] {
+            let p = fighter(g, "aegislash_shield", 1500, 50.0, false)?
+            select_moveset(g, mut p, ["AEGISLASH_CHARGE_$fast", "SHADOW_BALL"])?
+            let s = side(p, 1, 50)
+            let m = g.data.moves[p.charged[0]]
+            let forecast = damage(g, s, d, m)
+            s.attack = 2
+            assert damage(g, s, d, m) == forecast
+            s.attack = 0
+            assert before_charge(g, mut s, m.id)?
+            assert !before_charge(g, mut s, m.id)?
+            assert damage(g, s, d, m) == forecast
+            assert s.fighter.stats.cp == p.stats.cp && s.fighter.stats.level == p.stats.level
+            assert s.hp == p.stats.hp && s.fighter.stats.hp == p.stats.hp
+            assert g.data.moves[s.fighter.fast].id == fast
+            shield_form(g, mut s)?
+            assert is_aegislash_shield(g, s)
+            assert s.fighter.fast == p.fast && s.fighter.stats.atk == p.stats.atk
+        }
+    }
+}
+
+test "Minior changes below half HP and skips fainted targets" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        for rules in [SiteRules.PvPoke, SiteRules.PvPRank] {
+            g.rules = rules
+            let s = side(fighter(g, "minior_core", 1500, 50.0, false)?, 0, 0)
+            assert battle_start_form_id(g, s.fighter) == "minior_meteor"
+            let original = s.fighter.stats
+            battle_start_form(g, mut s)?
+            assert is_minior_meteor(g, s) && !reset_on_switch(g, s)
+            assert s.fighter.stats.def > original.def
+            s.fighter.stats.hp = 100
+            s.hp = 0
+            assert hp_form_change(g, mut s)?.is_none()
+            s.hp = 50
+            assert hp_form_change(g, mut s)?.is_none()
+            s.hp = 49
+            assert hp_form_change(g, mut s)? == .Some(5000)
+            assert s.fighter.stats.atk == original.atk
+            assert !is_minior_meteor(g, s)
+        }
+    }
+}
+
+test "Morpeko, Cramorant and Mimikyu follow their game master triggers" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let s = side(fighter(g, "morpeko_full_belly", 1500, 50.0, false)?, 0, 0)
+        assert after_charge(g, mut s, "PSYCHIC_FANGS")?
+        assert has_move(g, s.fighter, "AURA_WHEEL_DARK")
+        assert after_charge(g, mut s, "AURA_WHEEL_DARK")?
+        assert has_move(g, s.fighter, "AURA_WHEEL_ELECTRIC")
+        let bird = side(fighter(g, "cramorant", 1500, 50.0, false)?, 0, 0)
+        assert !after_charge(g, mut bird, "FLY")?
+        assert after_charge(g, mut bird, "DIVE")?
+        assert is_cramorant(g, bird) && is_cramorant_gulp(g, bird)
+        assert missile(g, bird) == g.moves.lookup("GULP_MISSILE_ARROKUDA")
+        assert after_charge(g, mut bird, "GULP_MISSILE_ARROKUDA")?
+        assert is_cramorant_active(g, bird)
+        bird.hp = bird.fighter.stats.hp / 2
+        assert after_charge(g, mut bird, "SURF")?
+        assert missile(g, bird) == g.moves.lookup("GULP_MISSILE_PIKACHU")
+        restore_original_form(g, mut bird)?
+        assert missile(g, bird).is_none()
+        let ghost = side(fighter(g, "mimikyu", 1500, 50.0, false)?, 0, 0)
+        assert has_disguise(g, ghost)
+        after_damage(g, mut ghost)?
+        assert !has_disguise(g, ghost) && ghost.defense == -1
+        after_damage(g, mut ghost)?
+        assert ghost.defense == -1 && !reset_on_switch(g, ghost)
+    }
+}
+
+test "the Ultra League Blade attack level depends on the site rules" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "aegislash_shield", 2500, 50.0, false)?
+        assert p.stats.level == 50.0
+        let base = g.data.pokemon[g.find("aegislash_blade")?].base
+        let atk = base.atk + p.stats.ivs.atk.to_f64()
+        let .Some(normal) = form_stats(g, p, "aegislash_blade") else { fail Invalid { reason: "missing Blade stats" } }
+        assert normal.level == 38.0 && normal.atk == cpm(38.0)? * atk
+        g.rules = .PvPRank
+        let .Some(scaled) = form_stats(g, p, "aegislash_blade") else { fail Invalid { reason: "missing scaled Blade stats" } }
+        assert scaled.level == 50.0 && scaled.atk == cpm(25.5)? * atk
+    }
+}
+
+test "standalone form changes reset neutral and opponent move values" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "aegislash_shield", 2500, 50.0, false)?
+        select_moveset(g, mut p, ["PSYCHO_CUT", "SHADOW_BALL", "GYRO_BALL"])?
+        let s = side(p, 1, 0)
+        let d = side(fighter(g, "meowscarada", 2500, 50.0, false)?, 0, 0)
+        restore_original_form(g, mut s)?
+        assert s.active.marked[0] && s.active.marked[1]
+        assert g.data.moves[s.fighter.fast].id == "AEGISLASH_CHARGE_PSYCHO_CUT"
+        assert s.active.fast_damage == 0 && s.active.eps == 3.0
+        change_form_against(g, mut s, "aegislash_blade", d)?
+        assert g.data.moves[s.fighter.fast].id == "PSYCHO_CUT"
+        assert s.active.fast_damage == damage(g, s, d, g.data.moves[s.fighter.fast])
+        assert s.active.eps == 4.5
+        for i in 0..s.fighter.count {
+            let m = g.data.moves[s.fighter.charged[i]]
+            assert s.active.charged_damage[i] == damage(g, s, d, m)
+        }
+    }
+}

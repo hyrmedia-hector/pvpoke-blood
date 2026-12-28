@@ -1,0 +1,128 @@
+namespace pvpoke
+
+test "damage preserves exact multipliers and type order" {
+    assert STAB != SHADOW_ATK
+    assert SHADOW_DEF != 5.0 / 6.0
+    for i in 0..NUM_TYPES {
+        let name = TYPE_NAMES[i]
+        assert type_index(name) == .Some(i)
+        assert parse_type(std.text.upper(name)) == .Some(name.clone())
+    }
+    assert parse_type("NONE") == .Some("none")
+    assert parse_type("shadow").is_none()
+    assert parse_type("").is_none()
+    assert type_index("none").is_none()
+    let values = effectiveness_table(["grass", "water"])
+    assert values[6] == SUPER_EFFECTIVE * RESISTED
+    assert values[6] != 1.0
+    assert effectiveness("ghost", ["normal", "none"]) == DOUBLE_RESISTED
+    assert effectiveness("none", ["normal", "ghost"]) == 1.0
+    assert effectiveness("fire", ["steel", "grass"]) == SUPER_EFFECTIVE * SUPER_EFFECTIVE
+    assert effectiveness("poison", ["steel", "none"]) == DOUBLE_RESISTED
+    assert effectiveness("dragon", ["steel", "fairy"]) == RESISTED * DOUBLE_RESISTED
+}
+
+test "damage formulas floor before adding one" {
+    for level in 1..=4i64 { assert mega_multiplier(true, level) == MEGA_BONUS[level.to_u64() - 1] }
+    assert mega_multiplier(false, 3) == 1.0
+    assert mega_multiplier(true, 0) == 1.0
+    assert mega_multiplier(true, 5) == 1.0
+    assert charge_multiplier(0.4, true, false) == 1.0
+    assert charge_multiplier(0.4, false, true) == 1.0
+    assert charge_multiplier(0.0, false, false) == 1.0
+    assert charge_multiplier(0.4, false, false) == 0.4
+    assert default_damage(0, 1.0, 100.0, 100.0, 1.0, 1.0, 1.0) == 1
+    assert percent_max_hp(50, 101) == 51
+    assert damage_by_stats(100, 1.0, 100.0, 100.0, 1.0, 1.0) == 65
+}
+
+test "the damage table covers all stages and invalidates each changed input" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = side(fighter(g, "medicham", 1500, 50.0, false)?, 0, 0)
+        let d = side(fighter(g, "registeel", 1500, 50.0, false)?, 0, 0)
+        let table = DamageTable {}
+        reset_active(g, mut a, d)
+        table.seed_base(g, 0, a, d)
+        let initial = a.active.fast_damage
+        a.active.fast_damage = 0
+        assert table.restore_base_damages(g, 0, mut a, d)
+        assert a.active.fast_damage == initial
+        assert !table.restore_base_damages(g, 1, mut a, d)
+        for _ in 0..2u64 {
+            for slot in 0..=a.fighter.count {
+                let m = if slot == 0 { a.fighter.fast } else { a.fighter.charged[slot - 1] }
+                for ai in 0..9i64 {
+                    for di in 0..9i64 {
+                        a.attack = ai - 4
+                        d.defense = di - 4
+                        let want = damage(g, a, d, g.data.moves[m])
+                        assert damage_cached(g, mut table, 0, a, d, m) == want
+                    }
+                }
+            }
+        }
+        a.attack = 0
+        d.defense = 0
+        let m = a.fighter.fast
+        d.fighter.stats.def /= 2.0
+        assert !table.restore_base_damages(g, 0, mut a, d)
+        let after = damage_cached(g, mut table, 0, a, d, m)
+        assert after > initial
+        assert after == damage(g, a, d, g.data.moves[m])
+        a.attack = 5
+        assert damage_cached(g, mut table, 0, a, d, m) == damage(g, a, d, g.data.moves[m])
+        let other = g.move_index("HYPER_BEAM")?
+        assert damage_cached(g, mut table, 0, a, d, other) == damage(g, a, d, g.data.moves[other])
+        a.attack = 0
+        a.fighter.stats.atk *= 100000.0
+        assert damage_cached(g, mut table, 0, a, d, m) > 32767
+        assert table.halves[0].slots[0].base.is_none()
+        table.clear()
+        assert !table.halves[0].valid
+    }
+}
+
+test "live charge, shadow and percent damage apply the correct multipliers" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = side(fighter(g, "venusaur", 1500, 50.0, false)?, 0, 0)
+        let d = side(fighter(g, "registeel", 1500, 50.0, false)?, 0, 0)
+        a.attack = 2
+        d.defense = -1
+        a.fighter.shadow_type = .Shadow
+        d.fighter.shadow_type = .Shadow
+        assert effective_attack(g, a) == a.fighter.stats.atk * (1.5 * SHADOW_ATK)
+        assert effective_defense(g, d) == d.fighter.stats.def * (0.8 * SHADOW_DEF)
+        let fast = g.data.moves[a.fighter.fast]
+        let m = g.data.moves[a.fighter.charged[0]]
+        let full = damage(g, a, d, m)
+        assert live_damage(g, a, d, m, 0.5, false) < full
+        assert live_damage(g, a, d, m, 0.5, true) == full
+        assert live_damage(g, a, d, fast, 0.5, false) == damage(g, a, d, fast)
+        let gulp = g.data.moves[g.move_index("GULP_MISSILE_PIKACHU")?]
+        assert live_damage(g, a, d, gulp, 0.5, false) == percent_max_hp(15, d.fighter.stats.hp)
+    }
+}
+
+test "the AI reads seeded damage only for selected moves at zero stages" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = side(fighter(g, "silvally_fire", 1500, 50.0, false)?, 0, 0)
+        let d = side(fighter(g, "registeel", 1500, 50.0, false)?, 0, 0)
+        let multi = g.data.moves[g.move_index("MULTI_ATTACK")?]
+        let fast = g.data.moves[a.fighter.fast]
+        let charged = g.data.moves[a.fighter.charged[1]]
+        let forecast = damage_at(g, a, d, fast, 2, -1)
+        a.decision_damages = [901, 902, 903, -1]
+        assert damage(g, a, d, fast) == 901
+        assert damage(g, a, d, charged) == 903
+        assert damage_at(g, a, d, fast, 2, -1) == forecast
+        let expect = default_damage(multi.power, STAB, a.fighter.stats.atk, d.fighter.stats.def, SUPER_EFFECTIVE, 1.0, 1.0)
+        assert damage(g, a, d, multi) == expect
+        let mega = side(fighter(g, "venusaur_mega", 1500, 50.0, false)?, 0, 0)
+        let plus = g.data.moves[g.move_index("ACID_SPRAY_PLUS")?]
+        let boosted = default_damage(plus.power, STAB, mega.fighter.stats.atk, d.fighter.stats.def, DOUBLE_RESISTED, 1.0, STAB)
+        assert damage(g, mega, d, plus) == boosted
+    }
+}

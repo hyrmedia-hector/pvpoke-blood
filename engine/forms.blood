@@ -22,65 +22,141 @@ priv fn form_level(id: str, level: f64, limit: i64) -> f64 {
     level
 }
 
-priv fn transform(g: Game, mut p: Fighter, id: str) {
-    let .Some(next) = g.species.lookup(id) else { return }
-    let base = g.data.pokemon[next].base
-    let level = p.stats.level
-    if next != p.original { level = form_level(id, level, p.limit) }
-    level = std.num.min(55.0, level)
-    let decrement = if id == "minior_core" { 0.5 } else { 1.0 }
-    while level >= 1.0 {
-        let stats = stats_at(base, p.stats.ivs, level) ?? return
-        if stats.cp <= p.limit {
-            p.stats.atk = stats.atk
-            p.stats.def = stats.def
-            break
-        }
-        level -= decrement
+@derive(Copy)
+pub struct FormStats {
+    pub atk: f64,
+    pub def: f64,
+    pub hp: i64,
+    pub level: f64,
+}
+
+priv fn form_index(g: Game, p: Fighter, id: str) -> Option<u64> {
+    for i in p.forms {
+        if g.data.pokemon[i].id == id { return .Some(i) }
     }
-    p.species = next
-    if id.starts_with("morpeko_") {
-        for i in 0..p.count {
-            if g.data.moves[p.charged[i]].id.starts_with("AURA_WHEEL_") {
-                let wheel = if id == "morpeko_hangry" { "AURA_WHEEL_DARK" } else { "AURA_WHEEL_ELECTRIC" }
-                p.charged[i] = g.moves.lookup(wheel) ?? p.charged[i]
-            }
-        }
-    }
-    if id.starts_with("aegislash_") {
-        let fast = g.data.moves[p.fast].id.replace("AEGISLASH_CHARGE_", "")
-        let target = if id == "aegislash_shield" { "AEGISLASH_CHARGE_$fast" } else { fast.clone() }
-        p.fast = g.moves.lookup(target) ?? p.fast
+    g.species.lookup(id)
+}
+
+pub fn scaled_battle_form(id: str) -> Option<str> {
+    match id {
+        "minior_core" => .Some("minior_meteor"),
+        "aegislash_shield" => .Some("aegislash_blade"),
+        _ => .None
     }
 }
 
-priv fn after_charge(g: Game, mut a: Side, id: str) {
-    match g.data.pokemon[a.fighter.species].id {
-        "morpeko_full_belly" => transform(g, mut a.fighter, "morpeko_hangry"),
-        "morpeko_hangry" => transform(g, mut a.fighter, "morpeko_full_belly"),
-        "cramorant" => {
-            if id == "SURF" || id == "DIVE" {
-                let form = if a.hp * 2 > a.fighter.stats.hp { "cramorant_gulping" } else { "cramorant_gorging" }
-                transform(g, mut a.fighter, form)
-            }
+pub fn battle_form_step(level: f64, own_max: f64, form_max: f64) -> f64 {
+    1.0 + (2.0 * (form_max - 1.0) * level / own_max).floor() / 2.0
+}
+
+// PvPRank compares CP before rounding. The last multiplier repeats up to level 80.
+priv fn max_form_level(p: Fighter, b: Base) -> f64 {
+    let limit = p.limit.to_f64()
+    if cp_value(b, p.stats.ivs, CPMS[NUM_CPMS - 1]) <= limit { return 80.0 }
+    let lo: u64 = 0
+    let hi = NUM_CPMS
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if cp_value(b, p.stats.ivs, CPMS[mid]) <= limit { lo = mid + 1 }
+        else { hi = mid }
+    }
+    if lo == 0 { return 1.0 }
+    1.0 + (lo - 1).to_f64() / 2.0
+}
+
+priv fn scaled_form_stats(p: Fighter, form: Base, multiplier: f64) -> FormStats {
+    let stats = stats_with_multiplier(form, p.stats.ivs, p.stats.level, multiplier)
+    let hp = stats_for_level(form, p.stats.ivs, p.stats.level).hp
+    FormStats { atk: stats.atk, def: stats.def, hp, level: p.stats.level }
+}
+
+priv fn is_minior(id: str) -> bool { id == "minior_core" || id == "minior_meteor" }
+
+pub fn form_stats(g: Game, p: Fighter, id: str) -> Option<FormStats> {
+    let .Some(next) = form_index(g, p, id) else { return .None }
+    let form = g.data.pokemon[next].base
+    let own = g.data.pokemon[p.original]
+    let level = p.stats.level
+    let step: f64 = 1.0
+    if g.rules == .PvPRank {
+        if scaled_battle_form(own.id) is .Some(scaled) && scaled == id {
+            let target = battle_form_step(level, max_form_level(p, own.base), max_form_level(p, form))
+            return .Some(scaled_form_stats(p, form, level_multiplier(target)))
+        }
+        if is_minior(own.id) && is_minior(id) {
+            return .Some(scaled_form_stats(p, form, level_multiplier(level)))
+        }
+        if own.id != id && id == "aegislash_shield" { level = form_level(id, level, p.limit) }
+    } else {
+        if own.id != id { level = form_level(id, level, p.limit) }
+        level = std.num.min(55.0, level)
+        if g.data.pokemon[p.species].id == "minior_core" { step = 0.5 }
+    }
+    while level >= 1.0 {
+        let stats = stats_at(form, p.stats.ivs, level) ?? return .None
+        if stats.cp <= p.limit {
+            return .Some(FormStats { atk: stats.atk, def: stats.def, hp: stats.hp, level })
+        }
+        level -= step
+    }
+    .None
+}
+
+pub fn original_form_id(g: Game, p: Fighter) -> str {
+    let own = g.data.pokemon[p.original]
+    if own.original_form_id is .Some(id) && !id.is_empty() { return id.clone() }
+    own.id.clone()
+}
+
+pub fn battle_start_form_id(g: Game, p: Fighter) -> str {
+    let original = original_form_id(g, p)
+    let .Some(i) = form_index(g, p, original) else { return original }
+    if g.data.pokemon[i].form_change is .Some(fc) && fc.trigger == .BattleStart {
+        if fc.alternative_form_id is .Some(id) && !id.is_empty() { return id.clone() }
+    }
+    move original
+}
+
+priv fn swap_form_moves(g: Game, mut p: Fighter, id: str) fails { Invalid } {
+    match id {
+        "morpeko_full_belly" => replace_move(g, mut p, .Charged, "AURA_WHEEL_DARK", "AURA_WHEEL_ELECTRIC")?,
+        "morpeko_hangry" => replace_move(g, mut p, .Charged, "AURA_WHEEL_ELECTRIC", "AURA_WHEEL_DARK")?,
+        "aegislash_blade" => {
+            replace_move(g, mut p, .Fast, "AEGISLASH_CHARGE_AIR_SLASH", "AIR_SLASH")?
+            replace_move(g, mut p, .Fast, "AEGISLASH_CHARGE_PSYCHO_CUT", "PSYCHO_CUT")?
+        },
+        "aegislash_shield" => {
+            replace_move(g, mut p, .Fast, "AIR_SLASH", "AEGISLASH_CHARGE_AIR_SLASH")?
+            replace_move(g, mut p, .Fast, "PSYCHO_CUT", "AEGISLASH_CHARGE_PSYCHO_CUT")?
         },
         _ => {}
     }
 }
 
-priv fn missile(g: Game, mut b: Battle, actor: u64) {
-    let id = match g.data.pokemon[b.sides[actor].fighter.species].id {
-        "cramorant_gulping" => "GULP_MISSILE_ARROKUDA",
-        "cramorant_gorging" => "GULP_MISSILE_PIKACHU",
-        _ => return
+// The new name, form and types take effect even if no level fits the league.
+// The caller resets the active moves against the current opponent after a change.
+priv fn apply_form(g: Game, mut s: Side, id: str) fails { Invalid } {
+    let .Some(next) = form_index(g, s.fighter, id) else { fail Invalid { reason: "pokemon: change to a form that is not in the gamemaster" } }
+    let old = g.data.pokemon[s.fighter.species].base
+    let form = g.data.pokemon[next]
+    s.fighter.name = form.name.clone()
+    s.fighter.species = next
+    if form.form_change.is_some() { s.fighter.form_source = .Some(next) }
+    if old.atk != form.base.atk || old.def != form.base.def || old.hp != form.base.hp {
+        let .Some(stats) = form_stats(g, s.fighter, id) else { fail Invalid { reason: "pokemon: no stats for the new form at this CP" } }
+        s.fighter.stats.atk = stats.atk
+        s.fighter.stats.def = stats.def
     }
-    let .Some(index) = g.moves.lookup(id) else { return }
-    let other = 1 - actor
-    let hit = damage(g, b.sides[actor], b.sides[other], g.data.moves[index])
-    b.sides[other].hp = std.num.max(0, b.sides[other].hp - hit)
-    apply_effect(mut b.sides, actor, 3, g.data.moves[index])
-    transform(g, mut b.sides[actor].fighter, "cramorant")
-    if b.observe {
-        b.timeline.push(Event { turn: b.turn, actor, move_index: index, damage: hit, shielded: false, energy: b.sides[actor].energy })
-    }
+    apply_stat_buffs(g, mut s, form.native_stat_buffs)
+    swap_form_moves(g, mut s.fighter, id)?
+}
+
+pub fn change_form(g: Game, mut s: Side, id: str) fails { Invalid } {
+    apply_form(g, mut s, id)?
+    reset_neutral(g, mut s)
+}
+
+pub fn change_form_against(g: Game, mut s: Side, id: str, opponent: Side) fails { Invalid } {
+    apply_form(g, mut s, id)?
+    reset_active(g, mut s, opponent)
 }

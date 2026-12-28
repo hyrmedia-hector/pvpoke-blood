@@ -1,105 +1,243 @@
 namespace pvpoke
 
-priv fn chance_factor(m: Move, raw: f64) -> f64 {
-    let chance = std.num.parse_f64(m.chance) ?? 0.0
-    if m.buffs.len() != 2 || chance >= 1.0 || chance <= 0.15 { return 1.0 }
-    let stages = (m.buffs[0].abs() + m.buffs[1].abs()).to_f64()
-    raw / (raw + stages * 25.0 * (0.5 - (0.5 - chance).abs()))
+pub const OVERALL_CATEGORIES: [str; 5] = ["leads", "closers", "switches", "chargers", "attackers"]
+
+@derive(Copy, std.Json)
+pub struct OverallStats {
+    pub product: i64,
+    pub atk: f64,
+    pub def: f64,
+    pub hp: i64,
 }
 
-priv fn consistency_factor(g: Game, p: Fighter, left: f64, right: f64) -> f64 {
-    let order: Vec<Usage> = []
-    for i in 0..p.count {
-        let index = p.charged[i]
-        let m = g.data.moves[index]
-        let raw = m.power.to_f64() * stab(g.data.pokemon[p.species], m)
-        let scale = if m.element == g.data.moves[p.charged[0]].element { left }
-            else if m.element == g.data.moves[p.charged[1]].element { right } else { 1.0 }
-        let dpe = raw * scale / m.energy.to_f64()
-        order.push(Usage { index, weight: dpe, dpe: raw })
-    }
-    order.sort_by { a, b => compare_usage(a, b) }
-    let last = order.len() - 1
-    if g.data.moves[order[last].index].id == "POWER_UP_PUNCH" {
-        order[last].weight *= 2.0
-        order.sort_by { a, b => compare_usage(a, b) }
-    }
-    let a = g.data.moves[order[0].index]
-    let b = g.data.moves[order[1].index]
-    let f = g.data.moves[p.fast]
-    let energy = a.energy.to_f64()
-    let other = b.energy.to_f64()
-    let quick = f.power.to_f64() * stab(g.data.pokemon[p.species], f) * (energy / f.gain.to_f64()).ceil()
-    let total = quick + order[0].dpe
-    if f.element == a.element { quick *= left } else if f.element == b.element { quick *= right }
-    let factor = 1.0
-    let debuff = a.target == "self" && a.buffs.len() == 2 && (a.buffs[0] < 0 || (energy > 50.0 && a.buffs[1] < 0))
-    if (energy > other || (energy == other && b.id == "ACID_SPRAY") || (debuff && other - energy <= 10.0)) && total > 0.0 && order[0].weight > 0.0 {
-        factor = quick / total + order[0].dpe / total * (order[1].weight / order[0].weight)
-        if other < energy {
-            if a.target == "self" && buff_weight(a) > 1.0 {
-                factor += (1.0 - factor) * ((other - 20.0) / (energy - 20.0))
-            } else if energy > 30.0 {
-                factor += (1.0 - factor) * ((other - 30.0) / (energy - 30.0)) * 0.5
-            }
-        }
-    }
-    let chance = 0.0
-    for item in order { chance += chance_factor(g.data.moves[item.index], item.dpe) }
-    factor * (chance / order.len().to_f64())
+pub struct OverallResult {
+    pub overall: Vec<Row>,
+    pub consistency: Vec<Row>,
 }
 
-pub fn consistency(g: Game, p: Fighter) -> f64 {
-    let score = 1.0
-    if p.count >= 2 {
-        score = consistency_factor(g, p, 1.0, 1.0)
-        if g.data.moves[p.charged[0]].element != g.data.moves[p.charged[1]].element {
-            score *= consistency_factor(g, p, 0.625, 1.0)
-            score *= consistency_factor(g, p, 1.0, 0.625)
-            score = score.pow(1.0 / 3.0)
-        }
-    }
-    for i in 0..p.count {
-        let id = g.data.moves[p.charged[i]].id
-        if id == "POWER_UP_PUNCH" || id == "LUNGE" { score *= 0.85 }
-        if id == "FEATHER_DANCE" || id == "BUBBLE_BEAM" { score *= 0.75 }
-    }
-    (score * 1000.0).round() / 10.0
-}
-
+// Keep full precision until the editor score has been applied.
 pub fn overall_score(sc: [f64; 5], steady: f64) -> f64 {
-    let values: Vec<f64> = [sc[0], sc[1], std.num.max(sc[2], sc[3]), sc[4]]
-    values.sort_by { a, b => if a > b { .Less } else if a < b { .Greater } else { .Equal } }
+    let best = if sc[2].is_nan() || sc[3].is_nan() { std.f64.NAN } else { std.num.max(sc[2], sc[3]) }
+    let values: Vec<f64> = [sc[0], sc[1], best, sc[4]]
+    values.sort_by { a, b => higher_first(a, b) }
     let product = values[0].pow(12.0) * values[1].pow(6.0) * values[2].pow(4.0) * values[3].pow(2.0) * steady.pow(2.0)
     let result = product.pow(1.0 / 26.0)
     if sc[4] <= 75.0 && steady <= 75.0 { result = (result.pow(14.0) * sc[4] * steady).pow(1.0 / 16.0) }
-    (result * 10.0).floor() / 10.0
+    result
+}
+
+priv fn sort_overall_moves(mut moves: Vec<MoveUse>) {
+    moves.sort_by { a, b => std.text.cmp(b.id, a.id) }
+    moves.sort_by { a, b => higher_first(a.uses ?? 0.0, b.uses ?? 0.0) }
+}
+
+priv fn merge_categories(categories: [Vec<Row>]) -> Vec<Row> fails { Invalid } {
+    if categories.len() != OVERALL_CATEGORIES.len() {
+        fail Invalid { reason: "ranker: the scenario ranking did not give the five scenario rankings of the overall ranking" }
+    }
+    let rows = categories[0].clone()
+    rows.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    for row in mut rows {
+        sort_overall_moves(mut row.moves.fast)
+        sort_overall_moves(mut row.moves.charged)
+        sort_overall_moves(mut row.moves.extra)
+        row.scores = [if row.has_score { row.score } else { std.f64.NAN }]
+        row.has_score = true
+        row.editor_score = .None
+        row.editor_notes = .None
+    }
+    // Pair rows by position after a stable sort by species name in each category.
+    for i in 1..categories.len() {
+        let cat = categories[i]
+        if cat.len() != rows.len() {
+            fail Invalid { reason: "ranker: overall: ${OVERALL_CATEGORIES[i]} has ${cat.len()} entries, leads ${rows.len()}" }
+        }
+        let order = rank_indices(cat.len())
+        order.sort_by { a, b => std.text.cmp(cat[a].name, cat[b].name) }
+        for j in 0..rows.len() {
+            let item = cat[order[j]]
+            rows[j].scores.push(if item.has_score { item.score } else { std.f64.NAN })
+        }
+    }
+    move rows
+}
+
+priv fn overall_fighter(g: Game, row: Row, cp: i64, cap: f64) -> (Fighter, f64) fails { Invalid } {
+    if g.pokemon_by_id(row.id).is_none() {
+        fail Invalid { reason: "ranker: overall entry for unknown species ${row.id}" }
+    }
+    let p = initialized_fighter(g, row.id, cp, cap, true) catch {
+        Invalid { reason, .. } => fail Invalid { reason: "ranker: ${row.id}: $reason" }
+    }
+    let marks: Set<u64> = Set.new()
+    consistency_marks(g, p, mut marks)
+    for i in 0..std.num.min(4, row.moveset.len()) {
+        let id = row.moveset[i]
+        if id != "none" && !g.moves.contains(id) {
+            fail Invalid { reason: "ranker: overall moveset move ${row.id}: $id has no gamemaster move" }
+        }
+        let slot: MoveSlot = if i == 0 { .Fast } else if i == 3 { .ExtraCharged } else { .Charged }
+        let index = if i == 0 { 0 } else { i - 1 }
+        let custom = p.custom_moves.len()
+        select_move(g, mut p, slot, id, index, false) catch {
+            Invalid { reason, .. } => fail Invalid { reason: "ranker: ${row.id}: $reason" }
+        }
+        if p.custom_moves.len() > custom { consistency_marks(g, p, mut marks) }
+    }
+    let steady = consistency_with_marks(g, p, marks)
+    (move p, steady)
+}
+
+priv fn finish_overall(mut row: Row, stats: Stats, steady: f64, editor: Option<view Override>) {
+    let scores: [f64; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    for i in 0..scores.len() {
+        if !row.scores[i].is_nan() { scores[i] = row.scores[i] }
+    }
+    let score = overall_score(scores, steady)
+    if editor is .Some(entry) {
+        if entry.editor_score is .Some(value) {
+            if value != 0.0 {
+                row.editor_score = .Some(value)
+                score = score * 0.25 + value * 0.75
+            }
+        }
+        if entry.editor_notes is .Some(notes) {
+            if !notes.is_empty() { row.editor_notes = .Some(notes.clone()) }
+        }
+    }
+    row.stats = .Some(OverallStats {
+        product: (stats.atk * stats.def * stats.hp.to_f64() * (1.0 / 1000.0)).round().to_i64(),
+        atk: (stats.atk * 10.0).floor() / 10.0,
+        def: (stats.def * 10.0).floor() / 10.0,
+        hp: stats.hp,
+    })
+    row.score = (score * 10.0).floor() / 10.0
+    row.scores.push(steady)
+}
+
+priv fn score_overall_rows(g: Game, mut rows: Vec<Row>, cp: i64, cap: f64, edits: Vec<Override>) fails { Invalid } {
+    let first: Map<str, u64> = Map.new()
+    for i in 0..edits.len() {
+        if !first.contains(edits[i].id) { first.insert(edits[i].id.clone(), i) }
+    }
+    for row in mut rows {
+        let (p, steady) = overall_fighter(g, row, cp, cap)?
+        let id = g.data.pokemon[p.original].id
+        let editor: Option<view Override> = if first.lookup(id) is .Some(i) { edits.get_view(i) } else { .None }
+        finish_overall(mut row, p.stats, steady, editor)
+    }
+}
+
+pub fn build_overall(g: Game, cup_name: str, cp: i64, categories: [Vec<Row>], overrides: [OverrideSet]) -> OverallResult fails { Invalid } {
+    let cup = named_cup(g, cup_name)?
+    let cap = cup.own_level_cap() ?? DEFAULT_LEVEL_CAP
+    let set: Option<u64> = .None
+    for i in 0..overrides.len() {
+        if overrides[i].league == cp && overrides[i].cup == cup.name { set = .Some(i) }
+    }
+    let rows = merge_categories(categories)?
+    if set is .Some(i) {
+        score_overall_rows(g, mut rows, cp, cap, overrides[i].pokemon)?
+    } else { score_overall_rows(g, mut rows, cp, cap, [])? }
+    rows.sort_by { a, b => higher_first(a.score, b.score) }
+    let by_consistency = rows.clone()
+    for row in mut by_consistency {
+        row.score = row.scores[5]
+        row.scores = []
+    }
+    by_consistency.sort_by { a, b => higher_first(a.score, b.score) }
+    OverallResult { overall: move rows, consistency: move by_consistency }
 }
 
 pub fn pipeline(g: Game, team: [Fighter], custom: bool) -> Vec<Row> fails { Invalid } {
-    let leads = rank(g, team, g.scenario("leads")?, custom)?
-    let index: Map<str, u64> = Map.new()
-    for i in 0..leads.len() {
-        index.insert(leads[i].id.clone(), i)
-        let value = leads[i].score
-        leads[i].scores.push(value)
+    let categories: Vec<Vec<Row>> = []
+    for slug in OVERALL_CATEGORIES {
+        categories.push(rank(g, team, g.scenario(slug)?, custom)?)
     }
-    for slug in ["closers", "switches", "chargers", "attackers"] {
-        let rows = rank(g, team, g.scenario(slug)?, custom)?
-        for row in rows {
-            let i = index.get(row.id) ?? fail Invalid { reason: "inconsistent scenario" }
-            leads[i].scores.push(row.score)
-        }
+    let cp = if team.is_empty() { 1500 } else { team[0].limit }
+    let cup = if custom { "custom" } else { "all" }
+    let result = build_overall(g, cup, cp, categories, [])?
+    move result.overall
+}
+
+test "overall score keeps precision for the editor blend and low-score rule" {
+    let score = overall_score([88.0, 87.4, 90.2, 94.7, 94.3], 94.0)
+    assert (score - 92.9170370516607).abs() <= 1e-12
+    assert ((score * 0.25 + 95.0 * 0.75) * 10.0).floor() / 10.0 == 94.4
+    let low = overall_score([50.0, 60.0, 55.0, 58.0, 70.0], 72.0)
+    assert (low - 64.91401615194006).abs() <= 1e-12
+    assert (low * 10.0).floor() / 10.0 == 64.9
+}
+
+priv fn overall_example() -> Vec<Vec<Row>> {
+    let categories: Vec<Vec<Row>> = []
+    for _ in 0..5 {
+        categories.push([Row { id: "medicham", name: "N", rating: 500, moveset: ["COUNTER", "PSYCHIC", "none"], score: 50.0 }])
     }
-    for p in team {
-        let i = index.get(g.data.pokemon[p.original].id) ?? fail Invalid { reason: "missing overall entry" }
-        let steady = consistency(g, p)
-        let s = leads[i].scores.clone()
-        leads[i].score = overall_score([s[0], s[1], s[2], s[3], s[4]], steady)
-        leads[i].scores.push(steady)
+    move categories
+}
+
+test "overall accepts none and custom moves and rejects invalid rankings" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let cats = overall_example()
+        let ok = build_overall(g, "all", 1500, cats, [])?
+        assert ok.consistency[0].score == 100.0
+        assert (try build_overall(g, "nope", 1500, cats, [])).is_err()
+        cats[0][0].moveset[1] = "FRENZY_PLANT"
+        assert (try build_overall(g, "all", 1500, cats, [])).is_ok()
+        cats[0][0].moveset[1] = "NOPE_MOVE"
+        assert (try build_overall(g, "all", 1500, cats, [])).is_err()
+        cats[0][0].id = "nope"
+        cats[0][0].moveset = []
+        assert (try build_overall(g, "all", 1500, cats, [])).is_err()
+        cats[1] = []
+        let failure = try build_overall(g, "all", 1500, cats, [])
+        let .Err(Invalid { reason, .. }) = failure else { assert false; return }
+        assert reason == "ranker: overall: closers has 0 entries, leads 1"
+        assert (try overrides(r#"[{"speciesId":"medicham","editorScore":"90"}]"#)).is_err()
+        assert (try overrides(r#"[{"speciesId":"medicham","editorScore":90,"editorNotes":5}]"#)).is_err()
     }
-    sort_rows(mut leads)
-    move leads
+}
+
+test "overall uses the first species entry in the last matching override set" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let cats = overall_example()
+        let plain = build_overall(g, "all", 1500, cats, [])?
+        let zero = Override { id: "medicham", editor_score: .Some(0.0), editor_notes: .Some("") }
+        let chosen = Override { id: "medicham", editor_score: .Some(90.0), editor_notes: .Some("n") }
+        let sets: Vec<OverrideSet> = [
+            OverrideSet { league: 1500, cup: "all", pokemon: [zero.clone()] },
+            OverrideSet { league: 1500, cup: "all", pokemon: [chosen, zero.clone()] },
+            OverrideSet { league: 2500, cup: "all", pokemon: [zero] },
+        ]
+        let result = build_overall(g, "all", 1500, cats, sets)?
+        let row = result.overall[0]
+        let raw = overall_score([50.0, 50.0, 50.0, 50.0, 50.0], result.consistency[0].score)
+        assert row.score == ((raw * 0.25 + 90.0 * 0.75) * 10.0).floor() / 10.0
+        assert row.score != plain.overall[0].score
+        assert (row.editor_score ?? 0.0) == 90.0 && (row.editor_notes ?? "") == "n"
+        assert result.consistency[0].scores.is_empty()
+        assert (result.consistency[0].editor_notes ?? "") == "n"
+        sets.truncate(1)
+        let unedited = build_overall(g, "all", 1500, cats, sets)?
+        assert unedited.overall[0].score == plain.overall[0].score
+        assert unedited.overall[0].editor_score.is_none() && unedited.overall[0].editor_notes.is_none()
+    }
+}
+
+test "overall reads the level cap from the game master" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let cats = overall_example()
+        let custom = build_overall(g, "custom", 1500, cats, [])?
+        let classic = build_overall(g, "classic", 1500, cats, [])?
+        let .Some(a) = custom.overall[0].stats else { assert false; return }
+        let .Some(b) = classic.overall[0].stats else { assert false; return }
+        assert a.product == 2103 && b.product == 1901
+        assert a.atk == 106.9 && a.def == 139.4 && a.hp == 141
+    }
 }
 
 test "combine five scenarios and consistency by species" {
@@ -112,5 +250,41 @@ test "combine five scenarios and consistency by species" {
             assert row.scores.len() == 6
             assert row.score > 0.0 && row.score <= 100.0
         }
+    }
+}
+
+test "overall pairs rows by sorted name and keeps the overall order for consistency ties" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let cats = overall_example()
+        for cat in mut cats {
+            cat.push(Row { id: "venusaur", name: "A", rating: 400, moveset: ["VINE_WHIP", "SLUDGE", "none"], score: 20.0 })
+        }
+        cats[1][0].id = "venusaur"
+        cats[1][1].id = "medicham"
+        cats[1][1].has_score = false
+        cats[0][0].moves.fast = [
+            MoveUse { id: "A", uses: .Some(0.0) }, MoveUse { id: "B", uses: .None },
+            MoveUse { id: "C", uses: .Some(30.0) }, MoveUse { id: "Z", uses: .Some(-1.0) },
+        ]
+        let result = build_overall(g, "all", 1500, cats, [])?
+        let first = result.overall[0]
+        assert first.id == "medicham" && first.scores[1] == 50.0
+        assert first.moves.fast[0].id == "C" && first.moves.fast[1].id == "B"
+        assert first.moves.fast[2].id == "A" && first.moves.fast[3].id == "Z"
+        assert result.overall[1].scores[1].is_nan() && result.overall[1].score == 0.0
+        assert result.consistency[0].id == "medicham" && result.consistency[1].id == "venusaur"
+        assert result.consistency[0].score == 100.0 && result.consistency[1].score == 100.0
+    }
+}
+
+test "overall retains move changes after custom move selection in Shield Form" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let cats = overall_example()
+        cats[0][0].id = "aegislash_shield"
+        cats[0][0].moveset = ["AEGISLASH_CHARGE_PSYCHO_CUT", "CRUNCH", "DARK_PULSE"]
+        let result = build_overall(g, "all", 1500, cats, [])?
+        assert result.consistency[0].score == 100.0
     }
 }

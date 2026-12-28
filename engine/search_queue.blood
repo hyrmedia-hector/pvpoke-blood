@@ -1,0 +1,181 @@
+namespace pvpoke
+
+priv const SEARCH_END: u64 = std.u64.MAX
+
+@derive(Copy)
+priv struct SearchState {
+    turn: f64,
+    energy: f64 = 0.0,
+    health: f64 = 0.0,
+    shields: i64 = 0,
+    buffs: i64 = 0,
+    debuffs: i64 = 0,
+    moves: u64 = SEARCH_END,
+    next: u64 = SEARCH_END,
+}
+
+@derive(Copy)
+priv struct SearchLinks {
+    head: u64 = SEARCH_END,
+    tail: u64 = SEARCH_END,
+}
+
+@derive(Copy)
+priv struct TurnBucket {
+    turn: f64,
+    links: SearchLinks,
+}
+
+// Integer turns below 256 have a direct index. The bitmap gives the first
+// occupied turn. Keep the other turns in order in a separate list.
+priv struct SearchQueue {
+    states: Vec<SearchState> = [],
+    fast: [SearchLinks; 256] = [SearchLinks {}; 256],
+    occupied: [u64; 4] = [0, 0, 0, 0],
+    slow: Vec<TurnBucket> = [],
+    slow_only: bool = false,
+}
+
+priv fn clear_search_queue(mut q: SearchQueue) {
+    q.states.clear()
+    q.occupied = [0, 0, 0, 0]
+    q.slow.clear()
+    q.slow_only = false
+}
+
+priv fn first_fast_turn(q: SearchQueue) -> u64 {
+    for word in 0..4u64 {
+        let bits = q.occupied[word]
+        if bits != 0 { return word * 64 + bits.trailing_zeros() }
+    }
+    SEARCH_END
+}
+
+priv fn put_bucket(mut buckets: Vec<TurnBucket>, at: u64, bucket: TurnBucket) {
+    let n = buckets.len()
+    buckets.push(bucket)
+    if at < n {
+        buckets.copy_within(at + 1, at, n - at)
+        buckets[at] = bucket
+    }
+}
+
+// A NaN stops every subsequent insertion at its position. Move all fast
+// buckets into the list before the first NaN so this rule applies to them.
+priv fn merge_search_buckets(mut q: SearchQueue) {
+    let at: u64 = 0
+    for word in 0..4u64 {
+        let bits = q.occupied[word]
+        while bits != 0 {
+            let index = word * 64 + bits.trailing_zeros()
+            let turn = index.to_f64()
+            while at < q.slow.len() && q.slow[at].turn < turn { at += 1 }
+            put_bucket(mut q.slow, at, TurnBucket { turn, links: q.fast[index] })
+            at += 1
+            bits = bits.clear_lowest()
+        }
+        q.occupied[word] = 0
+    }
+    q.slow_only = true
+}
+
+// Strict insertion puts the state before all other states on this turn.
+priv fn link_search_state(mut states: Vec<SearchState>, links: SearchLinks, index: u64, strict: bool) -> SearchLinks {
+    if strict {
+        states[index].next = links.head
+        return SearchLinks { head: index, tail: links.tail }
+    }
+    states[links.tail].next = index
+    SearchLinks { head: links.head, tail: index }
+}
+
+priv fn queue_search_state(mut q: SearchQueue, state: SearchState, strict: bool) {
+    let index = q.states.len()
+    let turn = state.turn
+    let links = SearchLinks { head: index, tail: index }
+    q.states.push(SearchState { next: SEARCH_END, ..state })
+    if !q.slow_only && turn >= 0.0 && turn < 256.0 && turn == turn.floor() {
+        let t = turn.to_u64()
+        let word = t >> 6
+        let bit = 1u64 << (t & 63)
+        if (q.occupied[word] & bit) == 0 {
+            q.fast[t] = links
+            q.occupied[word] |= bit
+        } else {
+            q.fast[t] = link_search_state(mut q.states, q.fast[t], index, strict)
+        }
+        return
+    }
+    if turn.is_nan() && !q.slow_only { merge_search_buckets(mut q) }
+    let at: u64 = 0
+    while at < q.slow.len() && q.slow[at].turn < turn { at += 1 }
+    if at < q.slow.len() && q.slow[at].turn == turn {
+        q.slow[at].links = link_search_state(mut q.states, q.slow[at].links, index, strict)
+    } else {
+        put_bucket(mut q.slow, at, TurnBucket { turn, links })
+    }
+}
+
+priv fn front_search_turn(q: SearchQueue) -> u64 {
+    let t = first_fast_turn(q)
+    if !q.slow.is_empty() && (t == SEARCH_END || q.slow[0].turn < t.to_f64()) { return 256 }
+    t
+}
+
+priv fn update_search_front(mut q: SearchQueue, t: u64, links: SearchLinks) {
+    if t == 256 {
+        if links.head == SEARCH_END {
+            q.slow.drop_front(1)
+            if q.slow.is_empty() { q.slow_only = false }
+        } else {
+            q.slow[0].links = links
+        }
+    } else if links.head == SEARCH_END {
+        q.occupied[t >> 6] &= ~(1u64 << (t & 63))
+    } else {
+        q.fast[t] = links
+    }
+}
+
+priv fn pop_search_state(mut q: SearchQueue) -> Option<SearchState> {
+    let t = front_search_turn(q)
+    if t == SEARCH_END { return .None }
+    let links = if t == 256 { q.slow[0].links } else { q.fast[t] }
+    let state = q.states[links.head]
+    links.head = state.next
+    update_search_front(mut q, t, links)
+    .Some(state)
+}
+
+@derive(Copy)
+priv enum SearchMatch { Drop, Block, Keep }
+
+// Compare only the first turn. Remove inferior states even if a different
+// state on the same turn blocks insertion.
+priv fn dedup_search_turn(mut q: SearchQueue, turn: f64, compare: SearchState -> SearchMatch) -> bool {
+    let t = front_search_turn(q)
+    if t == SEARCH_END { return true }
+    let links = if t == 256 { q.slow[0].links } else { q.fast[t] }
+    if q.states[links.head].turn != turn { return true }
+    let insert = true
+    let prev = SEARCH_END
+    let index = links.head
+    while index != SEARCH_END {
+        let state = q.states[index]
+        match compare(state) {
+            .Drop => {
+                if prev == SEARCH_END {
+                    links.head = state.next
+                } else {
+                    q.states[prev].next = state.next
+                }
+                if links.tail == index { links.tail = prev }
+            },
+            .Block => { insert = false; prev = index },
+            .Keep => { prev = index }
+        }
+        index = state.next
+    }
+    update_search_front(mut q, t, links)
+    insert
+}

@@ -1,0 +1,81 @@
+namespace pvpoke
+
+// Capture the defense values at the time of the call. A later stage change
+// does not change the result of a calculation with the saved defender.
+pub struct Defender {
+    pub defense: f64,
+    pub type_eff: [f64; 18],
+    pub max_hp: i64,
+}
+
+pub fn Side.defender(s: Side, g: Game) -> Defender {
+    Defender {
+        defense: effective_defense(g, s),
+        type_eff: effectiveness_table(g.data.pokemon[s.fighter.species].types),
+        max_hp: s.fighter.stats.hp,
+    }
+}
+
+pub fn Defender.type_effectiveness(d: Defender, element: str) -> f64 {
+    if type_index(element) is .Some(i) { return d.type_eff[i] }
+    1.0
+}
+
+@derive(Copy)
+pub struct MoveMetrics {
+    pub stab: f64,
+    pub damage: i64,
+    pub dps: f64,
+    pub dpe: f64 = 0.0,
+    pub eps: f64 = 0.0,
+    pub deps: f64 = 0.0,
+}
+
+pub fn Side.damage_to(s: Side, g: Game, index: u64, defender: Defender) -> i64 {
+    let m = g.data.moves[index]
+    if m.method == "percentMaxHP" { return percent_max_hp(m.power, defender.max_hp) }
+    let attack = effective_attack(g, s)
+    if m.charged && is_aegislash_shield(g, s) {
+        if form_stats(g, s.fighter, "aegislash_blade") is .Some(blade) { attack = blade.atk }
+    }
+    let element = move_type(g, s.fighter, m)
+    let bonus = if g.data.pokemon[s.fighter.species].types.contains(element) { STAB } else { 1.0 }
+    let mega = mega_multiplier(m.mega && is_mega(g, s), s.fighter.mega_level)
+    default_damage(m.power, bonus, attack, defender.defense, defender.type_effectiveness(element), 1.0, mega)
+}
+
+// Compute the values for any move in the pool. The game master stays immutable.
+pub fn initialize_move(g: Game, s: Side, index: u64, opponent: Option<view Defender>) -> MoveMetrics {
+    let m = g.data.moves[index]
+    let element = move_type(g, s.fighter, m)
+    let bonus = if g.data.pokemon[s.fighter.species].types.contains(element) { STAB } else { 1.0 }
+    let hit = if opponent is .Some(target) {
+        s.damage_to(g, index, target)
+    } else { (m.power.to_f64() * bonus).floor().to_i64() }
+    let duration = m.cooldown.to_f64() / 500.0
+    let metrics = MoveMetrics { stab: bonus, damage: hit, dps: hit.to_f64() / duration }
+    if m.energy > 0 {
+        metrics.dpe = buffed_dpe(g, m, hit)
+    } else {
+        metrics.eps = m.gain.to_f64() / duration
+        metrics.deps = metrics.dps * metrics.eps
+    }
+    metrics
+}
+
+test "move metrics use a snapshot of the defender and preserve neutral STAB" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = side(fighter(g, "venusaur", 1500, 50.0, false)?, 0, 0)
+        let d = side(fighter(g, "charizard", 1500, 50.0, false)?, 0, 0)
+        let saved = d.defender(g)
+        let index = g.move_index("VINE_WHIP")?
+        let raw = initialize_move(g, a, index, .None)
+        assert raw.stab == STAB && raw.dps * raw.eps == raw.deps
+        let hit = damage(g, a, d, g.data.moves[index])
+        d.defense = -4
+        let against = initialize_move(g, a, index, .Some(saved))
+        assert against.damage == hit && saved.type_effectiveness("none") == 1.0
+        assert a.damage_to(g, index, d.defender(g)) > hit
+    }
+}

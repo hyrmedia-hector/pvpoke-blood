@@ -1,0 +1,120 @@
+namespace pvpoke
+
+@derive(Copy, std.Eq)
+pub enum DecisionMethod { Default, Random }
+
+@derive(Copy, std.Eq)
+pub enum ShieldPolicy { Ai, Always, Ko }
+
+@derive(std.Eq)
+pub struct BattleOverride {
+    pub actor: u64,
+    pub turn: i64,
+    pub move_id: str,
+    // This index selects a charged slot before the battle sorts the moves.
+    pub charged_index: Option<u64> = .None,
+    pub force_shield: Option<bool> = .None,
+    pub force_buff: Option<bool> = .None,
+}
+
+@derive(std.Eq)
+pub struct Policy {
+    pub shield_mode: ShieldPolicy = .Ai,
+    pub overrides: Vec<BattleOverride> = [],
+}
+
+priv fn find_override(policy: Policy, actor: u64, turn: i64, id: str) -> Option<view BattleOverride> {
+    for i in 0..policy.overrides.len() {
+        let entry = policy.overrides[i]
+        if entry.actor == actor && entry.turn == turn && entry.move_id == id {
+            return policy.overrides.get_view(i)
+        }
+    }
+    .None
+}
+
+priv fn override_action(b: Battle, actor: u64, g: Game) -> Option<u64> {
+    let .Some(policy) = b.policy else { return .None }
+    for entry in policy.overrides {
+        if entry.actor != actor || entry.turn != b.turns { continue }
+        let .Some(slot) = entry.charged_index else { continue }
+        let a = b.sides[actor]
+        let .Some(index) = a.fighter.charged_slot(slot) else { return .None }
+        if a.energy < g.data.moves[index].energy { return .None }
+        return .Some(slot)
+    }
+    .None
+}
+
+priv fn shield_policy(b: Battle, use_shield: bool, actor: u64, m: Move, damage: i64) -> bool {
+    let .Some(policy) = b.policy else { return use_shield }
+    if find_override(policy, actor, b.turns, m.id) is .Some(entry) {
+        if entry.force_shield is .Some(force) { return force }
+    }
+    if b.decision_method == .Random { return use_shield }
+    match policy.shield_mode {
+        .Ai => use_shield,
+        .Always => true,
+        .Ko => damage >= b.sides[1 - actor].hp,
+    }
+}
+
+priv fn buff_policy(b: Battle, apply: bool, actor: u64, m: Move) -> bool {
+    let .Some(policy) = b.policy else { return apply }
+    if find_override(policy, actor, b.turns, m.id) is .Some(entry) { return entry.force_buff ?? apply }
+    apply
+}
+
+// If two moves can knock out a shielded target, avoid a self-debuff
+// when the other move costs the same amount of energy or less.
+priv fn avoid_debuff(g: Game, a: Side, d: Side, mut options: [Weighted<u64>]) {
+    if options.len() < 2 || d.shields <= 0 { return }
+    let x = a.active.order[options[0].name]
+    let y = a.active.order[options[1].name]
+    if a.active.charged_damage[x] < d.hp || a.active.charged_damage[y] < d.hp { return }
+    if a.active.debuff[x] && !a.active.debuff[y] && charge_cost(g, a, y) <= charge_cost(g, a, x) {
+        options[0].weight = 0.0
+    } else if a.active.debuff[y] && !a.active.debuff[x] && charge_cost(g, a, x) <= charge_cost(g, a, y) {
+        options[1].weight = 0.0
+    }
+}
+
+priv fn decide_random_action(g: Game, mut b: Battle, actor: u64) -> i64 {
+    let other = 1 - actor
+    let energy = b.sides[actor].energy
+    let count = b.sides[actor].fighter.count
+    let order = b.sides[actor].active.order
+    let best_cost = if count == 0 { 0 } else { charge_cost(g, b.sides[actor], b.sides[actor].active.best) }
+    let divisor = if energy < best_cost { 50.0 } else { 4.0 }
+    let weight = (energy.to_f64() / divisor).round()
+    if energy == 100 { weight *= 2.0 }
+    let fast_weight: f64 = 10.0
+    let options: [Weighted<u64>; 4] = [
+        Weighted { name: 3, weight: 0.0 }, Weighted { name: 3, weight: 0.0 },
+        Weighted { name: 3, weight: 0.0 }, Weighted { name: 3, weight: 0.0 },
+    ]
+    let ready: u64 = 0
+    for i in 0..count {
+        let slot = order[i]
+        let cost = charge_cost(g, b.sides[actor], slot)
+        if energy < cost { continue }
+        let hit = charge_hit(g, b.sides[actor], b.sides[other], slot)
+        b.sides[actor].active.charged_damage[slot] = hit
+        let current = weight
+        if hit >= b.sides[other].hp && b.sides[other].shields == 0 {
+            fast_weight = 0.0
+            weight = 0.0
+        }
+        if i > 0 && hit < b.sides[actor].active.charged_damage[order[0]] &&
+            cost >= charge_cost(g, b.sides[actor], order[0]) && !b.sides[actor].active.boost[slot] {
+            current = 0.0
+        }
+        options[ready] = Weighted { name: i, weight: current }
+        ready += 1
+    }
+    avoid_debuff(g, b.sides[actor], b.sides[other], mut options[0..ready])
+    options[ready].weight = fast_weight
+    // Always draw once. PvPoke uses a fast move for the third active choice too.
+    let chosen = choose_option(b.random(), options[0..ready + 1]).name
+    if chosen < 2 { order[chosen].to_i64() + 1 } else { 0 }
+}

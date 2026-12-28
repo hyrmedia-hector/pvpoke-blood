@@ -1,0 +1,219 @@
+namespace pvpoke
+
+// Each index names a slot in Fighter.charged. Only order changes when the
+// battle logic selects a bait move. The first fighter.count entries are valid.
+pub struct Active {
+    pub order: [u64; 3] = [0, 1, 2],
+    pub fastest: u64 = 0,
+    pub best: u64 = 0,
+    pub fast_damage: i64 = 0,
+    pub charged_damage: [i64; 3] = [0, 0, 0],
+    pub fast_dps: f64 = 0.0,
+    pub eps: f64 = 0.0,
+    pub deps: f64 = 0.0,
+    pub dps: [f64; 3] = [0.0, 0.0, 0.0],
+    pub dpe: [f64; 3] = [0.0, 0.0, 0.0],
+    pub debuff: [bool; 3] = [false, false, false],
+    pub boost: [bool; 3] = [false, false, false],
+    pub attack_debuff: [bool; 3] = [false, false, false],
+    pub defense_debuff: [bool; 3] = [false, false, false],
+    pub marked: [bool; 3] = [false, false, false],
+    // The mark stays on a move when the fighter changes form.
+    selection: [u64; 3] = [0, 0, 0],
+}
+
+priv fn turns(m: Move) -> i64 { m.turns }
+priv fn debuffs(m: Move) -> bool { m.self_debuffing }
+priv fn boosts(m: Move) -> bool { m.self_buffing }
+
+// Use this value for move preferences. The final DPE excludes stat changes.
+priv fn buffed_dpe(g: Game, m: Move, hit: i64) -> f64 {
+    let cost = m.energy.to_f64()
+    let raw = hit.to_f64() / cost
+    if !m.has_buffs() { return raw }
+    let stages = match m.target {
+        "self" => m.buffs[0],
+        "opponent" => -m.buffs[1],
+        _ => 0
+    }
+    if stages <= 0 { return raw }
+    let effect = stages.to_f64() * (80.0 / cost)
+    let divisor = g.data.settings.buff_divisor
+    raw * ((divisor + effect * m.apply_chance) / divisor)
+}
+
+// Stat stages can change the damage during a battle. Keep the initial move
+// order, efficiency values and buff meters until the next move reset.
+priv fn refresh_damage(g: Game, mut a: Side, d: Side) {
+    a.active.fast_damage = damage(g, a, d, g.data.moves[a.fighter.fast])
+    for i in 0..a.fighter.count {
+        a.active.charged_damage[i] = damage(g, a, d, g.data.moves[a.fighter.charged[i]])
+    }
+}
+
+priv fn reset_active(g: Game, mut a: Side, d: Side) {
+    refresh_damage(g, mut a, d)
+    reset_order(g, mut a)
+}
+
+priv fn reset_neutral(g: Game, mut a: Side) {
+    let s = g.data.pokemon[a.fighter.species]
+    a.active.fast_damage = neutral(s, g.data.moves[a.fighter.fast]).to_i64()
+    for i in 0..a.fighter.count {
+        a.active.charged_damage[i] = neutral(s, g.data.moves[a.fighter.charged[i]]).to_i64()
+    }
+    reset_order(g, mut a)
+}
+
+// A move with a 50 percent chance applies on its second use.
+priv fn initial_meter(m: Move) -> f64 {
+    if !m.has_buffs() || m.apply_chance >= 1.0 { return -1.0 }
+    if m.apply_chance == 0.5 { 0.0 } else { m.apply_chance }
+}
+
+// For the next battle of the same pair, reuse the order and efficiency
+// values at zero stages. A cache miss must leave the side intact.
+priv fn reset_for_battle_cached(g: Game, table: DamageTable, index: u64, mut a: Side, d: Side) -> bool {
+    let p = a.fighter
+    let native = g.data.pokemon[p.species].native_stat_buffs
+    if g.data.pokemon[p.form_source ?? p.species].form_change.is_some() ||
+        !p.extra_pool.is_empty() || !p.form_moves.is_empty() ||
+        a.start_attack != 0 || a.start_defense != 0 || native[0] != 0 || native[1] != 0 {
+        return false
+    }
+    if !table.restore_base_damages(g, index, mut a, d) { return false }
+    restore_start_values(mut a)
+    for i in 0..a.fighter.count {
+        a.meters[i + 1] = initial_meter(g.data.moves[a.fighter.charged[i]])
+    }
+    true
+}
+
+priv fn reset_order(g: Game, mut a: Side) {
+    let p = a.fighter
+    let fast = g.data.moves[p.fast]
+    let duration = fast.cooldown.to_f64() / 500.0
+    let active = Active {
+        selection: p.charged,
+        fast_damage: a.active.fast_damage,
+        fast_dps: a.active.fast_damage.to_f64() / duration,
+        eps: fast.gain.to_f64() / duration,
+        fastest: a.active.fastest,
+    }
+    active.deps = active.fast_dps * active.eps
+    for i in 0..p.count {
+        let m = g.data.moves[p.charged[i]]
+        active.marked[i] = a.active.selection[i] == p.charged[i] && a.active.marked[i]
+        active.debuff[i] = debuffs(m) || active.marked[i]
+        active.boost[i] = boosts(m)
+        active.attack_debuff[i] = m.self_attack_debuffing
+        active.defense_debuff[i] = m.self_defense_debuffing
+        let hit = a.active.charged_damage[i]
+        active.charged_damage[i] = hit
+        active.dps[i] = hit.to_f64() / (m.cooldown.to_f64() / 500.0)
+        if m.energy > 0 {
+            active.dpe[i] = if active.marked[i] { hit.to_f64() / m.energy.to_f64() } else { buffed_dpe(g, m, hit) }
+        }
+        a.meters[i + 1] = initial_meter(m)
+
+        // Insert after equal costs. Save the fastest slot before preferences.
+        let j = i
+        while j > 0 && m.energy < g.data.moves[p.charged[active.order[j - 1]]].energy {
+            active.order[j] = active.order[j - 1]
+            j -= 1
+        }
+        active.order[j] = i
+    }
+    if p.count > 0 {
+        active.fastest = active.order[0]
+        for i in 1..p.count { prefer_move(g, p, mut active, i) }
+        for i in 0..p.count {
+            active.dpe[i] = active.charged_damage[i].to_f64() / g.data.moves[p.charged[i]].energy.to_f64()
+        }
+        active.best = best_move(g, p, active)
+    }
+    a.active = move active
+}
+
+priv fn higher_chance(a: Move, b: Move) -> bool {
+    a.has_buffs() && b.has_buffs() && a.apply_chance > b.apply_chance
+}
+
+// A rule can move the first slot to the end of a list of three. Each rule
+// must read the slots again, including the rule that marks special moves.
+priv fn prefer_move(g: Game, p: Fighter, mut active: Active, i: u64) {
+    for rule in 0..7 {
+        let first = active.order[0]
+        let next = active.order[i]
+        let m = g.data.moves[p.charged[next]]
+        let base = g.data.moves[p.charged[first]]
+        let delta = m.energy - base.energy
+        let rotate = match rule {
+            0 => delta == 0 && !active.debuff[next] &&
+                (m.has_buffs() || active.charged_damage[next] > active.charged_damage[first]),
+            1 => delta == 0 && !active.debuff[next] && higher_chance(m, base),
+            2 => {
+                if base.id == "FOCUS_BLAST" && m.id == "ZAP_CANNON" {
+                    let close = active.dpe[next] - active.dpe[first] > -0.3
+                    active.marked[first] = close
+                    active.debuff[first] = close
+                }
+                if g.data.pokemon[p.species].id == "aegislash_shield" {
+                    for j in 0..p.count {
+                        active.marked[j] = true
+                        active.debuff[j] = true
+                    }
+                }
+                false
+            },
+            3 => delta <= 10 && !active.debuff[next] && active.boost[next] &&
+                active.dpe[first] - active.dpe[next] < 0.3,
+            4 => delta <= 10 && active.attack_debuff[first] && !active.debuff[next],
+            5 => delta <= 10 && active.debuff[first] && base.energy > 50 && !active.debuff[next],
+            _ => delta <= 5 && active.boost[next]
+        }
+        if rotate {
+            for j in 1..p.count { active.order[j - 1] = active.order[j] }
+            active.order[p.count - 1] = first
+        }
+    }
+}
+
+priv fn best_move(g: Game, p: Fighter, active: Active) -> u64 {
+    let first = active.order[0]
+    let best = first
+    for i in 0..p.count {
+        let slot = active.order[i]
+        let m = g.data.moves[p.charged[slot]]
+        let gain = active.dpe[slot] - active.dpe[best]
+        if gain > 0.3 || (gain > 0.03 && m.id != "SUPER_POWER" && !active.boost[best]) {
+            best = slot
+        }
+        if (active.dpe[slot] - active.dpe[best]).abs() < 0.03 && !active.debuff[slot] &&
+            higher_chance(m, g.data.moves[p.charged[best]]) {
+            best = slot
+        }
+        if m.id == "OBSTRUCT" { best = slot }
+    }
+    let lead = g.data.moves[p.charged[first]]
+    if lead.id == "OBSTRUCT" && lead.energy - g.data.moves[p.charged[best]].energy <= 5 &&
+        active.dpe[first] / active.dpe[best] > 0.2 {
+        return first
+    }
+    best
+}
+
+pub fn reset_moves(g: Game, mut a: Side, opponent: Option<view Side>) {
+    if opponent is .Some(d) { reset_active(g, mut a, d) } else { reset_neutral(g, mut a) }
+}
+
+pub fn full_reset(g: Game, mut a: Side, opponent: Option<view Side>) fails { Invalid } {
+    a.starting_hp = a.fighter.stats.hp
+    a.start_energy = 0
+    a.start_cooldown = 0
+    a.start_attack = 0
+    a.start_defense = 0
+    a.start_form = .None
+    reset_side(g, mut a, false)?
+    reset_moves(g, mut a, opponent)
+}

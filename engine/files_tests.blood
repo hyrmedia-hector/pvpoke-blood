@@ -1,0 +1,133 @@
+namespace pvpoke
+
+test "read a group in stable species order and accept both fast move keys" {
+    let text = r#"[{"speciesId":"b","fastMove":"F","fastMoves":"other"},{"speciesId":"a","fastMove":"","fastMoves":"A","chargedMoves":["C"],"level":1.5,"weight":2,"shadowType":"shadow","ivs":[0,14,13]},{"speciesId":"a"}]"#
+    let entries = group("\u{feff}$text")?
+    assert entries.len() == 3
+    assert entries[0].id == "a" && entries[0].fast == "A" && entries[0].charged[0] == "C"
+    assert (entries[0].level ?? 0.0) == 1.5 && (entries[0].weight ?? 0.0) == 2.0
+    assert (entries[0].shadow_type ?? "") == "shadow" && (entries[0].ivs ?? [])[1] == 14.0
+    assert entries[1].id == "a" && entries[1].fast.is_empty() && entries[1].weight.is_none()
+    assert entries[2].id == "b" && entries[2].fast == "F"
+    assert (try group("\u{feff}\u{feff}$text")).is_err()
+}
+
+test "decode override arrays and preserve duplicates and missing slots" {
+    let text = r#"[{"speciesId":"a","fastMove":["F"],"weight":0,"editorScore":95,"editorNotes":"note"},{"speciesId":"a","fastMove":[""],"chargedMoves":[]},{"speciesId":"b","fastMove":null}]"#
+    let entries = overrides("\u{feff}$text")?
+    assert entries.len() == 3
+    assert entries[0].fast_array && (entries[0].fast ?? "") == "F" && entries[0].charged.is_none()
+    assert (entries[0].editor_score ?? 0.0) == 95.0 && (entries[0].editor_notes ?? "") == "note"
+    assert !entries[1].fast_array && entries[1].fast.is_none() && entries[1].charged.is_some()
+    assert entries[2].fast.is_none() && entries[2].weight.is_none()
+    let set = OverrideSet { league: 1500, cup: "all", pokemon: entries }
+    let .Some(first) = set.find("a") else { assert false; return }
+    assert (first.weight ?? 1.0) == 0.0
+    assert set.find("c").is_none()
+    assert (try overrides(r#"[{"speciesId":"a","fastMove":[]}]"#)).is_err()
+    assert (try overrides(r#"[{"speciesId":"a","fastMove":["F","G"]}]"#)).is_err()
+    assert (try overrides(r#"[{"speciesId":"a","fastMove":[1]}]"#)).is_err()
+}
+
+test "decode and trim ranking entries with move usage" {
+    let text = r#"[{"speciesId":"a","speciesName":"A","rating":5,"score":90.0,"scores":[1],"moveset":[["F"],"C","D"],"moves":{"fastMoves":[{"moveId":"F","uses":2},{"moveId":"G","uses":1}],"chargedMoves":[{"moveId":"C","uses":3},{"moveId":"D","uses":null},{"moveId":"E","uses":0}]}},{"speciesId":"b","score":89.9}]"#
+    let entries = rankings("\u{feff}$text")?
+    assert entries[0].name == "A" && entries[0].scores[0] == 1.0
+    assert (entries[0].moves.fast[0].uses ?? 0.0) == 2.0 && entries[0].moves.charged[1].uses.is_none()
+    assert entries[0].moveset[0] == "F" && entries[1].moveset.is_empty()
+    for entry in mut entries { entry.trim() }
+    let expected = r#"[{"speciesId":"a","score":90,"moveset":["F","C","D"],"moves":{"fastMoves":[{"moveId":"F"}],"chargedMoves":[{"moveId":"C"},{"moveId":"D"}]}},{"speciesId":"b","score":89.9,"moveset":[],"moves":{}}]"#
+    assert std.json.encode(entries) == expected
+    assert rankings(r#"[{"speciesId":"a"}]"#)?[0].score == 0.0
+    assert (try rankings(r#"[{"speciesId":"a","moveset":[["X","Y"]]}]"#)).is_err()
+    assert (try rankings(r#"[{"speciesId":"a","score":null}]"#)).is_err()
+}
+
+test "trim files without reading discarded scores and usage fields" {
+    let text = r#"[{"speciesId":"\u0061","score":99.0,"scores":[null],"moveset":[ ["X"], "Y" ],"moves":{"fastMoves":[{"moveId":"F","uses":"x"}],"extraChargedMoves":[{"moveId":"C"},{"moveId":"D"}]}}]"#
+    let expected = r#"[{"speciesId":"a","score":99.0,"moveset":[["X"],"Y"],"moves":{"fastMoves":[{"moveId":"F"}],"extraChargedMoves":[{"moveId":"C"}]}}]"#
+    assert trim_rankings("\u{feff}$text")? == expected
+    assert trim_rankings(expected)? == expected
+    assert (try rankings(text)).is_err()
+    assert (try trim_rankings(r#"[{"speciesId":"a"}]"#)).is_err()
+    assert (try trim_rankings(r#"[{"speciesId":"a","score":1,"moveset":null}]"#)).is_err()
+    assert decode_moveset(r#"[["X"],"Y"]"#)?.fast_array
+    assert ranking_path("all", "leads", 500) == "rankings/all/leads/rankings-500.json"
+    assert override_path("custom", 1500) == "overrides/custom/1500.json"
+}
+
+test "override validation precedes selection and includes every extra move" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "swampert", 1500, 50.0, false)?
+        let before = std.text.join(moveset(g, p), " ")
+        let invalid = overrides(r#"[{"speciesId":"swampert","fastMove":"MUD_SHOTT"},{"speciesId":"swampert","fastMove":"none"},{"speciesId":"swampert","fastMove":"WATER_GUN","chargedMoves":["SURF","EARTHQUAKEE"]},{"speciesId":"swampert","chargedMoves":["SURF"],"extraChargedMoves":["SURF","EARTHQUAKEE"]}]"#)?
+        for edit in invalid {
+            assert (try apply_override(g, mut p, edit)).is_err()
+            assert std.text.join(moveset(g, p), " ") == before
+        }
+        let edits = overrides(r#"[{"speciesId":"swampert","fastMove":"VINE_WHIP","chargedMoves":["FRENZY_PLANT","none"]}]"#)?
+        apply_override(g, mut p, edits[0])?
+        assert std.text.join(moveset(g, p), " ") == "VINE_WHIP FRENZY_PLANT"
+        assert knows_move(g, p, "VINE_WHIP") && knows_move(g, p, "FRENZY_PLANT")
+    }
+}
+
+test "use the first matching set and entry and distinguish missing and empty charged lists" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "swampert", 1500, 50.0, false)?
+        let first = p.charged[0]
+        let set = OverrideSet {
+            league: 1500, cup: "all",
+            pokemon: overrides(r#"[{"speciesId":"swampert","weight":3},{"speciesId":"swampert","weight":4}]"#)?,
+        }
+        let sets = [set.clone()]
+        override_moveset(g, mut p, 2500, "all", sets)?
+        override_moveset(g, mut p, 1500, "mega", sets)?
+        assert p.weight == 1.0
+        override_moveset(g, mut p, 1500, "all", [OverrideSet { league: 1500, cup: "all", pokemon: [] }, set])?
+        assert p.weight == 1.0
+        override_moveset(g, mut p, 1500, "all", sets)?
+        assert p.weight == 3.0 && p.count == 2
+        apply_override(g, mut p, Override { id: "swampert", charged: .Some([]) })?
+        assert p.count == 1 && p.charged[0] == first && p.weight == 3.0
+        apply_override(g, mut p, Override { id: "swampert", charged: .Some(["HYDRO_CANNON"]) })?
+        assert p.count == 1 && g.data.moves[p.charged[0]].id == "HYDRO_CANNON"
+    }
+}
+
+test "force mode selects first usage rows before it applies overrides" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let text = r#"[{"speciesId":"charizard","score":91,"moveset":[["AIR_SLASH"],"OVERHEAT"],"moves":{"fastMoves":[{"moveId":"EMBER","uses":1},{"moveId":"FIRE_SPIN","uses":10}],"chargedMoves":[{"moveId":"FIRE_BLAST"},{"moveId":"DRAGON_CLAW"},{"moveId":"FLAMETHROWER"}]}},{"speciesId":"charizard","score":50}]"#
+        let entries = rankings(text)?
+        assert std.text.join(selected(entries[0])?, " ") == "AIR_SLASH OVERHEAT"
+        let team = prepare_ranked(g, ["charizard"], 1500, 50.0, entries, [])?
+        assert std.text.join(moveset(g, team[0]), " ") == "EMBER FIRE_BLAST DRAGON_CLAW"
+        let edits = overrides(r#"[{"speciesId":"charizard","fastMove":["FIRE_SPIN"],"weight":2},{"speciesId":"charizard","weight":4}]"#)?
+        let set = OverrideSet { league: 1500, cup: "all", pokemon: edits }
+        let result = prepare_roster(g, ["charizard_xl"], 1500, 50.0, "all", .Some(rankings(trim_rankings(text)?)?), [set])?
+        assert std.text.join(moveset(g, result[0]), " ") == "FIRE_SPIN FIRE_BLAST DRAGON_CLAW"
+        assert result[0].weight == 2.0
+        let bad = Entry { id: "charizard", moveset: ["AIR_SLASH", "OVERHEAT"] }
+        assert (try prepare_ranked(g, ["charizard"], 1500, 50.0, [bad], [])).is_err()
+    }
+}
+
+test "a missing ranking keeps defaults and an empty ranking selects automatically" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let ids: Vec<str> = ["venusaur"]
+        let defaults = prepare_roster(g, ids, 1500, 50.0, "all", .None, [])?
+        let automatic = prepare_roster(g, ids, 1500, 50.0, "all", .Some([]), [])?
+        assert g.data.moves[defaults[0].fast].id == "RAZOR_LEAF"
+        assert g.data.moves[automatic[0].fast].id == "VINE_WHIP"
+        let edits = overrides(r#"[{"speciesId":"venusaur","extraChargedMoves":["SLUDGE"]},{"speciesId":"venusaur_mega","chargedMoves":["FRENZY_PLANT","SOLAR_BEAM","PETAL_BLIZZARD"],"extraChargedMoves":["SLUDGE","SLUDGE_BOMB"]}]"#)?
+        let result = prepare_roster(g, ["venusaur", "venusaur_mega"], 1500, 50.0, "mega", .None, [
+            OverrideSet { league: 1500, cup: "mega", pokemon: edits },
+        ])?
+        assert result[0].count == 2
+        assert result[1].count == 3 && g.data.moves[result[1].charged[2]].id == "SLUDGE"
+    }
+}

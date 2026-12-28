@@ -1,0 +1,352 @@
+namespace pvpoke
+
+// Use plain decimal text for numeric filter values and point messages.
+priv fn team_number(x: f64) -> str {
+    let text = std.text.show(x)
+    let parts = text.split("e")
+    if parts.len() == 1 { return std.text.strip_suffix(text, ".0") ?? text.clone() }
+    let exponent = std.num.parse_i64(parts[1]) ?? 0
+    let sign = if x < 0.0 { "-" } else { "" }
+    let digits = parts[0].replace("-", "").replace(".", "")
+    if exponent < 0 {
+        return "${sign}0.${std.text.repeat("0", (-exponent - 1).to_u64())}$digits"
+    }
+    let split = exponent.to_u64() + 1
+    if split >= digits.len() { return "$sign$digits${std.text.repeat("0", split - digits.len())}" }
+    "$sign${digits[0..split]}.${digits[split..digits.len()]}"
+}
+
+priv fn team_error(message: str) -> Invalid { Invalid { reason: "teamRules: $message" } }
+
+priv fn team_field(v: std.json.Value, key: str, position: u64) -> std.json.Value {
+    if v.is_array() { return v.at(position) ?? .Null }
+    v.get(key) ?? .Null
+}
+
+// A record can also use the field order of the JSON schema.
+priv fn rule_fields(record: str) -> Vec<str> {
+    match record {
+        "TeamRulesJson" => ["uniqueTypes", "maxMegas", "factions", "limits", "slots", "points"],
+        "PoolJson" => ["name", "pool"],
+        "LimitJson" => ["name", "pool", "min", "max"],
+        "PointsJson" => ["budget", "floor", "costs"],
+        "CostJson" => ["points", "pool"],
+        "FilterJson" => ["filterType", "values"],
+        _ => [],
+    }
+}
+
+priv fn wrong_rule_type(v: std.json.Value, expected: str) -> Invalid {
+    let found = match v {
+        .Str { .. } => "string ${v.encode()}",
+        .Number { .. } => {
+            if v.as_u64().is_some() || (v.as_i64().is_some() && v.encode() != "-0") {
+                "integer `${v.encode()}`"
+            } else {
+                let decimal = team_number(v.as_f64() ?? 0.0)
+                if !decimal.contains(".") { decimal.push(".0") }
+                "floating point `$decimal`"
+            }
+        },
+        .Bool { .. } => "boolean `${v.encode()}`",
+        .List { .. } => "sequence",
+        .Object { .. } => "map",
+        .Null => "null",
+    }
+    team_error("invalid type: $found, expected $expected")
+}
+
+priv fn validate_rule_field(record: str, key: str, v: std.json.Value) fails { Invalid } {
+    if v.is_null() { return }
+    match key {
+        "uniqueTypes" => { if !v.is_bool() { fail wrong_rule_type(v, "a boolean") } },
+        "maxMegas" | "min" | "max" => {
+            let n = v.as_i64()
+            if n.is_none() || v.encode() == "-0" {
+                if v.as_u64().is_none() { fail wrong_rule_type(v, "i32") }
+            }
+            let i = n ?? 2147483648
+            if i < -2147483648 || i > 2147483647 {
+                fail team_error("invalid value: integer `${v.encode()}`, expected i32")
+            }
+        },
+        "name" | "filterType" => { if !v.is_str() { fail wrong_rule_type(v, "a string") } },
+        "points" | "budget" | "floor" => {
+            if record == "TeamRulesJson" { validate_rule_record("PointsJson", v)? }
+            else if v.as_f64().is_none() { fail wrong_rule_type(v, "f64") }
+        },
+        _ => {
+            if !v.is_array() { fail wrong_rule_type(v, "a sequence") }
+            if key == "values" { return }
+            let child = match key {
+                "limits" => "LimitJson",
+                "costs" => "CostJson",
+                "pool" => "FilterJson",
+                _ => "PoolJson",
+            }
+            for i in 0..v.len() {
+                if v.at_view(i) is .Some(item) { validate_rule_record(child, item)? }
+            }
+        },
+    }
+}
+
+// Validate the entire structure before checking conflicts or pool contents.
+// JSON object keys are read in sorted order. A duplicate uses its last value.
+priv fn validate_rule_record(record: str, v: std.json.Value) fails { Invalid } {
+    let fields = rule_fields(record)
+    if v.is_array() {
+        for i in 0..std.num.min(fields.len(), v.len()) {
+            if v.at_view(i) is .Some(item) { validate_rule_field(record, fields[i], item)? }
+        }
+        if v.len() < fields.len() {
+            fail team_error("invalid length ${v.len()}, expected struct $record with ${fields.len()} elements")
+        }
+        if v.len() > fields.len() {
+            fail team_error("invalid length ${v.len()}, expected fewer elements in array")
+        }
+        return
+    }
+    let .Object { keys, .. } = v else { fail wrong_rule_type(v, "struct $record") }
+    let names: Vec<str> = []
+    for i in 0..keys.len() { names.push(keys.get(i).clone()) }
+    names.sort()
+    for i in 0..names.len() {
+        let key = names[i]
+        if i > 0 && names[i - 1] == key { continue }
+        if !fields.contains(key) {
+            let options = ""
+            for j in 0..fields.len() {
+                if j > 0 {
+                    options.push(if fields.len() == 2 { " or " } else { ", " })
+                }
+                options.push("`${fields[j]}`")
+            }
+            let prefix = if fields.len() > 2 { "one of " } else { "" }
+            fail team_error("unknown field `$key`, expected $prefix$options")
+        }
+        if v.get_view(key) is .Some(value) { validate_rule_field(record, key, value)? }
+    }
+}
+
+priv fn prepare_team_filter(value: std.json.Value, path: str) -> TeamFilter fails { Invalid } {
+    let found = team_field(value, "filterType", 0).as_str() ?? ""
+    let kind: TeamFilterKind = match found {
+        "type" => .Type,
+        "tag" => .Tag,
+        "id" => .Id,
+        "dex" => .Dex,
+        _ => fail team_error("$path: filterType is type, tag, id or dex, not ${std.json.encode(found)}"),
+    }
+    let values = team_field(value, "values", 1)
+    let filter = TeamFilter { kind: move kind }
+    for i in 0..values.len() {
+        let .Some(v) = values.at_view(i) else { continue }
+        if v.as_str() is .Some(s) {
+            filter.text.push(std.text.lower(s))
+            let number: Option<f64> = try std.num.parse_f64(s)
+            if number is .Some(x) { filter.nums.push(x) }
+        } else if v.as_f64() is .Some(x) {
+            filter.text.push(team_number(x))
+            filter.nums.push(x)
+        } else {
+            fail team_error("$path: a value is a string or a number")
+        }
+    }
+    let n = filter.nums.len()
+    if found == "dex" && (n == 0 || n % 2 != 0 || n != values.len()) {
+        fail team_error("$path: a dex filter has number values in pairs (ranges)")
+    }
+    move filter
+}
+
+priv fn prepare_team_pool(value: std.json.Value, path: str) -> Pool fails { Invalid } {
+    let name = team_field(value, "name", 0).as_str() ?? ""
+    let filters = team_field(value, "pool", 1)
+    if filters.len() == 0 { fail team_error("$path: a pool needs a filter") }
+    let pool = Pool { name: move name }
+    for i in 0..filters.len() {
+        if filters.at_view(i) is .Some(item) {
+            pool.filters.push(prepare_team_filter(item, "$path: pool[$i]")?)
+        }
+    }
+    move pool
+}
+
+priv fn read_team_points(value: std.json.Value) -> Points fails { Invalid } {
+    let budget = team_field(value, "budget", 0).as_f64() ?? 0.0
+    let floor = team_field(value, "floor", 1).as_f64() ?? 0.0
+    if budget <= 0.0 || floor < 0.0 || budget.is_infinite() {
+        fail team_error("points: budget above 0, floor 0 or more")
+    }
+    let points = Points { budget: budget, floor: floor }
+    let costs = team_field(value, "costs", 2)
+    for i in 0..costs.len() {
+        let .Some(c) = costs.at_view(i) else { continue }
+        let pool = prepare_team_pool(c, "points.costs[$i]")?
+        let cost = team_field(c, "points", 0).as_f64() ?? 0.0
+        if cost < 0.0 { fail team_error("points.costs[$i]: points are 0 or more") }
+        points.costs.push(TeamCost { points: cost, pool: move pool })
+    }
+    move points
+}
+
+priv fn read_team_limit(value: std.json.Value, index: u64) -> Limit fails { Invalid } {
+    let pool = prepare_team_pool(value, "limits[$index]")?
+    if pool.name == LIMIT_MEGA || pool.name == LIMIT_RESTRICTED {
+        fail team_error("limits[$index]: the name ${std.json.encode(pool.name)} is taken (use maxMegas or restrictedPicks)")
+    }
+    let minimum = team_field(value, "min", 2).as_i64() ?? 0
+    let maximum = team_field(value, "max", 3).as_i64() ?? -1
+    if minimum < 0 || (maximum >= 0 && minimum > maximum) {
+        fail team_error("limits[$index]: 0 <= min <= max")
+    }
+    Limit { pool: move pool, min: minimum, max: if maximum >= 0 { .Some(maximum) } else { .None } }
+}
+
+priv fn read_team_object(mut rules: Rules, v: std.json.Value) fails { Invalid } {
+    if v.is_null() { return }
+    if !v.is_object() { fail team_error("teamRules is not an object") }
+    validate_rule_record("TeamRulesJson", v)?
+    let points = v.get("points") ?? std.json.Value.Null
+    let slots = v.get("slots") ?? std.json.Value.Null
+    if !points.is_null() && rules.points.is_some() {
+        fail team_error("give the points in teamRules.points or in tierRules, not both")
+    }
+    if slots.len() > 0 && !rules.slots.is_empty() {
+        fail team_error("give the slots in teamRules.slots or in slots, not both")
+    }
+    if team_field(v, "uniqueTypes", 0).as_bool() ?? false { rules.unique_types = true }
+    let megas = team_field(v, "maxMegas", 1).as_i64() ?? 1
+    if megas < 0 { fail team_error("maxMegas is 0 or more") }
+    rules.limits[0].max = .Some(megas)
+    let factions = team_field(v, "factions", 2)
+    for i in 0..factions.len() {
+        if factions.at_view(i) is .Some(f) { rules.factions.push(prepare_team_pool(f, "factions[$i]")?) }
+    }
+    let limits = team_field(v, "limits", 3)
+    for i in 0..limits.len() {
+        if limits.at_view(i) is .Some(l) { rules.limits.push(read_team_limit(l, i)?) }
+    }
+    for i in 0..slots.len() {
+        if slots.at_view(i) is .Some(s) { rules.slots.push(prepare_team_pool(s, "slots[$i]")?) }
+    }
+    if !points.is_null() { rules.points = .Some(read_team_points(points)?) }
+}
+
+// A malformed legacy field counts as absent. Decode a complete field before
+// changing the rules, so an invalid item discards its entire list.
+priv fn legacy_record(v: std.json.Value, size: u64) -> bool {
+    v.is_object() || (v.is_array() && v.len() == size)
+}
+
+priv fn legacy_ids(v: std.json.Value) -> Vec<str> fails { Invalid } {
+    let ids: Vec<str> = []
+    if v.is_null() { return move ids }
+    if !v.is_array() { fail wrong_rule_type(v, "a sequence") }
+    for i in 0..v.len() {
+        let .Some(item) = v.at_view(i) else { continue }
+        let .Some(id) = item.as_str() else { fail wrong_rule_type(item, "a string") }
+        ids.push(std.text.lower(id))
+    }
+    move ids
+}
+
+priv fn team_id_pool(name: str, move ids: Vec<str>) -> Pool {
+    Pool { name: name.clone(), filters: [TeamFilter { kind: .Id, text: move ids }] }
+}
+
+priv fn legacy_number(v: std.json.Value) -> f64 fails { Invalid } {
+    if v.is_null() { return 0.0 }
+    v.as_f64() ?? fail wrong_rule_type(v, "f64")
+}
+
+priv fn legacy_points(v: std.json.Value) -> Points fails { Invalid } {
+    if !legacy_record(v, 3) { fail wrong_rule_type(v, "struct TierRules") }
+    let budget = legacy_number(team_field(v, "max", 0))?
+    let floor = legacy_number(team_field(v, "floor", 1))?
+    let points = Points { budget: budget, floor: floor }
+    let tiers = team_field(v, "tiers", 2)
+    if !tiers.is_null() && !tiers.is_array() { fail wrong_rule_type(tiers, "a sequence") }
+    for i in 0..tiers.len() {
+        let .Some(tier) = tiers.at_view(i) else { continue }
+        if !legacy_record(tier, 2) { fail wrong_rule_type(tier, "struct Tier") }
+        let cost = legacy_number(team_field(tier, "points", 0))?
+        let ids = legacy_ids(team_field(tier, "pokemon", 1))?
+        points.costs.push(TeamCost { points: cost, pool: team_id_pool("", move ids) })
+    }
+    move points
+}
+
+priv fn legacy_slots(v: std.json.Value) -> Vec<Pool> fails { Invalid } {
+    let slots: Vec<Pool> = []
+    if !v.is_array() { fail wrong_rule_type(v, "a sequence") }
+    for i in 0..v.len() {
+        let .Some(slot) = v.at_view(i) else { continue }
+        if !legacy_record(slot, 1) { fail wrong_rule_type(slot, "struct LegacySlot") }
+        let ids = legacy_ids(team_field(slot, "pokemon", 0))?
+        slots.push(team_id_pool("slot ${i + 1}", move ids))
+    }
+    move slots
+}
+
+priv fn read_team_fields(name: str, tiers: std.json.Value, restricted: std.json.Value,
+                         picks: std.json.Value, slots: std.json.Value, team: std.json.Value) -> Rules fails { Invalid } {
+    let mega = Pool { name: LIMIT_MEGA, filters: [TeamFilter { kind: .Tag, text: ["mega", "primal"] }] }
+    let points: Option<Points> = try legacy_points(tiers)
+    let rules = Rules {
+        unique_species: true, unique_types: name == "labyrinth",
+        limits: [Limit { pool: move mega, max: .Some(1) }],
+        points: move points, slots: legacy_slots(slots) ?? [],
+    }
+    if picks.as_f64() is .Some(n) {
+        let maximum = std.num.clamp(n, -2147483648.0, 2147483647.0).to_i64()
+        let ids = legacy_ids(restricted) ?? []
+        rules.limits.push(Limit {
+            pool: team_id_pool(LIMIT_RESTRICTED, move ids),
+            max: if maximum >= 0 { .Some(maximum) } else { .None },
+        })
+    }
+    read_team_object(mut rules, team)?
+    if rules.factions.len() > TEAM_POOL_COUNT || rules.slots.len() > TEAM_POOL_COUNT {
+        fail team_error("at most 64 factions or slots")
+    }
+    if rules.limits.len() > TEAM_POOL_COUNT { fail team_error("at most 64 limits") }
+    move rules
+}
+
+pub fn team_rules(cup: Cup) -> Rules fails { Invalid } {
+    let team = std.json.Value.parse(cup.rules) ?? fail team_error("teamRules is not an object")
+    read_team_fields(cup.name, std.json.Value.parse(cup.tiers) ?? .Null,
+        std.json.Value.parse(cup.restricted) ?? .Null, std.json.Value.parse(cup.picks) ?? .Null,
+        std.json.Value.parse(cup.slots) ?? .Null, team)?
+}
+
+// The cup decoder rejects non-finite numbers and a nesting depth of 128.
+// A malformed document uses the defaults, even if the bad field is unrelated.
+priv fn valid_team_document(v: std.json.Value, depth: u64) -> bool {
+    match v {
+        .Number { .. } => return v.as_f64().is_some(),
+        .List { items } => {
+            if depth >= 127 { return false }
+            for i in 0..items.len() {
+                if !valid_team_document(items.get(i), depth + 1) { return false }
+            }
+        },
+        .Object { values, .. } => {
+            if depth >= 127 { return false }
+            for i in 0..values.len() {
+                if !valid_team_document(values.get(i), depth + 1) { return false }
+            }
+        },
+        _ => {}
+    }
+    true
+}
+
+pub fn parse_team_rules(cup_name: str, json: str) -> Rules fails { Invalid } {
+    let cup = std.json.Value.parse(json) ?? std.json.Value.Null
+    if !valid_team_document(cup, 0) { cup = .Null }
+    read_team_fields(cup_name, cup.get("tierRules") ?? .Null, cup.get("restrictedPokemon") ?? .Null,
+        cup.get("restrictedPicks") ?? .Null, cup.get("slots") ?? .Null, cup.get("teamRules") ?? .Null)?
+}

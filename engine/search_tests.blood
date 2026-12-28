@@ -1,0 +1,72 @@
+namespace pvpoke
+
+test "search returns the first knockout and the original charged slots" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "venusaur", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["VINE_WHIP", "SLUDGE_BOMB", "FRENZY_PLANT"])?
+        let a = side(p, 0, 100)
+        let d = side(fighter(g, "charizard", 1500, 50.0, false)?, 1, 0)
+        reset_active(g, mut a, d)
+        let finish = -1.0
+        d.hp = a.active.fast_damage
+        let farm = search_plan_with_turn(g, a, d, mut finish)
+        assert farm.is_some()
+        if farm is .Some(plan) { assert plan.is_empty() }
+        assert finish == turns(g.data.moves[p.fast]).to_f64()
+        d.hp = a.active.charged_damage[0] + 1
+        let charge = search_plan_with_turn(g, a, d, mut finish)
+        assert charge.is_some()
+        if charge is .Some(plan) {
+            assert plan.len() == 2
+            assert plan[0] == 1
+            assert plan[1] == 0
+        }
+        assert finish == 2.0
+    }
+}
+
+test "search leaves the finish turn intact on exhaustion or at the state limit" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "venusaur", 1500, 50.0, false)?
+        let a = side(p, 0, 0)
+        let d = side(p, 0, 0)
+        d.hp = 1000000
+        let finish = -1.0
+        reset_active(g, mut a, d)
+        assert search_plan_with_turn(g, a, d, mut finish).is_none()
+        assert finish == -1.0
+        a.fighter.count = 0
+        assert search_plan_with_turn(g, a, d, mut finish).is_none()
+        assert finish == -1.0
+    }
+}
+
+priv fn check_search_plan(g: Game, attacker: str, ids: [str], defender: str, shields: i64, energy: i64, expected_turn: f64, expected_slots: [u64]) fails { Invalid } {
+    let p = fighter(g, attacker, 1500, 50.0, false)?
+    select_moveset(g, mut p, ids)?
+    let a = side(p, 0, energy)
+    let d = side(fighter(g, defender, 1500, 50.0, false)?, shields, 0)
+    reset_active(g, mut a, d)
+    let finish = -1.0
+    let result = search_plan_with_turn(g, a, d, mut finish)
+    assert result.is_some()
+    assert finish == expected_turn
+    if result is .Some(plan) {
+        assert plan.len() == expected_slots.len()
+        for i in 0..plan.len() { assert plan[i] == expected_slots[i] }
+    }
+}
+
+test "search accounts for consecutive stat changes and the Melmetal matchup" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let moves: [str; 3] = ["THUNDER_SHOCK", "SUPER_POWER", "DOUBLE_IRON_BASH"]
+        check_search_plan(g, "melmetal", moves, "cresselia", 0, 0, 36.0, [1, 1, 1, 1])?
+        check_search_plan(g, "melmetal", moves, "registeel", 0, 0, 28.0, [0, 0])?
+        check_search_plan(g, "melmetal", moves, "registeel", 2, 100, 25.0, [1, 1, 0, 1, 0])?
+        check_search_plan(g, "medicham", ["COUNTER", "POWER_UP_PUNCH", "ICE_PUNCH"], "azumarill", 1, 65, 45.0, [0, 0, 0, 1, 1])?
+        check_search_plan(g, "nidoqueen", ["POISON_JAB", "POISON_FANG", "EARTH_POWER"], "azumarill", 2, 65, 23.0, [0, 0, 1])?
+    }
+}

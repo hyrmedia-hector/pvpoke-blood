@@ -1,0 +1,84 @@
+namespace pvpoke
+
+// PvPoke uses the same sequence for the battle and the two players.
+@derive(Copy, std.Eq)
+pub struct Mulberry32 {
+    state: u32,
+    pub draws: u32 = 0,
+}
+
+pub fn Mulberry32.new(seed: u64) -> Mulberry32 {
+    Mulberry32 { state: seed.to_u32() }
+}
+
+@overflow(wrap)
+pub fn Mulberry32.next_f64(mut rng: Mulberry32) -> f64 {
+    rng.draws += 1
+    rng.state += 0x6D2B79F5
+    let t = rng.state
+    t = (t ^ (t >> 15)) * (t | 1)
+    t ^= t + ((t ^ (t >> 7)) * (t | 61))
+    (t ^ (t >> 14)).to_f64() / 4294967296.0
+}
+
+@derive(Copy)
+pub struct Weighted<T> {
+    pub name: T,
+    pub weight: f64,
+}
+
+priv fn option_slots(weight: f64) -> i64 {
+    if weight > 0.0 { weight.ceil().to_i64() } else { 0 }
+}
+
+// Each positive weight gets a whole number of slots. If names repeat,
+// return the first entry with the selected name.
+pub fn choose_option<T: std.Eq + std.Clone>(r: f64, options: [Weighted<T>]) -> Weighted<T> {
+    let total: i64 = 0
+    for option in options { total += option_slots(option.weight) }
+    let index = (r * total.to_f64()).floor().to_i64()
+    for option in options {
+        let count = option_slots(option.weight)
+        if index < count {
+            for entry in options {
+                if entry.name == option.name { return entry.clone() }
+            }
+        }
+        index -= count
+    }
+    assert total == 0
+    options[0].clone()
+}
+
+test "Mulberry32 matches JavaScript and counts its draws" {
+    let rng = Mulberry32.new(42)
+    assert rng.next_f64() == 0.6011037519201636
+    assert rng.next_f64() == 0.44829055899754167
+    assert rng.next_f64() == 0.8524657934904099
+    assert rng.draws == 3
+    for _ in 0..1000 {
+        let x = rng.next_f64()
+        assert x >= 0.0 && x < 1.0
+    }
+}
+
+test "weighted options round up, skip nonpositive weights and use the first matching name" {
+    let options: Vec<Weighted<u64>> = [
+        Weighted { name: 0, weight: 1.5 },
+        Weighted { name: 1, weight: 3.0 },
+        Weighted { name: 2, weight: 0.0 },
+    ]
+    assert choose_option(0.0, options).name == 0
+    assert choose_option(0.39, options).name == 0
+    assert choose_option(0.4, options).name == 1
+    assert choose_option(0.99, options).name == 1
+    let empty: Vec<Weighted<u64>> = [Weighted { name: 7, weight: 0.0 }, Weighted { name: 8, weight: -1.0 }]
+    assert choose_option(0.5, empty).name == 7
+    let same: Vec<Weighted<bool>> = [
+        Weighted { name: true, weight: 1.0 },
+        Weighted { name: false, weight: 1.0 },
+        Weighted { name: true, weight: 2.0 },
+    ]
+    let chosen = choose_option(0.9, same)
+    assert chosen.name && chosen.weight == 1.0
+}

@@ -1,0 +1,207 @@
+namespace pvpoke
+
+// The main loop runs every 500 ms. During a pause it still updates the
+// cooldowns and both switch timers. A charged move can suspend a turn.
+priv fn realtime_step<A: PlayerAi>(g: Game, mut b: RealTimeBattle, mut ai: A) fails { Invalid } {
+    read_active(mut b)
+    let fresh = start_turn(mut b.battle)
+    write_active(mut b)
+    for k in 0..2u64 {
+        let timer = b.battle.players[k].switch_timer
+        b.battle.players[k].switch_timer = std.num.max(0, timer - 500)
+        if timer > 0 && timer <= 500 { ai.evaluate_matchup(g, mut b, k)? }
+    }
+    if b.phase != .Neutral { return }
+    if fresh { realtime_decide(g, mut b, mut ai)? }
+    read_active(mut b)
+    take_due_actions(g, mut b.battle)
+    sort_turn_actions(mut b.battle)
+    b.battle.action_index = 0
+    while b.battle.action_index < b.battle.turn_actions.len() {
+        if b.phase != .Neutral { return }
+        let index = b.battle.turn_actions[b.battle.action_index]
+        b.battle.action_index += 1
+        validate(g, mut b.battle, index)?
+        process_realtime_action(g, mut b, index, mut ai)?
+    }
+    b.battle.charged_last_turn = false
+    for index in b.battle.turn_actions {
+        if b.battle.actions[index].kind is .Charged(_) { b.battle.charged_last_turn = true }
+    }
+    b.battle.turn_actions.clear()
+    b.user_actions.clear()
+    advance_time(mut b.battle)
+    resolve_faints(g, mut b, mut ai)?
+}
+
+priv fn realtime_decide<A: PlayerAi>(g: Game, mut b: RealTimeBattle, mut ai: A) fails { Invalid } {
+    let slots = [b.battle.slot(0), b.battle.slot(1)]
+    let cooldowns = [b.pk[slots[0]].cooldown, b.pk[slots[1]].cooldown]
+    for k in 0..2u64 {
+        let p = slots[k]
+        let o = slots[1 - k]
+        if b.pk[p].cooldown != 0 || b.pk[p].has_acted { continue }
+        let index = realtime_choice(g, mut b, p, o, mut ai)?
+        let kind = b.battle.actions[index].kind
+        if !(kind is .Switch(_)) && (b.battle.charged_last_turn || b.pk[p].hp <= 0 || b.pk[o].hp <= 0) { continue }
+        match kind {
+            .Fast => {
+                if b.pk[p].charged_moves_only { continue }
+                cooldowns[k] += g.data.moves[b.pk[p].fighter.fast].cooldown
+            },
+            .Charged(_) => cooldowns[k] += 500,
+            .Switch(_) => {}
+        }
+        b.battle.queued.push(index)
+    }
+    // Both decisions see the cooldowns at the start of this turn.
+    for k in 0..2u64 { b.pk[slots[k]].cooldown = cooldowns[k] }
+}
+
+priv fn realtime_choice<A: PlayerAi>(g: Game, mut b: RealTimeBattle, p: u64, o: u64, mut ai: A) -> u64 fails { Invalid } {
+    let actor = b.pk[p].index
+    let action: Option<u64> = .None
+    if b.pk[p].hp > 0 {
+        b.pk[p].has_acted = true
+        let turn = b.battle.turns
+        if ai.decide_action(g, mut b, actor, turn)? is .Some(kind) {
+            action = .Some(new_action(mut b.battle, kind, actor, b.pk[p].priority))
+        }
+    } else {
+        for index in b.user_actions {
+            if b.battle.actions[index].actor != actor { continue }
+            b.battle.actions[index].priority = b.pk[p].priority
+            action = .Some(index)
+            if b.battle.actions[index].kind is .Charged(c) {
+                let .Some(m) = charged_move_of(g, b.pk[p], c) else { fail Invalid { reason: "no move" } }
+                if b.pk[p].energy < g.data.moves[m].energy { action = .None }
+            }
+            b.pk[p].has_acted = true
+            break
+        }
+    }
+    let index = action ?? new_action(mut b.battle, .Fast, actor, b.pk[p].priority)
+    match b.battle.actions[index].kind {
+        .Charged(_) => {
+            b.battle.actions[index].priority += 10
+            if b.pk[p].fighter.stats.atk > b.pk[o].fighter.stats.atk { b.battle.actions[index].priority += 1 }
+        },
+        .Switch(_) => b.battle.actions[index].priority += 20,
+        .Fast => {}
+    }
+    index
+}
+
+priv fn resolve_faints<A: PlayerAi>(g: Game, mut b: RealTimeBattle, mut ai: A) fails { Invalid } {
+    let fainted: Vec<u64> = []
+    for k in 0..2u64 {
+        let i = b.battle.slot(k)
+        if b.pk[i].hp <= 0 {
+            if b.battle.turns_to_win[k] == 0 { b.battle.turns_to_win[k] = b.battle.turns }
+            fainted.push(b.pk[i].index)
+        }
+        if b.battle.round_charged_move_used > 0 || b.battle.round_form_animation {
+            b.pk[i].cooldown = 500
+        }
+    }
+    if fainted.is_empty() || b.phase != .Neutral { return }
+    let left = b.battle.players[0].remaining_pokemon(b.pk)
+    let right = b.battle.players[1].remaining_pokemon(b.pk)
+    if left > 0 && right > 0 {
+        suspend_switch(g, mut b, move fainted, mut ai)?
+    } else {
+        b.phase = .GameOver
+        // A double final knockout counts as a loss for player zero.
+        b.result = if left > right { .Some(.Win) } else { .Some(.Loss) }
+        stop_battle_loop(mut b)
+    }
+    b.battle.turn_actions.clear()
+    b.battle.queued.clear()
+}
+
+priv fn suspend_switch<A: PlayerAi>(g: Game, mut b: RealTimeBattle, move fainted: Vec<u64>, mut ai: A) fails { Invalid } {
+    b.phase = .SuspendSwitch
+    b.phase_actors = move fainted
+    b.phase_timeout = schedule_battle_timer(mut b, .ForceSwitch, 13000)
+    for k in 0..2u64 { b.pk[b.battle.slot(k)].cooldown = 0 }
+    for k in 0..b.phase_actors.len() {
+        let actor = b.phase_actors[k]
+        let team_index = ai.decide_switch(g, mut b, actor)?
+        let wait: i64 = 500
+        let timer = b.battle.players[actor].switch_timer
+        if ai.wait_clock(actor) && timer > 0 && b.battle.players[actor].remaining_pokemon(b.pk) > 1 {
+            let window = std.num.min(timer - 1000, 5000)
+            wait = (b.battle.random() * window.to_f64()).floor().to_i64() + 2000
+        }
+        let _ = schedule_battle_timer(mut b, .QueueSwitch { actor, team_index }, wait)
+    }
+}
+
+priv fn process_realtime_action<A: PlayerAi>(g: Game, mut b: RealTimeBattle, index: u64, mut ai: A) fails { Invalid } {
+    let action = b.battle.actions[index]
+    if !action.valid || action.processed { return }
+    b.battle.actions[index].processed = true
+    let actor = action.actor
+    let p = b.battle.slot(actor)
+    let o = b.battle.slot(1 - actor)
+    match action.kind {
+        .Fast => {
+            let fast = b.pk[p].fighter.fast
+            realtime_attack(g, mut b, p, o, fast, false)?
+        },
+        .Charged(c) => {
+            let .Some(m) = charged_move_of(g, b.pk[p], c) else { fail Invalid { reason: "no move" } }
+            if b.pk[p].energy < g.data.moves[m].energy { return }
+            // If another attack is due, continue this turn after the animation.
+            for i in b.battle.turn_actions {
+                let other = b.battle.actions[i]
+                if other.actor != actor && !(other.kind is .Switch(_)) {
+                    b.battle.turns -= 1
+                    break
+                }
+            }
+            let instant = g.data.moves[m].instant
+            let resolve = TimerKind.ChargedResolve { attacker: p, defender: o, index: m, read_shield: !instant }
+            if instant {
+                b.phase = .Animating
+                let _ = schedule_battle_timer(mut b, resolve, 1000)
+                b.phase_timeout = schedule_battle_timer(mut b, .PhaseNeutral, 3000)
+            } else {
+                b.phase = .SuspendCharged
+                b.player_use_shield = false
+                let side = b.pk[o].index
+                b.player_use_shield = ai.decide_shield(g, mut b, side, p, o)?
+                let _ = schedule_battle_timer(mut b, .ChargedAnimate, 6000)
+                let _ = schedule_battle_timer(mut b, resolve, 8000)
+                b.phase_timeout = schedule_battle_timer(mut b, .PhaseNeutral, 10000)
+            }
+            b.battle.round_charged_move_used += 1
+        },
+        .Switch(n) => process_switch(g, mut b, n, p, o, mut ai)?,
+    }
+}
+
+priv fn process_switch<A: PlayerAi>(g: Game, mut b: RealTimeBattle, n: u64, p: u64, o: u64, mut ai: A) fails { Invalid } {
+    let actor = b.pk[p].index
+    let .Some(next) = b.battle.players[actor].team.get_cloned(n) else { return }
+    if b.pk[p].hp > 0 {
+        b.battle.players[actor].start_switch_timer()
+        b.pk[p].attack = 0
+        b.pk[p].defense = 0
+        b.pk[p].start_attack = 0
+        b.pk[p].start_defense = 0
+        b.pk[p].starting_hp = std.num.min(b.pk[p].hp, b.pk[p].fighter.stats.hp)
+        b.pk[p].start_energy = std.num.min(100, b.pk[p].energy)
+        let original = original_form_id(g, b.pk[p].fighter)
+        if g.data.pokemon[b.pk[p].fighter.species].id != original && reset_on_switch(g, b.pk[p]) {
+            b.pk[p].start_form = g.species.lookup(original)
+            restore_original_form(g, mut b.pk[p])?
+        } else {
+            let species = b.pk[p].fighter.species
+            apply_stat_buffs(g, mut b.pk[p], g.data.pokemon[species].native_stat_buffs)
+        }
+    } else {
+        b.pk[o].cooldown = 500
+    }
+    b.set_new_pokemon(g, next, actor, mut ai)?
+}

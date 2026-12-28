@@ -1,0 +1,73 @@
+namespace pvpoke
+
+/// Use the published moves for each species that has no explicit override.
+/// The Mega ranking supplies missing species. Only the "all" ranking supplies low scores.
+pub fn custom_config(cup: Cup, cp: i64, all: Option<Vec<Entry>>, mega: Option<Vec<Entry>>, own: Vec<Override>) -> Config {
+    let entries = own.clone()
+    let ranking: Option<Vec<Entry>> = .None
+    if all is .Some(base) {
+        let combined = base.clone()
+        if mega is .Some(missing) {
+            let known: Set<str> = Set.new()
+            for e in base { let _ = known.insert(e.id.clone()) }
+            for e in missing {
+                if !known.contains(e.id) { combined.push(e.clone()) }
+            }
+        }
+        for e in combined {
+            let item = Override { id: e.id.clone() }
+            if !e.moveset.is_empty() {
+                if !e.moveset[0].is_empty() { item.fast = .Some(e.moveset[0].clone()) }
+                item.charged = .Some(e.moveset.slice(1, e.moveset.len()))
+            }
+            entries.push(move item)
+        }
+        ranking = .Some(move combined)
+    }
+    Config {
+        cup: cup.clone(), cp, ranking_data: move ranking, all_overall: all.clone(),
+        overrides: [OverrideSet { league: cp, cup: CUSTOM_CUP, pokemon: move entries }],
+    }
+}
+
+pub fn page_scenario() -> Scenario { Scenario { slug: "custom", shields: [1, 1], energy: [0, 0] } }
+
+pub fn auto_config(cup: Cup, cp: i64, all: Option<Vec<Entry>>) -> Config {
+    Config {
+        cup: cup.clone(), cp, auto: true, all_overall: all.clone(),
+        scenarios: .Some([page_scenario()]),
+    }
+}
+
+priv fn ranking_moves(items: [MoveUse]) -> Vec<MoveId> {
+    let moves: Vec<MoveId> = []
+    for item in items { moves.push(MoveId { id: item.id.clone(), uses: item.uses }) }
+    move moves
+}
+
+/// Pass the usage of each move from the auto run to the force run.
+pub fn ranking_data(rows: [Row]) -> Vec<Entry> {
+    let entries: Vec<Entry> = []
+    for row in rows {
+        entries.push(Entry {
+            id: row.id.clone(), name: row.name.clone(),
+            score: if row.has_score { row.score } else { 0.0 },
+            moveset: row.moveset.clone(),
+            moves: MoveLists {
+                fast: ranking_moves(row.moves.fast),
+                charged: ranking_moves(row.moves.charged),
+                extra: ranking_moves(row.moves.extra),
+            },
+        })
+    }
+    move entries
+}
+
+pub fn custom_auto_config(g: Game, cup: Cup, cp: i64, all: Option<Vec<Entry>>, opt: RunOptions) -> Config needs { std.tasks.Tasks } fails { Invalid } {
+    let result = run(g, auto_config(cup, cp, all), opt)?
+    let .Some(first) = result.scenarios.get_view(0) else { fail Invalid { reason: "ranker: empty pokemon list" } }
+    Config {
+        cup: cup.clone(), cp, all_overall: all.clone(),
+        ranking_data: .Some(ranking_data(first.entries)),
+    }
+}

@@ -1,0 +1,148 @@
+namespace pvpoke
+
+pub struct TeamReason {
+    pub kind: str,
+    pub existing: str = "",
+    pub name: str = "",
+    pub limit: i64 = 0,
+    pub cost: f64 = 0.0,
+    pub remaining: f64 = 0.0,
+}
+
+pub fn TeamReason.message(reason: TeamReason, name: str, existing: str) -> str {
+    let limit = reason.limit
+    match reason.kind {
+        "teamFull" => "a team has at most $limit Pokémon",
+        "duplicateSpeciesGroup" => "$existing and $name are of one species group",
+        "secondMega" => "$existing and $name are both megas: a team has at most $limit",
+        "sharedType" => "$existing and $name share a type",
+        "factionMismatch" => "$name is not of the faction of the team",
+        "slotTaken" => "$name has no free slot",
+        "pointLimitExceeded" => "$name costs too many points: ${team_number(reason.cost)}, and the team can spend ${team_number(reason.remaining)}",
+        "restrictedPickLimitReached" => "$name is restricted: a team has at most $limit restricted Pokémon",
+        "limitReached" => "$name: a team has at most $limit ${reason.name} Pokémon",
+        "limitMinimum" => "$name: a team needs at least $limit ${reason.name} Pokémon",
+        _ => "",
+    }
+}
+
+// Try to move the current owner to another slot. Keep visited slots marked
+// when a branch fails, so each search visits each slot at most once.
+priv fn assign_slot(masks: [u64], member: u64, mut seen: u64, mut owner: Vec<u64>) -> bool {
+    for i in 0..TEAM_POOL_COUNT {
+        let bit: u64 = 1 << i
+        if (masks[member] & bit) == 0 || (seen & bit) != 0 { continue }
+        seen |= bit
+        let old = owner[i]
+        if old == std.u64.MAX || assign_slot(masks, old, mut seen, mut owner) {
+            owner[i] = member
+            return true
+        }
+    }
+    false
+}
+
+priv fn slots_fit(team: [TeamEntry], pick: TeamEntry) -> bool {
+    let masks: Vec<u64> = []
+    for member in team { masks.push(member.slots) }
+    masks.push(pick.slots)
+    let owner = Vec.filled(TEAM_POOL_COUNT, std.u64.MAX)
+    for i in 0..masks.len() {
+        let seen: u64 = 0
+        if !assign_slot(masks, i, mut seen, mut owner) { return false }
+    }
+    true
+}
+
+priv fn limit_count(team: [TeamEntry], bit: u64) -> i64 {
+    let n: i64 = 0
+    for member in team { if (member.limits & bit) != 0 { n += 1 } }
+    n
+}
+
+priv fn check_mega(r: Rules, team: [TeamEntry], pick: TeamEntry) -> Option<TeamReason> {
+    if r.limits.is_empty() || r.limits[0].pool.name != LIMIT_MEGA || (pick.limits & 1) == 0 { return .None }
+    let .Some(limit) = r.limits[0].max else { return .None }
+    if limit < 0 || limit_count(team, 1) < limit { return .None }
+    if limit == 0 { return .Some(TeamReason { kind: "limitReached", name: LIMIT_MEGA }) }
+    for member in team {
+        if (member.limits & 1) != 0 {
+            return .Some(TeamReason { kind: "secondMega", limit: limit, existing: member.id.clone() })
+        }
+    }
+    .None
+}
+
+priv fn check_limits(r: Rules, team: [TeamEntry], pick: TeamEntry, empty: i64) -> Option<TeamReason> {
+    for i in 0..r.limits.len() {
+        let l = r.limits[i]
+        let bit: u64 = 1 << i
+        let inside = (pick.limits & bit) != 0
+        let count = limit_count(team, bit)
+        if inside { count += 1 }
+        if i > 0 && inside {
+            if l.max is .Some(maximum) {
+                if maximum >= 0 && count > maximum {
+                    if l.pool.name == LIMIT_RESTRICTED {
+                        return .Some(TeamReason { kind: "restrictedPickLimitReached", limit: maximum })
+                    }
+                    return .Some(TeamReason { kind: "limitReached", name: l.pool.name.clone(), limit: maximum })
+                }
+            }
+        }
+        if l.min - count > empty {
+            return .Some(TeamReason { kind: "limitMinimum", name: l.pool.name.clone(), limit: l.min })
+        }
+    }
+    .None
+}
+
+// The caller supplies the current members and one proposed pick.
+pub fn Rules.check(r: Rules, team: [TeamEntry], pick: TeamEntry, size: u64) -> Option<TeamReason> {
+    let capacity = if size == 0 { r.team_size() } else { size }
+    if team.len() >= capacity { return .Some(TeamReason { kind: "teamFull", limit: capacity.to_i64() }) }
+    if r.unique_species {
+        for m in team {
+            if m.group == pick.group { return .Some(TeamReason { kind: "duplicateSpeciesGroup", existing: m.id.clone() }) }
+        }
+    }
+    if check_mega(r, team, pick) is .Some(reason) { return .Some(move reason) }
+    if r.unique_types {
+        for m in team {
+            for t in m.types {
+                if pick.types.contains(t) { return .Some(TeamReason { kind: "sharedType", existing: m.id.clone() }) }
+            }
+        }
+    }
+    if !r.factions.is_empty() {
+        let common = pick.factions
+        for m in team { common &= m.factions }
+        if common == 0 { return .Some(TeamReason { kind: "factionMismatch" }) }
+    }
+    if !r.slots.is_empty() && !slots_fit(team, pick) { return .Some(TeamReason { kind: "slotTaken" }) }
+
+    // Reserve floor points and minimum counts only for the first six places.
+    let places = std.num.min(capacity, r.team_size())
+    let empty = if places > team.len() { places - team.len() - 1 } else { 0 }
+    if r.points is .Some(pts) {
+        let cost = 0.0
+        for m in team { cost += m.cost }
+        let spent = empty.to_f64() * pts.floor + cost
+        if over_budget(spent + pick.cost, pts.budget) {
+            return .Some(TeamReason {
+                kind: "pointLimitExceeded", cost: pick.cost, remaining: decimal_points(pts.budget - spent),
+            })
+        }
+    }
+    check_limits(r, team, pick, empty.to_i64())
+}
+
+pub fn violation(g: Game, rules: Rules, ids: [str], size: u64) -> Option<str> fails { Invalid } {
+    let team: Vec<TeamEntry> = []
+    for id in ids {
+        let pick = rules.entry(g.data.pokemon[g.find(id)?])
+        if rules.check(team, pick, size) is .Some(reason) { return .Some(reason.kind.clone()) }
+        team.push(move pick)
+    }
+    .None
+}

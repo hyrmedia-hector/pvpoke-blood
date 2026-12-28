@@ -1,12 +1,25 @@
 namespace pvpoke_cli.reference
 
-// Emit the same three text formats as the upstream public API verification program.
+// Emit the same text as the Rust API tests for each set of inputs.
 pub fn main() fails { pvpoke.Invalid, std.sys.IoError, std.Malformed, std.json.Bad } {
     provide { std.sys.Host } {
         let g = pvpoke.load("data/gamemaster.json")?
         let args = std.os.args()
         if args.len() == 2 && args[0] == "battles" {
             std.sys.Stdio.write_out(battles(g, std.sys.Fs.read_text(args[1])?)?)?
+            return
+        }
+        if args.len() == 1 && args[0] == "varied" {
+            for cp in [500i64, 1500, 2500, 10000] {
+                for mode in 0..2u64 {
+                    for i in 0..g.data.pokemon.len() {
+                        let line = varied(g, cp, mode, i) catch {
+                            pvpoke.Invalid { reason, .. } => "error: $reason",
+                        }
+                        std.sys.Stdio.write_out("$cp $mode ${g.data.pokemon[i].id} $line\n")?
+                    }
+                }
+            }
             return
         }
         for arg in args {
@@ -69,4 +82,34 @@ pub fn battles(g: pvpoke.Game, text: str) -> str fails { pvpoke.Invalid, std.jso
         }
     }
     move out
+}
+
+// Vary the starting conditions independently from the ranked movesets.
+priv fn varied(g: pvpoke.Game, cp: i64, mode: u64, i: u64) -> str fails { pvpoke.Invalid } {
+    let j = (i * 53 + mode * 119 + 17) % g.data.pokemon.len()
+    let a = pvpoke.fighter(g, g.data.pokemon[i].id, cp, 50.0, false)?
+    let d = pvpoke.fighter(g, g.data.pokemon[j].id, cp, 50.0, false)?
+    let pk: Vec<pvpoke.Side> = [pvpoke.side(a, 0, 0), pvpoke.side(d, 0, 0)]
+    let b = pvpoke.Battle.new()
+    b.cp = cp
+    b.rng = .Some(pvpoke.Mulberry32.new(i + 777))
+    for k in 0..2u64 {
+        let key = (i * 17 + mode * 73 + 43 * k).to_i64()
+        b.set_new_pokemon(g, mut pk, k, k)?
+        pk[k].starting_shields = key % 3
+        pk[k].start_energy = key % 101
+        pk[k].start_cooldown = (key % 4) * 500
+        pk[k].start_attack = key % 5 - 2
+        pk[k].start_defense = key % 7 - 3
+        pk[k].bait_shields = key % 3
+        pk[k].optimize_move_timing = key % 4 != 0
+    }
+    if mode == 1 { b.decision_method = .Random }
+    b.simulate(g, mut pk)?
+    let draws = if b.rng is .Some(rng) { rng.draws } else { 0u32 }
+    let line = "${b.turns} ${b.duration} $draws"
+    for s in pk {
+        line.push(" ${s.hp} ${s.energy} ${s.shields} ${s.attack} ${s.defense} ${g.data.pokemon[s.fighter.species].id}")
+    }
+    move line
 }

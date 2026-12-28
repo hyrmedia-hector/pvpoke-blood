@@ -1,0 +1,108 @@
+namespace pvpoke
+
+// Retain the last trigger when the new form has no form change of its own.
+pub fn current_form_change(g: Game, p: Fighter) -> view Option<FormChange> from { g } {
+    let index = p.form_source ?? p.species
+    g.data.pokemon[index].form_change
+}
+
+pub fn reset_on_switch(g: Game, s: Side) -> bool {
+    let .Some(fc) = current_form_change(g, s.fighter) else { return false }
+    fc.reset_on_switch
+}
+
+pub fn restore_original_form(g: Game, mut s: Side) fails { Invalid } {
+    if current_form_change(g, s.fighter).is_some() {
+        let id = original_form_id(g, s.fighter)
+        change_form(g, mut s, id)?
+    } else {
+        let index = s.fighter.species
+        apply_stat_buffs(g, mut s, g.data.pokemon[index].native_stat_buffs)
+    }
+}
+
+pub fn battle_start_form(g: Game, mut s: Side) fails { Invalid } {
+    if current_form_change(g, s.fighter) is .Some(fc) && fc.trigger == .BattleStart {
+        apply_form(g, mut s, fc.alternative_form_id ?? "")?
+    }
+}
+
+priv fn names_move(fc: FormChange, id: str) -> bool {
+    if fc.move_id is .Some(name) { return name == "ANY" || name == id }
+    false
+}
+
+priv fn switch_form(g: Game, mut s: Side, id: str) -> bool fails { Invalid } {
+    if g.data.pokemon[s.fighter.species].id == id { return false }
+    apply_form(g, mut s, id)?
+    true
+}
+
+pub fn before_charge(g: Game, mut s: Side, id: str) -> bool fails { Invalid } {
+    let .Some(fc) = current_form_change(g, s.fighter) else { return false }
+    if fc.trigger != .ActivateCharged || !names_move(fc, id) { return false }
+    switch_form(g, mut s, fc.alternative_form_id ?? "")?
+}
+
+pub fn after_charge(g: Game, mut s: Side, id: str) -> bool fails { Invalid } {
+    let .Some(fc) = current_form_change(g, s.fighter) else { return false }
+    if fc.trigger != .ChargedMove || !(names_move(fc, id) || fc.move_ids.contains(id)) { return false }
+    let target = fc.alternative_form_id ?? ""
+    if target == "variable" && is_cramorant(g, s) {
+        target = if s.hp * 2 > s.fighter.stats.hp { "cramorant_gulping" } else { "cramorant_gorging" }
+    }
+    switch_form(g, mut s, target)?
+}
+
+pub fn shield_form(g: Game, mut s: Side) fails { Invalid } {
+    if current_form_change(g, s.fighter) is .Some(fc) && fc.trigger == .ActivateShield {
+        let _ = switch_form(g, mut s, fc.alternative_form_id ?? "")?
+    }
+}
+
+pub fn has_disguise(g: Game, p: Side) -> bool {
+    let .Some(fc) = current_form_change(g, p.fighter) else { return false }
+    fc.trigger == .ChargedMoveDamage && fc.effect == .Some(.Protect)
+}
+
+pub fn after_damage(g: Game, mut s: Side) fails { Invalid } {
+    if current_form_change(g, s.fighter) is .Some(fc) && fc.trigger == .ChargedMoveDamage {
+        let _ = switch_form(g, mut s, fc.alternative_form_id ?? "")?
+    }
+}
+
+// The battle queues this move before the defender changes form.
+pub fn missile(g: Game, s: Side) -> Option<u64> {
+    match g.data.pokemon[s.fighter.species].id {
+        "cramorant_gorging" => g.moves.lookup("GULP_MISSILE_PIKACHU"),
+        "cramorant_gulping" => g.moves.lookup("GULP_MISSILE_ARROKUDA"),
+        _ => .None
+    }
+}
+
+pub fn hp_form_change(g: Game, mut s: Side) -> Option<i64> fails { Invalid } {
+    let .Some(fc) = current_form_change(g, s.fighter) else { return .None }
+    let amount = fc.amount ?? 0.0
+    if fc.trigger != .Hp || amount == 0.0 || s.hp <= 0 { return .None }
+    if !(s.hp.to_f64() / s.fighter.stats.hp.to_f64() < amount) { return .None }
+    apply_form(g, mut s, fc.alternative_form_id ?? "")?
+    .Some(fc.animation_time)
+}
+
+pub fn is_mega(g: Game, s: Side) -> bool { g.data.pokemon[s.fighter.original].tags.contains("mega") }
+pub fn is_aegislash_shield(g: Game, s: Side) -> bool { g.data.pokemon[s.fighter.species].id == "aegislash_shield" }
+pub fn is_cramorant(g: Game, s: Side) -> bool { g.data.pokemon[s.fighter.original].id == "cramorant" }
+pub fn is_cramorant_active(g: Game, s: Side) -> bool { g.data.pokemon[s.fighter.species].id == "cramorant" }
+pub fn is_cramorant_gulp(g: Game, s: Side) -> bool {
+    let id = g.data.pokemon[s.fighter.species].id
+    id == "cramorant_gorging" || id == "cramorant_gulping"
+}
+pub fn is_minior_meteor(g: Game, s: Side) -> bool { g.data.pokemon[s.fighter.species].id == "minior_meteor" }
+
+priv fn species_named(g: Game, s: Side, name: str) -> bool {
+    if s.fighter.name.is_empty() { return g.data.pokemon[s.fighter.species].name == name }
+    s.fighter.name == name
+}
+
+pub fn is_melmetal(g: Game, s: Side) -> bool { species_named(g, s, "Melmetal") }
+pub fn is_cresselia(g: Game, s: Side) -> bool { species_named(g, s, "Cresselia") }

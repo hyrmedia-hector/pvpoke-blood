@@ -1,0 +1,174 @@
+namespace pvpoke
+
+/// A force run requires ranking data. An empty ranking selects moves for each species.
+/// Auto mode uses the default moves and only the first scenario.
+pub struct Config {
+    pub cp: i64,
+    pub cup: Cup,
+    pub exclude_low: Option<bool> = .None,
+    pub scenarios: Option<Vec<Scenario>> = .None,
+    pub ranking_data: Option<Vec<Entry>> = .None,
+    pub all_overall: Option<Vec<Entry>> = .None,
+    pub overrides: Vec<OverrideSet> = [],
+    pub auto: bool = false,
+    pub species: Option<Vec<str>> = .None,
+}
+
+@derive(Copy)
+pub struct RunOptions {
+    pub matrix: bool = false,
+    /// Zero selects the default worker count.
+    pub workers: u64 = 0,
+}
+
+pub struct Setup {
+    pub cp: i64,
+    pub cup: Cup,
+    pub level_cap: f64,
+    pub auto: bool,
+    pub overrides: Vec<OverrideSet>,
+    pub scenarios: Vec<Scenario>,
+}
+
+pub fn Setup.cup_overrides(s: Setup) -> Option<view OverrideSet> {
+    for i in 0..s.overrides.len() {
+        if s.overrides[i].league == s.cp && s.overrides[i].cup == s.cup.name {
+            return s.overrides.get_view(i)
+        }
+    }
+    .None
+}
+
+pub fn Setup.is_custom(s: Setup) -> bool { s.cup.name == CUSTOM_CUP }
+
+priv fn named_cup(g: Game, name: str) -> Cup fails { Invalid } {
+    g.cup(name) ?? fail Invalid { reason: "ranker: unknown cup ${std.json.encode(name)}" }
+}
+
+pub fn setup(g: Game, cfg: Config) -> Setup fails { Invalid } {
+    let cup = cfg.cup.clone()
+    if cfg.exclude_low is .Some(exclude) { cup.exclude_low_pokemon = exclude }
+    if !cfg.auto && cfg.ranking_data.is_none() {
+        fail Invalid { reason: "ranker: no ranking data for ${cup.name}/${cfg.cp}" }
+    }
+    let cap = DEFAULT_LEVEL_CAP
+    if cup.name != CUSTOM_CUP { cap = named_cup(g, cup.name)?.own_level_cap() ?? cap }
+    cap = cup.own_level_cap() ?? cap
+    cup.cap = cap
+
+    // Keep the position of the first set and the entries of the last set.
+    let sets: Vec<OverrideSet> = []
+    for item in cfg.overrides {
+        let previous = sets.find_index { s => s.league == item.league && s.cup == item.cup }
+        if previous is .Some(i) { sets[i] = item.clone() } else { sets.push(item.clone()) }
+    }
+    let scenarios = cfg.scenarios.clone() ?? g.data.scenarios.clone()
+    if cfg.auto { scenarios.truncate(1) }
+    Setup {
+        cp: cfg.cp, cup: move cup, level_cap: cap, auto: cfg.auto,
+        overrides: move sets, scenarios: move scenarios,
+    }
+}
+
+pub struct Lists {
+    pub list: Vec<Fighter>,
+    /// Each target index refers to the list after the low-score filter.
+    pub targets: Vec<u64>,
+}
+
+priv fn select_targets(g: Game, s: Setup, move list: Vec<Fighter>, all: Option<Vec<Entry>>) -> Lists {
+    if s.auto || !(s.cup.filter_targets || s.cup.exclude_low_pokemon) || all.is_none() {
+        let targets = Vec.from_fn(list.len()) { i => i }
+        return Lists { list: move list, targets: move targets }
+    }
+    let low: Map<str, u64> = Map.new()
+    if all is .Some(entries) {
+        for entry in entries {
+            if entry.score < 70.0 {
+                let count = low.lookup(entry.id) ?? 0
+                low.insert(entry.id.clone(), count + 1)
+            }
+        }
+    }
+    let targets: Vec<u64> = []
+    let index: u64 = 0
+    list.retain { p =>
+        let id = g.data.pokemon[p.original].id
+        let keep = true
+        let target = true
+        // Each low score removes one occurrence. A target filter removes all occurrences.
+        if low.lookup(id) is .Some(count) {
+            if s.cup.exclude_low_pokemon && count > 0 {
+                low.insert(id.clone(), count - 1)
+                keep = !s.is_custom()
+                target = false
+            }
+            if s.cup.filter_targets { target = false }
+        }
+        if target { targets.push(index) }
+        if keep { index += 1 }
+        keep
+    }
+    Lists { list: move list, targets: move targets }
+}
+
+pub fn build_lists(g: Game, s: Setup, cfg: Config) -> Lists fails { Invalid } {
+    let list = try {
+        let ids = filtered_species(g, s.cup, s.cp, cfg.species)?
+        if s.auto {
+            prepare_roster(g, ids, s.cp, s.level_cap, s.cup.name, .None, [])?
+        } else {
+            prepare_roster(g, ids, s.cp, s.level_cap, s.cup.name, cfg.ranking_data, s.overrides)?
+        }
+    } catch {
+        Invalid { reason, problems } => fail Invalid { reason: "ranker: $reason", problems },
+    }
+    select_targets(g, s, move list, cfg.all_overall)
+}
+
+pub fn pokemon(g: Game, cfg: Config) -> Vec<Fighter> fails { Invalid } {
+    let lists = build_lists(g, setup(g, cfg)?, cfg)?
+    move lists.list
+}
+
+pub fn pokemon_list(g: Game, cfg: Config) -> Vec<str> fails { Invalid } {
+    let list = pokemon(g, cfg)?
+    list.map { p => g.data.pokemon[p.original].id.clone() }
+}
+
+pub fn run(g: Game, cfg: Config, opt: RunOptions) -> RunResult needs { std.tasks.Tasks } fails { Invalid } {
+    let s = setup(g, cfg)?
+    let lists = build_lists(g, s, cfg)?
+    rank_scenarios(g, s, move lists, opt)?
+}
+
+pub fn run_observed(g: Game, cfg: Config, opt: RunOptions, canceled: () -> bool, progress: (str, u64, u64) -> ()) -> RunResult needs { std.tasks.Tasks } fails { Invalid } {
+    if canceled() { fail Invalid { reason: "ranker: run canceled" } }
+    let s = setup(g, cfg)?
+    let lists = build_lists(g, s, cfg)?
+    rank_scenarios_observed(g, s, move lists, opt, canceled, progress)?
+}
+
+pub struct PipelineResult {
+    pub result: RunResult,
+    pub overall: OverallResult,
+}
+
+pub fn build_overall_from(g: Game, cfg: Config, res: RunResult) -> OverallResult fails { Invalid } {
+    let by_slug: Map<str, u64> = Map.new()
+    for i in 0..res.scenarios.len() { by_slug.insert(res.scenarios[i].slug.clone(), i) }
+    let categories: Vec<Vec<Row>> = []
+    for slug in OVERALL_CATEGORIES {
+        let .Some(i) = by_slug.lookup(slug) else {
+            fail Invalid { reason: "ranker: the scenario ranking did not give the five scenario rankings of the overall ranking" }
+        }
+        categories.push(res.scenarios[i].entries.clone())
+    }
+    build_overall(g, cfg.cup.name, cfg.cp, categories, cfg.overrides)?
+}
+
+pub fn run_pipeline(g: Game, cfg: Config, opt: RunOptions) -> PipelineResult needs { std.tasks.Tasks } fails { Invalid } {
+    let result = run(g, cfg, opt)?
+    let overall = build_overall_from(g, cfg, result)?
+    PipelineResult { result: move result, overall: move overall }
+}

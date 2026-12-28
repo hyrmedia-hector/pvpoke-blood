@@ -1,0 +1,312 @@
+namespace pvpoke
+
+priv struct Script {
+    charged: [bool; 2] = [false, false],
+    shield: [bool; 2] = [false, false],
+    switch_at: [i64; 2] = [-1, -1],
+    wait: [bool; 2] = [false, false],
+    evals: [Vec<i64>; 2] = [[], []],
+    shields: [Vec<i64>; 2] = [[], []],
+    picks: [Vec<i64>; 2] = [[], []],
+}
+
+impl PlayerAi for Script {
+    fn evaluate_matchup(mut ai: Script, g: Game, mut b: RealTimeBattle, side: u64) fails { Invalid } {
+        ai.evals[side].push(b.now())
+    }
+    fn decide_action(mut ai: Script, g: Game, mut b: RealTimeBattle, side: u64, turn: i64) -> Option<ActionKind> fails { Invalid } {
+        if ai.switch_at[side] == turn { return .Some(.Switch(1)) }
+        let p = b.pk[b.battle.slot(side)]
+        if ai.charged[side] && p.energy >= g.data.moves[p.fighter.charged[0]].energy {
+            return .Some(.Charged(.Slot(0)))
+        }
+        .None
+    }
+    fn decide_switch(mut ai: Script, g: Game, mut b: RealTimeBattle, side: u64) -> u64 fails { Invalid } {
+        ai.picks[side].push(b.now())
+        1
+    }
+    fn decide_shield(mut ai: Script, g: Game, mut b: RealTimeBattle, side: u64, attacker: u64, defender: u64) -> bool fails { Invalid } {
+        ai.shields[side].push(b.now())
+        ai.shield[side]
+    }
+    fn wait_clock(ai: Script, side: u64) -> bool { ai.wait[side] }
+}
+
+priv fn scripted(g: Game, left: [str], right: [str], mut ai: Script) -> RealTimeBattle fails { Invalid } {
+    let pk: Vec<Side> = []
+    let teams: [Vec<u64>; 2] = [[], []]
+    for k in 0..2u64 {
+        let team = if k == 0 { left } else { right }
+        for id in team {
+            let member = side(fighter(g, id, 1500, 50.0, false)?, 2, 0)
+            member.index = k
+            reset_member(g, mut member, true)?
+            teams[k].push(pk.len())
+            pk.push(move member)
+        }
+    }
+    let leads = [teams[0][0], teams[1][0]]
+    let battle = Battle { sides: [pk[leads[0]].clone(), pk[leads[1]].clone()] }
+    let b = RealTimeBattle.new(move battle, move pk)
+    b.set_up([Player.new(0), Player.new(1)], Mulberry32.new(7))?
+    for k in 0..2u64 { b.set_team(k, teams[k].clone())? }
+    for k in 0..2u64 { b.set_new_pokemon(g, leads[k], k, mut ai)? }
+    b.start(g, mut ai)?
+    move b
+}
+
+test "realtime charged moves use the countdown, shield, animation and resolution timers" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let ai = Script { charged: [true, false], shield: [false, true] }
+        let b = scripted(g, ["medicham"], ["azumarill"], mut ai)?
+        assert b.phase == .Countdown
+        b.pk[0].energy = 100
+        b.pk[0].start_energy = 100
+        b.run_until(g, 4999, mut ai)?
+        assert b.phase == .Countdown
+        b.run_until(g, 5000, mut ai)?
+        assert b.phase == .SuspendCharged
+        assert ai.shields[1].len() == 1 && ai.shields[1][0] == 5000
+        let hp = b.pk[1].hp
+        b.run_until(g, 10999, mut ai)?
+        assert b.phase == .SuspendCharged
+        b.run_until(g, 11000, mut ai)?
+        assert b.phase == .Animating && b.pk[1].hp == hp
+        b.run_until(g, 13000, mut ai)?
+        assert b.pk[1].hp == hp - 1 && b.pk[1].shields == 1
+        assert b.battle.players[1].shields == 1 && b.pk[1].shields_used == 1
+        for k in 0..2u64 { assert ai.evals[k][ai.evals[k].len() - 1] == 13000 }
+        let turn = b.battle.turns
+        b.run_until(g, 15000, mut ai)?
+        assert b.phase == .Neutral && b.battle.turns == turn
+        b.run_until(g, 15500, mut ai)?
+        assert b.battle.turns > turn
+    }
+}
+
+test "realtime shields need an AI decision" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let ai = Script { charged: [true, false] }
+        let b = scripted(g, ["medicham"], ["azumarill"], mut ai)?
+        b.pk[0].energy = 100
+        b.run_until(g, 13000, mut ai)?
+        assert b.pk[1].shields == 2 && b.battle.players[1].shields == 2
+        assert b.pk[1].shields_used == 0
+        assert b.pk[1].hp < b.pk[1].fighter.stats.hp - 1
+    }
+}
+
+test "realtime game over stops the clock and reports the result for player zero" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let ai = Script { charged: [true, true] }
+        let b = scripted(g, ["medicham"], ["lanturn"], mut ai)?
+        b.run_until(g, 600000, mut ai)?
+        assert b.phase == .GameOver && !b.pending()
+        let expected = if b.pk[0].hp > 0 && b.pk[1].hp <= 0 { BattleResult.Win } else { BattleResult.Loss }
+        assert b.result == .Some(expected)
+    }
+}
+
+priv fn first_faint(g: Game, mut b: RealTimeBattle, mut ai: Script, lock: bool) -> u64 fails { Invalid } {
+    while b.phase != .SuspendSwitch {
+        if lock {
+            for k in 0..2u64 { b.battle.players[k].switch_timer = 40000 }
+        }
+        let next = b.now() + 500
+        assert next < 600000
+        b.run_until(g, next, mut ai)?
+    }
+    if b.pk[b.battle.slot(0)].hp <= 0 { 0 } else { 1 }
+}
+
+test "realtime picks a replacement after a faint and clears both cooldowns" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let ai = Script { charged: [true, true] }
+        let b = scripted(g, ["medicham", "registeel"], ["lanturn", "azumarill"], mut ai)?
+        let k = first_faint(g, mut b, mut ai, false)?
+        let now = b.now()
+        assert ai.picks[k].len() == 1 && ai.picks[k][0] == now
+        for i in 0..2u64 { assert b.pk[b.battle.slot(i)].cooldown == 0 }
+        b.run_until(g, now + 499, mut ai)?
+        assert b.phase == .SuspendSwitch
+        b.run_until(g, now + 1000, mut ai)?
+        assert b.phase == .Neutral && b.battle.slot(k) == b.battle.players[k].team[1]
+        assert b.battle.players[1 - k].switch_timer == 0
+    }
+}
+
+test "realtime WAIT_CLOCK delays the pick when two replacements are alive" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let ai = Script { charged: [true, true], wait: [true, true] }
+        let b = scripted(g, ["medicham", "registeel", "skarmory"], ["lanturn", "azumarill", "umbreon"], mut ai)?
+        let k = first_faint(g, mut b, mut ai, true)?
+        let now = b.now()
+        b.run_until(g, now + 1999, mut ai)?
+        assert b.phase == .SuspendSwitch
+        b.run_until(g, now + 7000, mut ai)?
+        assert b.phase == .Neutral && b.battle.slot(k) == b.battle.players[k].team[1]
+    }
+}
+
+test "realtime voluntary switches preserve health and energy and clear stages" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let ai = Script { switch_at: [3, -1] }
+        let b = scripted(g, ["medicham", "registeel"], ["lanturn"], mut ai)?
+        b.run_until(g, 5000, mut ai)?
+        b.pk[0].attack = 1
+        b.pk[0].defense = -1
+        b.run_until(g, 7000, mut ai)?
+        assert b.battle.slot(0) == 1 && b.battle.players[0].switch_timer > 40000
+        assert b.pk[0].attack == 0 && b.pk[0].defense == 0
+        assert b.pk[0].start_attack == 0 && b.pk[0].start_defense == 0
+        assert b.pk[0].starting_hp == b.pk[0].hp && b.pk[0].start_energy == b.pk[0].energy
+        assert b.pk[1].shields == 2 && b.pk[1].priority == b.battle.players[0].priority
+        let evals = ai.evals[0].len()
+        b.run_until(g, 60000, mut ai)?
+        assert b.battle.players[0].switch_timer == 0 && ai.evals[0].len() > evals
+    }
+}
+
+test "realtime floating Bubble hits the outgoing member before the zero turn switch" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let ai = Script { charged: [true, false], switch_at: [2, -1] }
+        let b = scripted(g, ["medicham", "registeel"], ["azumarill"], mut ai)?
+        b.pk[0].energy = 100
+        assert g.data.moves[b.pk[2].fighter.fast].id == "BUBBLE"
+        b.run_until(g, 15000, mut ai)?
+        assert b.phase == .Neutral
+        let outgoing = b.pk[0].hp
+        let incoming = b.pk[1].hp
+        b.run_until(g, 15500, mut ai)?
+        assert b.battle.slot(0) == 1
+        assert b.pk[0].hp < outgoing && b.pk[1].hp == incoming
+    }
+}
+
+test "realtime rejects repeated setup and starting before setup" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let ai = Script {}
+        let b = scripted(g, ["medicham"], ["lanturn"], mut ai)?
+        assert (try b.set_up([Player.new(0), Player.new(1)], Mulberry32.new(1))).is_err()
+        let fresh = RealTimeBattle.new(Battle { sides: b.battle.sides.clone() }, b.pk.clone())
+        assert (try fresh.start(g, mut ai)).is_err()
+    }
+}
+
+test "realtime players reset shields and switch timers and count living members" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = Player.new(1)
+        assert p.shields == 2 && p.switch_time == 45000 && p.priority == 1
+        assert p.use_shield() && p.use_shield() && !p.use_shield()
+        p.start_switch_timer()
+        assert p.switch_timer == 45000
+        p.reset()
+        assert p.shields == 2 && p.switch_timer == 0
+        let pk: Vec<Side> = [side(fighter(g, "medicham", 1500, 50.0, false)?, 2, 0), side(fighter(g, "lanturn", 1500, 50.0, false)?, 2, 0)]
+        pk[1].shields_used = 2
+        p.set_team(mut pk, [0, 1])
+        assert pk[1].shields_used == 0
+        pk[0].hp = 0
+        assert p.remaining_pokemon(pk) == 1
+    }
+}
+
+test "realtime Mimikyu keeps its native defense stage on the bench and after it returns" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let ai = Script { switch_at: [4, -1] }
+        let b = scripted(g, ["mimikyu", "registeel"], ["lanturn"], mut ai)?
+        b.run_until(g, 5000, mut ai)?
+        change_form(g, mut b.pk[0], "mimikyu_busted")?
+        apply_stat_buffs(g, mut b.pk[0], [2, -2])
+        b.run_until(g, 7000, mut ai)?
+        assert b.battle.slot(0) == 1
+        assert b.pk[0].attack == 0 && b.pk[0].defense == -1
+        assert b.pk[0].start_attack == 0 && b.pk[0].start_defense == 0
+        b.set_new_pokemon(g, 0, 0, mut ai)?
+        assert b.pk[0].attack == 0 && b.pk[0].defense == -1
+    }
+}
+
+test "realtime live and scenario arenas track the most recent opposing slot" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let ai = Script {}
+        let b = scripted(g, ["medicham", "skarmory"], ["lanturn"], mut ai)?
+        assert b.battle.venues.get(0) == .Live
+        assert b.battle.venues.get(99) == .Live
+        b.battle.venues.attach_scenario(1, [.Some(2), .Some(0)], [0, 2])
+        b.battle.venues.attach_scenario(1, [.Some(2), .Some(1)], [1, 2])
+        assert b.battle.venues.get(0) == .Scenario(1)
+        let slots = b.battle.venues.scenario_slots(0) ?? [.None, .None]
+        assert slots[1] == .Some(1)
+        b.battle.cp = 2500
+        b.battle.level_cap = 40.0
+        b.battle.attach(mut b.pk, 0)
+        assert b.battle.venues.scenario_slots(0).is_none()
+        assert b.pk[0].fighter.cap == 40.0 && b.pk[0].fighter.limit == 2500
+        assert b.battle.venues.get(1) == .Scenario(1)
+        let sim = Battle { sides: b.battle.sides.clone() }
+        assert sim.random() == 0.0 && sim.rng.is_none()
+        sim.set_up_simulated_players([Player.new(0), Player.new(1)], 3)?
+        assert !sim.real_time && sim.players.len() == 2
+        assert (try sim.set_up_simulated_players([Player.new(0), Player.new(1)], 3)).is_err()
+    }
+}
+
+test "realtime a double final knockout is a loss for player zero" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let ai = Script {}
+        let b = scripted(g, ["medicham"], ["medicham"], mut ai)?
+        for k in 0..2u64 { b.pk[k].hp = 1 }
+        b.run_until(g, 10000, mut ai)?
+        assert !b.pending() && b.phase == .GameOver && b.result == .Some(.Loss)
+        assert b.pk[0].hp == 0 && b.pk[1].hp == 0
+    }
+}
+
+test "realtime an instant charged attack skips the shield decision" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let ai = Script { shield: [false, true] }
+        let b = scripted(g, ["cramorant"], ["lanturn"], mut ai)?
+        change_form(g, mut b.pk[0], "cramorant_gulping")?
+        let index = new_action(mut b.battle, .Charged(.Gulp(.Arrokuda)), 0, 10)
+        b.battle.queued.push(index)
+        b.run_until(g, 5000, mut ai)?
+        let hp = b.pk[1].hp
+        assert b.phase == .Animating && ai.shields[1].is_empty()
+        b.run_until(g, 5999, mut ai)?
+        assert b.pk[1].hp == hp
+        b.run_until(g, 6000, mut ai)?
+        assert b.pk[1].hp < hp && b.pk[1].shields == 2
+        b.run_until(g, 8000, mut ai)?
+        assert b.phase == .Neutral
+    }
+}
+
+test "realtime uses the selected move even if its slot changes during the animation" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let ai = Script { charged: [true, false] }
+        let b = scripted(g, ["medicham"], ["azumarill"], mut ai)?
+        b.pk[0].energy = 100
+        let cost = g.data.moves[b.pk[0].fighter.charged[0]].energy
+        b.run_until(g, 5000, mut ai)?
+        assert b.phase == .SuspendCharged
+        b.pk[0].fighter.charged[0] = g.move_index("HYPER_BEAM")?
+        b.run_until(g, 13000, mut ai)?
+        assert b.pk[0].energy == 100 - cost
+    }
+}

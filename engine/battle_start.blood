@@ -1,0 +1,137 @@
+namespace pvpoke
+
+priv fn restore_start_values(mut s: Side) {
+    s.hp = s.starting_hp
+    s.energy = s.start_energy
+    s.cooldown = s.start_cooldown
+    s.shields = s.starting_shields
+    s.fainted_by_charged = false
+    s.attack = s.start_attack
+    s.defense = s.start_defense
+    s.queued_fast_moves = 0
+}
+
+pub fn reset_side(g: Game, mut s: Side, is_switch: bool) fails { Invalid } {
+    restore_start_values(mut s)
+    if !is_switch || reset_on_switch(g, s) {
+        if s.start_form is .Some(index) {
+            change_form(g, mut s, g.data.pokemon[index].id)?
+        } else { restore_original_form(g, mut s)? }
+    } else {
+        let index = s.fighter.species
+        apply_stat_buffs(g, mut s, g.data.pokemon[index].native_stat_buffs)
+    }
+}
+
+priv fn reset_for_opponent(g: Game, mut b: Battle, i: u64) {
+    let other = b.opposing(i)
+    if b.slots[i] is .Some(member) {
+        if b.venues.scenario_slots(member) is .Some(slots) {
+            if slots[1 - b.sides[i].index] == .Some(member) { other = i }
+        }
+    }
+    let opponent = b.sides[other].clone()
+    reset_active(g, mut b.sides[i], opponent)
+}
+
+priv fn remember_start(mut s: Side) {
+    s.starting_hp = s.hp
+    s.start_energy = s.energy
+    s.starting_shields = s.shields
+    s.start_cooldown = s.cooldown
+    s.start_attack = s.attack
+    s.start_defense = s.defense
+}
+
+pub fn start_simulated(g: Game, mut b: Battle) fails { Invalid } {
+    if b.list_mode && (b.slots[0].is_none() || b.slots[1].is_none()) { fail Invalid { reason: "battle: both pokemon slots must be set" } }
+    let changed = false
+    let seed = [false, false]
+    for i in 0..2u64 {
+        let other = 1 - i
+        seed[i] = b.sides[other].defense == 0
+        let previous = b.sides[i].fighter.species
+        b.sides[i].index = i
+        b.sides[i].real_time = b.real_time
+        reset_side(g, mut b.sides[i], false)?
+        if current_form_change(g, b.sides[i].fighter).is_some() || previous != b.sides[i].fighter.species || b.sides[i].defense != 0 { seed[other] = false }
+        let original = b.sides[i].fighter.species
+        if !b.real_time { battle_start_form(g, mut b.sides[i])? }
+        if original != b.sides[i].fighter.species { changed = true }
+        reset_for_opponent(g, mut b, i)
+        b.starting_values[i] = StartingValues { hp: b.sides[i].hp, energy: b.sides[i].energy }
+    }
+    if b.shared_slot() { b.sides[0] = b.sides[1].clone() }
+    b.use_priority = b.sides[0].fighter.stats.atk != b.sides[1].fighter.stats.atk ||
+        (is_cramorant(g, b.sides[0]) && is_cramorant(g, b.sides[1]))
+    b.time = 0
+    b.display_time = 0
+    b.switch_marked = false
+    b.turn = 0
+    b.turns = 1
+    b.last_processed_turn = 0
+    b.turns_to_win = [0, 0]
+    b.queued.clear()
+    b.turn_actions.clear()
+    b.charged_last_turn = false
+    b.actions.clear()
+    b.events.clear()
+    b.timeline.clear()
+    b.damage_table.clear()
+    if !changed {
+        for i in 0..2u64 {
+            if seed[i] { b.damage_table.seed_base(g, i, b.sides[i], b.sides[1 - i]) }
+        }
+    }
+}
+
+priv fn begin_pair(g: Game, mut b: Battle) fails { Invalid } {
+    if !b.list_mode && b.slots[0].is_none() && b.slots[1].is_none() {
+        b.slots = [.Some(0), .Some(1)]
+        for s in b.sides { check_moves(g, s.fighter)? }
+    }
+    start_simulated(g, mut b)?
+}
+
+priv fn finish_simulated(mut b: Battle) {
+    b.battle_ratings = [rating(b.sides[0], b.sides[1]), rating(b.sides[1], b.sides[0])]
+    if b.winner() is .Some(i) {
+        let p = b.sides[i]
+        b.result = Winner { slot: .Some(i), rating: b.battle_ratings[i], hp: p.hp, energy: p.energy,
+            buffs: [p.attack, p.defense], shields: b.sides[0].shields }
+    } else { b.result = Winner { rating: b.battle_ratings[0] } }
+}
+
+pub fn simulate(g: Game, mut b: Battle) fails { Invalid } {
+    let obs = NoObserver {}
+    simulate_observed(g, mut b, mut obs)?
+}
+
+// Manual play has one input per opportunity to act. The turn after a charged
+// move drains the pending actions without requesting another input.
+pub fn step(g: Game, mut b: Battle, choices: [i64; 2], shields: [bool; 2]) fails { Invalid } {
+    if b.done() { fail Invalid { reason: "battle already finished" } }
+    for i in 0..2u64 {
+        let choice = choices[i]
+        let p = b.sides[i]
+        if choice < -1 || choice > 3 || (choice >= 0 && p.cooldown > 500) {
+            fail Invalid { reason: "invalid action or cooldown" }
+        }
+        if choice > 0 {
+            let .Some(index) = p.fighter.charged_slot(choice.to_u64() - 1) else {
+                fail Invalid { reason: "battle: charged action refers to a missing move" }
+            }
+            if g.data.moves[index].energy > p.energy { fail Invalid { reason: "insufficient energy" } }
+        }
+    }
+    if b.turn == 0 {
+        if !b.list_mode {
+            for i in 0..2u64 { remember_start(mut b.sides[i]) }
+        }
+        begin_pair(g, mut b)?
+    }
+    let obs = NoObserver {}
+    run_turn(g, mut b, .Some(choices), .Some(shields), mut obs)?
+    if b.charged_last_turn && !b.done() { run_turn(g, mut b, .Some([-1, -1]), .None, mut obs)? }
+    if b.done() { finish_simulated(mut b) }
+}

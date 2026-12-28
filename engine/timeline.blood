@@ -1,0 +1,193 @@
+namespace pvpoke
+
+pub enum TimelineValue { Int(i64), Float(f64), Text(str) }
+
+// PvPoke uses numbers and strings in one array. Keep the JSON values untagged.
+impl std.Json for TimelineValue {
+    fn to_json(x: TimelineValue, mut out: [u8], mut at: u64) {
+        match x {
+            .Int(n) => std.Json.to_json(n, mut out, mut at),
+            .Float(n) => std.Json.to_json(n, mut out, mut at),
+            .Text(s) => std.Json.to_json(s, mut out, mut at),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> TimelineValue fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> TimelineValue fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        if start < bytes.len() && bytes[start] == '"' {
+            return .Text(std.Json.from_json_at(bytes, mut at, depth)?)
+        }
+        let end = start
+        let integer: Option<i64> = try std.Json.from_json_at(bytes, mut end, depth)
+        if integer is .Some(n) {
+            at = end
+            return .Int(n)
+        }
+        .Float(std.Json.from_json_at(bytes, mut at, depth)?)
+    }
+
+    fn absent() -> TimelineValue fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "timeline value", found: .Missing }
+    }
+}
+
+/// A timeline event records both form names at the time of the event.
+@derive(std.Json)
+pub struct TimelineEvent {
+    @std.Json(rename: "type") pub kind: str,
+    pub name: str,
+    pub actor: u64,
+    pub time: i64,
+    pub turn: i64,
+    pub values: Vec<TimelineValue>,
+    pub editable: bool,
+    pub forms: Vec<str>,
+}
+
+pub fn TimelineEvent.is_tap(e: TimelineEvent) -> bool {
+    e.kind.starts_with("tap ")
+}
+
+priv const MINIGAME_MS: i64 = 10000
+priv const SHIELD_OFFSET_MS: i64 = 8500
+priv const SWITCH_MARKER_MS: i64 = 45000
+
+priv fn timeline_name(g: Game, p: Fighter) -> view str {
+    if p.name.is_empty() { g.data.pokemon[p.species].name } else { p.name }
+}
+
+priv fn push_event(
+    g: Game, mut b: Battle, actor: u64, kind: str, name: str, time: i64,
+    move values: Vec<TimelineValue>, editable: bool,
+) {
+    if values.is_empty() { values.push(.Int(0)) }
+    let left = timeline_name(g, b.sides[0].fighter).to_owned()
+    let right = timeline_name(g, b.sides[1].fighter).to_owned()
+    b.events.push(TimelineEvent {
+        kind: kind.clone(), name: name.clone(), actor, time, turn: b.turns,
+        values: move values, editable, forms: [move left, move right],
+    })
+}
+
+priv fn tap_event(g: Game, mut b: Battle, actor: u64) {
+    if !b.observe || !b.taps { return }
+    let time = b.time
+    push_event(g, mut b, actor, "tap interaction", "Tap", time, [.Int(2), .Int(0)], true)
+}
+
+priv fn push_turn_events(g: Game, mut b: Battle) {
+    if !b.observe { return }
+    let time = b.time
+    if b.display_time >= SWITCH_MARKER_MS && !b.switch_marked {
+        push_event(g, mut b, 0, "switchAvailable", "Switch Available (45 seconds)", time, [], true)
+        b.switch_marked = true
+    }
+    for actor in 0..2u64 {
+        if b.sides[actor].hp <= 0 {
+            let index = if b.shared_slot() { 1u64 } else { actor }
+            push_event(g, mut b, index, "faint", "Faint", time, [], true)
+        }
+    }
+}
+
+// The battle clock can advance before the second charged move of a turn.
+// Only a battle with a timeline needs the display clock and swipe events.
+priv fn start_charged_move(g: Game, mut b: Battle, actor: u64, m: Move, instant: bool) {
+    let duration = if instant { 3000 } else { MINIGAME_MS }
+    if b.use_priority && b.round_charged_move_used > 0 && !b.round_shield_used {
+        b.time += duration
+    }
+    if !b.observe { return }
+    b.display_time += duration
+    if instant || !b.taps { return }
+    let kind = "tap ${move_type(g, b.sides[actor].fighter, m)}"
+    for i in 0..8i64 {
+        let time = b.time + 1000 * i
+        push_event(g, mut b, actor, kind, "Swipe", time, [.Int(i)], true)
+    }
+}
+
+priv fn shield_event(
+    g: Game, mut b: Battle, actor: u64, damage: i64, changed: bool, disguise: bool, display_time: i64,
+) -> i64 {
+    if b.observe {
+        let time = b.time + SHIELD_OFFSET_MS
+        let values: Vec<TimelineValue> = [.Int(damage - 1)]
+        if changed || disguise { values.push(.Text("Form Change")) }
+        if disguise {
+            values.push(.Text("-1 Defense"))
+            push_event(g, mut b, actor, "shieldSpecial", "Disguise Busted", time, move values, true)
+        } else {
+            push_event(g, mut b, actor, "shield", "Shield", time, move values, true)
+        }
+    }
+    let reset = b.use_priority && b.round_charged_move_used > 0 && b.round_shield_used
+    let time = if reset { b.time } else { display_time }
+    if b.round_charged_move_used == 0 { b.time += MINIGAME_MS }
+    time
+}
+
+priv fn display_offset(b: Battle, m: Move, charged: bool, instant: bool) -> i64 {
+    let offset: i64 = 0
+    if charged {
+        offset += SHIELD_OFFSET_MS
+        if b.use_priority && b.round_charged_move_used > 0 && !b.round_shield_used {
+            offset += if instant { 2000 } else { MINIGAME_MS }
+        }
+    } else if b.round_shield_used {
+        offset -= MINIGAME_MS
+    }
+    if m.gain > 0 && b.round_charged_move_used != 0 { offset += MINIGAME_MS }
+    offset
+}
+
+priv fn buff_string(buffs: [i64]) -> str {
+    let text = ""
+    if buffs.len() != 2 { return text }
+    if buffs[0] > 0 { text.push("+") }
+    if buffs[0] != 0 { text.push("${buffs[0]} Attack") }
+    if buffs[0] != 0 && buffs[1] != 0 { text.push("<br>") }
+    if buffs[1] > 0 { text.push("+") }
+    if buffs[1] != 0 { text.push("${buffs[1]} Defense") }
+    text
+}
+
+// Read energy and maximum HP before a move can change either form.
+priv fn move_values(g: Game, b: Battle, actor: u64, m: Move, damage: i64, buffed: bool) -> Vec<TimelineValue> {
+    if !b.observe { return [] }
+    let energy = if m.energy > 0 { -m.energy } else { m.gain }
+    if m.gain > 0 && g.data.pokemon[b.sides[actor].fighter.species].id == "aegislash_shield" && !m.id.contains("AEGISLASH_CHARGE") {
+        energy = 6
+    }
+    let hp = b.sides[1 - actor].fighter.stats.hp
+    let percent = (damage.to_f64() / hp.to_f64() * 1000.0).round() / 10.0
+    let values: Vec<TimelineValue> = [.Int(damage), .Int(energy), .Float(percent)]
+    if buffed { values.push(.Text(buff_string(m.buffs))) }
+    move values
+}
+
+priv fn move_event(
+    g: Game, mut b: Battle, actor: u64, m: Move, charged: bool, buffed: bool,
+    display_time: i64, move values: Vec<TimelineValue>, changed: bool,
+) {
+    if !b.observe { return }
+    let action = if charged { "charged" } else { "fast" }
+    let kind = "$action ${move_type(g, b.sides[actor].fighter, m)}"
+    if buffed {
+        let positive = m.buffs.len() == 2 && (m.buffs[0] > 0 || m.buffs[1] > 0)
+        kind.push(if positive { " buff" } else { " debuff" })
+    }
+    if changed { values.push(.Text("Form Change")) }
+    push_event(g, mut b, actor, kind, m.name, display_time, move values, !m.tags.contains("uneditable"))
+}
+
+priv fn form_event(g: Game, mut b: Battle, actor: u64, old_name: str, charged: bool) {
+    if !b.observe { return }
+    let time = b.time + if charged { MINIGAME_MS } else { 500 }
+    let text = "$old_name &rarr; ${timeline_name(g, b.sides[actor].fighter)}"
+    push_event(g, mut b, actor, "formChange", "Form Change", time, [.Text(move text)], true)
+}

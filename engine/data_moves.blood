@@ -1,0 +1,188 @@
+namespace pvpoke
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum MoveCategory { Fast, Charged }
+
+@derive(Copy, std.Eq, std.Json)
+pub enum DamageMethod {
+    @std.Json(rename: "default") Default,
+    @std.Json(rename: "percentMaxHP") PercentMaxHp,
+}
+
+@derive(Copy, std.Eq, std.Json)
+pub enum BuffTarget {
+    @std.Json(rename: "self") User,
+    @std.Json(rename: "opponent") Opponent,
+    @std.Json(rename: "both") Both,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct MoveFile {
+    move_id: str,
+    name: str = "",
+    @std.Json(rename: "type") element: str,
+    abbreviation: Option<str>,
+    archetype: Option<str>,
+    category: Option<MoveCategory>,
+    damage_method: Option<DamageMethod>,
+    power: i64 = 0,
+    energy: i64 = 0,
+    energy_gain: i64 = 0,
+    cooldown: i64 = 0,
+    turns: i64 = 0,
+    buffs: Option<Vec<i64>>,
+    buffs_self: Vec<i64> = [0, 0],
+    buffs_opponent: Vec<i64> = [0, 0],
+    buff_target: Option<BuffTarget>,
+    buff_apply_chance: Option<str>,
+    @std.Json(raw: true) is_mega_move: str = "false",
+    @std.Json(raw: true) unlisted: str = "false",
+    tags: Vec<str> = [],
+}
+
+@derive(Copy)
+pub struct MoveBuffs {
+    pub buffs: [i64; 2],
+    pub buffs_self: [i64; 2] = [0, 0],
+    pub buffs_opponent: [i64; 2] = [0, 0],
+    pub target: BuffTarget,
+    pub apply_chance: f64,
+}
+
+pub struct MoveData {
+    pub id: str,
+    pub name: str = "",
+    pub element: str,
+    pub abbreviation: Option<str> = .None,
+    pub archetype: Option<str> = .None,
+    pub category: Option<MoveCategory> = .None,
+    pub damage_method: Option<DamageMethod> = .None,
+    pub power: i64 = 0,
+    pub energy: i64 = 0,
+    pub gain: i64 = 0,
+    pub cooldown: i64 = 0,
+    pub turns: i64 = 0,
+    pub buffs: Option<MoveBuffs> = .None,
+    pub mega: bool = false,
+    pub unlisted: bool = false,
+    pub tags: Vec<str> = [],
+}
+
+// The game stores one template per move, in the order of the file.
+pub struct Move {
+    pub id: str,
+    pub name: str = "",
+    pub element: str,
+    pub abbreviation: str = "",
+    pub archetype: Option<str> = .None,
+    pub category: str = "charged",
+    pub charged: bool = true,
+    pub method: str = "default",
+    pub power: i64 = 0,
+    pub energy: i64 = 0,
+    pub gain: i64 = 0,
+    pub cooldown: i64 = 0,
+    pub turns: i64 = 0,
+    pub buffs: Vec<i64> = [0, 0],
+    pub target: str = "",
+    pub user: Vec<i64> = [0, 0],
+    pub opponent: Vec<i64> = [0, 0],
+    pub chance: str = "0",
+    pub apply_chance: f64 = 0.0,
+    pub self_debuffing: bool = false,
+    pub self_buffing: bool = false,
+    pub self_attack_debuffing: bool = false,
+    pub self_defense_debuffing: bool = false,
+    pub legacy: bool = false,
+    pub mega: bool = false,
+    pub unlisted: bool = false,
+    pub instant: bool = false,
+    pub ignores_faint: bool = false,
+    pub tags: Vec<str> = [],
+}
+
+pub fn Move.has_buffs(m: Move) -> bool { !m.target.is_empty() }
+pub fn Move.certain_buffs(m: Move) -> bool { m.apply_chance == 1.0 && m.has_buffs() }
+pub fn Move.has_tag(m: Move, tag: str) -> bool { m.tags.contains(tag) }
+
+priv fn decode_move(move r: MoveFile) -> MoveData fails { std.json.Bad } {
+    check_element(r.element)?
+    check_int(r.power, "power")?
+    check_int(r.energy, "energy")?
+    check_int(r.energy_gain, "energyGain")?
+    check_int(r.cooldown, "cooldown")?
+    check_int(r.turns, "turns")?
+    check_pair(r.buffs_self, "buffsSelf")?
+    check_pair(r.buffs_opponent, "buffsOpponent")?
+    let buffs: Option<MoveBuffs> = .None
+    if r.buffs is .Some(stages) {
+        check_pair(stages, "buffs")?
+        let .Some(target) = r.buff_target else { fail bad_data("buffTarget", "move ${r.move_id}: buffs without buffTarget") }
+        let chance = r.buff_apply_chance ?? ""
+        let value = std.num.parse_f64(chance) ?? fail bad_data("buffApplyChance", "move ${r.move_id}: buffApplyChance ${std.json.encode(chance)}: invalid float literal")
+        buffs = .Some(MoveBuffs {
+            buffs: [stages[0], stages[1]], target, apply_chance: value,
+            buffs_self: [r.buffs_self[0], r.buffs_self[1]],
+            buffs_opponent: [r.buffs_opponent[0], r.buffs_opponent[1]],
+        })
+    }
+    MoveData {
+        id: move r.move_id, name: move r.name, element: move r.element,
+        abbreviation: move r.abbreviation, archetype: move r.archetype, category: r.category,
+        damage_method: r.damage_method, power: r.power, energy: r.energy, gain: r.energy_gain,
+        cooldown: r.cooldown, turns: r.turns, buffs: move buffs, mega: flag(r.is_mega_move)?,
+        unlisted: flag(r.unlisted)?, tags: move r.tags,
+    }
+}
+
+priv fn move_abbreviation(m: MoveData) -> str {
+    if m.abbreviation is .Some(a) { if !a.is_empty() { return a.clone() } }
+    let result = ""
+    for part in m.id.split("_") {
+        if !part.is_empty() { result.push(part[0..std.text.decode_char(part, 0).len]) }
+    }
+    move result
+}
+
+pub fn build_move_template(m: MoveData) -> Move {
+    let category = m.category ?? if m.gain > 0 { MoveCategory.Fast } else { MoveCategory.Charged }
+    let method = m.damage_method ?? DamageMethod.Default
+    let t = Move {
+        id: m.id.clone(), name: m.name.clone(), element: m.element.clone(),
+        abbreviation: move_abbreviation(m), archetype: m.archetype.clone(),
+        category: if category == .Fast { "fast" } else { "charged" }, charged: category == .Charged,
+        method: if method == .PercentMaxHp { "percentMaxHP" } else { "default" },
+        power: m.power, energy: m.energy, gain: m.gain, cooldown: m.cooldown, turns: m.turns,
+        legacy: m.id == "RETURN" || m.id == "FRUSTRATION", mega: m.mega, unlisted: m.unlisted,
+        instant: m.tags.contains("instant"), ignores_faint: m.tags.contains("ignoresFaint"), tags: m.tags.clone(),
+    }
+    if m.buffs is .Some(b) {
+        t.buffs = [b.buffs[0], b.buffs[1]]
+        t.target = match b.target { .User => "self", .Opponent => "opponent", .Both => "both" }
+        t.apply_chance = b.apply_chance
+        t.chance = if b.apply_chance == 1.0 { "1" } else { std.text.show(b.apply_chance) }
+        if b.target == .Both {
+            t.user = [b.buffs_self[0], b.buffs_self[1]]
+            t.opponent = [b.buffs_opponent[0], b.buffs_opponent[1]]
+        }
+        if b.target == .User && b.apply_chance >= 0.5 && m.id != "DRAGON_ASCENT" {
+            t.self_attack_debuffing = b.buffs[0] < 0
+            t.self_defense_debuffing = b.buffs[1] < 0
+            t.self_debuffing = t.self_attack_debuffing || t.self_defense_debuffing
+        }
+        if b.apply_chance == 1.0 {
+            t.self_buffing = match b.target {
+                .Opponent => true,
+                .User => b.buffs[0] > 0 || b.buffs[1] > 0,
+                .Both => b.buffs_self[0] > 0 || b.buffs_self[1] > 0,
+            }
+        }
+    }
+    move t
+}
+
+pub fn parse_move(text: str) -> MoveData fails { std.json.Bad } {
+    decode_move(std.json.decode<MoveFile>(strip_bom(text))?)?
+}

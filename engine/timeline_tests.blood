@@ -1,0 +1,192 @@
+namespace pvpoke
+
+test "timeline values use plain JSON numbers and text" {
+    let json = r#"[12,-6,7.2,"+1 Attack"]"#
+    let values = std.json.decode<Vec<TimelineValue>>(json)?
+    assert values[0] is .Int(12)
+    assert values[1] is .Int(-6)
+    assert values[2] is .Float(n) && n == 7.2
+    assert values[3] is .Text("+1 Attack")
+    assert std.json.encode(values) == json
+}
+
+test "timeline records taps, one switch marker and both faints in order" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = fighter(g, "venusaur", 1500, 50.0, false)?
+        let d = fighter(g, "charizard", 1500, 50.0, false)?
+        let b = Battle { sides: [side(a, 0, 0), side(d, 0, 0)], observe: true, turns: 7, time: 48000, display_time: 44999 }
+        tap_event(g, mut b, 1)
+        push_turn_events(g, mut b)
+        assert b.events.len() == 1
+        let json = std.json.encode(b.events[0])
+        assert json == r#"{"type":"tap interaction","name":"Tap","actor":1,"time":48000,"turn":7,"values":[2,0],"editable":true,"forms":["Venusaur","Charizard"]}"#
+        assert b.events[0].is_tap()
+        b.display_time += 1
+        b.sides[0].hp = 0
+        b.sides[1].hp = 0
+        push_turn_events(g, mut b)
+        assert b.events.len() == 4
+        assert b.events[1].kind == "switchAvailable"
+        assert b.events[1].time == 48000
+        assert b.events[2].kind == "faint" && b.events[2].actor == 0
+        assert b.events[3].kind == "faint" && b.events[3].actor == 1
+        assert b.events[3].values[0] is .Int(0)
+        b.sides[0].hp = 1
+        b.sides[1].hp = 1
+        push_turn_events(g, mut b)
+        assert b.events.len() == 4
+    }
+}
+
+test "timeline shows eight swipes, a shield and the move on the priority clock" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = fighter(g, "venusaur", 1500, 50.0, false)?
+        let d = fighter(g, "charizard", 1500, 50.0, false)?
+        let b = Battle {
+            sides: [side(a, 0, 0), side(d, 1, 0)], observe: true, turns: 5, time: 2000,
+            use_priority: true, round_charged_move_used: 1,
+        }
+        let m = g.data.moves[g.move_index("ACID_SPRAY")?]
+        start_charged_move(g, mut b, 0, m, false)
+        assert b.time == 12000 && b.display_time == 10000
+        assert display_offset(b, m, true, false) == 18500
+        assert b.events.len() == 8
+        for i in 0..8u64 {
+            let swipe = b.events[i]
+            assert swipe.kind == "tap poison" && swipe.is_tap()
+            assert swipe.name == "Swipe" && swipe.actor == 0
+            assert swipe.time == 12000 + 1000 * i.to_i64()
+            assert swipe.values[0] is .Int(n) && n == i.to_i64()
+        }
+        b.round_shield_used = true
+        let time = shield_event(g, mut b, 1, 24, true, false, 2000)
+        assert time == 12000 && b.time == 12000
+        let shield = b.events[8]
+        assert shield.kind == "shield" && shield.name == "Shield"
+        assert shield.actor == 1 && shield.time == 20500
+        assert shield.values[0] is .Int(23)
+        assert shield.values[1] is .Text("Form Change")
+        let offset = display_offset(b, m, true, false)
+        assert offset == 8500
+        b.sides[1].fighter.stats.hp = 150
+        let values = move_values(g, b, 0, m, 1, true)
+        move_event(g, mut b, 0, m, true, true, time + offset, move values, false)
+        let hit = b.events[9]
+        assert hit.kind == "charged poison debuff" && !hit.is_tap()
+        assert hit.name == "Acid Spray" && hit.editable && hit.time == 20500
+        assert hit.values[0] is .Int(1)
+        assert hit.values[1] is .Int(-45)
+        assert hit.values[2] is .Float(n) && n == 0.7
+        assert hit.values[3] is .Text("-2 Defense")
+    }
+}
+
+test "timeline accounts for disguise, instant moves and fast energy after a shield" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = fighter(g, "aegislash_shield", 1500, 50.0, false)?
+        let d = fighter(g, "mimikyu", 1500, 50.0, false)?
+        let b = Battle { sides: [side(a, 0, 0), side(d, 0, 0)], observe: true, round_shield_used: true }
+        assert shield_event(g, mut b, 1, 63, false, true, 0) == 0
+        assert b.events[0].kind == "shieldSpecial" && b.events[0].name == "Disguise Busted"
+        assert b.events[0].values[0] is .Int(62)
+        assert b.events[0].values[1] is .Text("Form Change")
+        assert b.events[0].values[2] is .Text("-1 Defense")
+        assert b.events[0].forms[1] == "Mimikyu" && b.events[0].time == 8500
+        assert b.time == 10000
+        let fast = g.data.moves[g.move_index("PSYCHO_CUT")?]
+        assert display_offset(b, fast, false, false) == -10000
+        b.round_charged_move_used = 1
+        assert display_offset(b, fast, false, false) == 0
+        let values = move_values(g, b, 0, fast, 1, false)
+        move_event(g, mut b, 0, fast, false, false, 10000, move values, false)
+        assert b.events[1].values[1] is .Int(6)
+        assert b.events[1].kind == "fast psychic"
+        b.round_shield_used = false
+        b.use_priority = true
+        assert display_offset(b, fast, false, false) == 10000
+        let gulp = g.data.moves[g.move_index("GULP_MISSILE_ARROKUDA")?]
+        start_charged_move(g, mut b, 1, gulp, true)
+        assert b.time == 13000 && b.display_time == 3000 && b.events.len() == 2
+        assert display_offset(b, gulp, true, true) == 10500
+        let hit = move_values(g, b, 1, gulp, 12, true)
+        move_event(g, mut b, 1, gulp, true, true, 20500, move hit, true)
+        assert b.events[2].kind == "charged water debuff" && !b.events[2].editable
+        assert b.events[2].values[1] is .Int(0)
+        assert b.events[2].values[4] is .Text("Form Change")
+    }
+}
+
+test "timeline displays changes to stats and HP forms before the animation" {
+    assert buff_string([1, -1]) == "+1 Attack<br>-1 Defense"
+    assert buff_string([-2, 1]) == "-2 Attack<br>+1 Defense"
+    assert buff_string([0, 2]) == "+2 Defense"
+    assert buff_string([0, 0]) == ""
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = fighter(g, "morpeko_full_belly", 1500, 50.0, false)?
+        let d = fighter(g, "minior_meteor", 1500, 50.0, false)?
+        let b = Battle { sides: [side(a, 0, 0), side(d, 0, 0)], observe: true, time: 3500 }
+        let m = g.data.moves[g.move_index("AURA_WHEEL_ELECTRIC")?]
+        let hit = move_values(g, b, 0, m, 24, true)
+        b.sides[1].fighter.name = "Minior (Core)"
+        form_event(g, mut b, 1, "Minior (Meteor)", true)
+        move_event(g, mut b, 0, m, true, true, 12000, move hit, true)
+        assert b.events[0].kind == "formChange" && b.events[0].time == 13500
+        assert b.events[0].values[0] is .Text("Minior (Meteor) &rarr; Minior (Core)")
+        assert b.events[1].kind == "charged electric buff"
+        assert b.events[1].values[3] is .Text("+1 Attack")
+        assert b.events[1].values[4] is .Text("Form Change")
+        assert b.events[1].forms[1] == "Minior (Core)"
+        form_event(g, mut b, 1, "Minior (Meteor)", false)
+        assert b.events[2].time == 4000 && b.time == 3500
+    }
+}
+
+test "a silent battle advances the same priority and shield clocks without events" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = fighter(g, "venusaur", 1500, 50.0, false)?
+        let b = Battle { sides: [side(a, 0, 0), side(a, 0, 0)], use_priority: true, round_charged_move_used: 1 }
+        let m = g.data.moves[g.move_index("ACID_SPRAY")?]
+        tap_event(g, mut b, 0)
+        start_charged_move(g, mut b, 0, m, false)
+        assert b.time == 10000 && b.display_time == 0
+        b.round_shield_used = true
+        assert shield_event(g, mut b, 1, 12, false, false, 0) == 10000
+        let hit = move_values(g, b, 0, m, 1, true)
+        assert hit.is_empty()
+        move_event(g, mut b, 0, m, true, true, 18500, move hit, false)
+        form_event(g, mut b, 1, "Venusaur", true)
+        b.sides[0].hp = 0
+        push_turn_events(g, mut b)
+        assert b.events.is_empty()
+    }
+}
+
+// Rust reference battle with the default moves, one shield and no initial energy.
+test "timeline keeps the HP form change, Gulp Missile and final faint in battle order" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = fighter(g, "cramorant", 1500, 50.0, false)?
+        let d = fighter(g, "minior_meteor", 1500, 50.0, false)?
+        let b = Battle { sides: [side(a, 1, 0), side(d, 1, 0)], observe: true }
+        simulate(g, mut b)?
+        assert b.events.len() == 82
+        let change = b.events[68]
+        assert change.kind == "formChange" && change.turn == 28 && change.time == 42500
+        assert change.values[0] is .Text("Minior (Meteor) &rarr; Minior (Core)")
+        assert b.events[69].name == "Dive" && b.events[69].time == 41000
+        assert b.events[78].name == "Ancient Power" && b.events[78].time == 56000
+        let missile = b.events[79]
+        assert missile.name == "Gulp Missile (Arrokuda)" && !missile.editable
+        assert missile.kind == "charged water debuff" && missile.time == 58000
+        assert missile.forms[0] == "Cramorant" && missile.forms[1] == "Minior (Core)"
+        assert std.json.encode(missile.values) == r#"[21,0,15.4,"-1 Defense","Form Change"]"#
+        assert b.events[80].kind == "switchAvailable" && b.events[80].time == 60500
+        let faint = b.events[81]
+        assert faint.kind == "faint" && faint.actor == 0 && faint.time == 60500 && faint.turn == 29
+    }
+}

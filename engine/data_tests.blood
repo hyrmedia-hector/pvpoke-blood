@@ -1,0 +1,219 @@
+namespace pvpoke
+
+test "load the complete game master" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        assert g.data.pokemon.len() == 1755
+        assert g.data.moves.len() == 363
+        assert g.data.pokemon[g.find("charizard")?].dex() == 6
+    }
+}
+
+priv fn sample_data(species: str, moves: str) -> str {
+    r#"{"settings":{"maxBuffStages":4,"buffDivisor":4},"pokemon":[SPECIES],"moves":[MOVES]}"#.replace("SPECIES", species).replace("MOVES", moves)
+}
+
+priv const TEST_SPECIES: str = r#"{"speciesId":"test","speciesName":"Test","types":["fire","none"]}"#
+priv const TEST_MOVE: str = r#"{"moveId":"TEST","type":"normal"}"#
+
+priv fn invalid_master(source: str) -> Invalid fails { std.json.Bad } {
+    let _ = parse(source) catch {
+        Invalid { reason, problems } => return Invalid { reason, problems },
+        _ => ?,
+    }
+    Invalid { reason: "" }
+}
+
+test "game data defaults follow the file schema" {
+    let g = parse_with_rules("\u{feff}${sample_data(TEST_SPECIES, TEST_MOVE)}", .PvPRank)?
+    assert g.rules == .PvPRank
+    assert g.data.pokemon[0].dex() == 0
+    assert g.data.pokemon[0].base.hp == 0.0
+    assert g.data.pokemon[0].family.id.is_empty()
+    assert g.data.pokemon[0].native_stat_buffs.len() == 2
+    assert g.data.moves[0].category == "charged"
+    assert g.data.moves[0].method == "default"
+    assert !g.data.moves[0].has_buffs()
+    assert invalid_master("{}")?.reason == "gamemaster: settings missing"
+    assert invalid_master(r#"{"settings":null}"#)?.reason == "gamemaster: settings missing"
+    let e = invalid_master(r#"{"settings":{}}"#)?
+    assert std.text.join(e.problems, "; ") == "no pokemon; no moves; settings.maxBuffStages is 0 or missing; settings.buffDivisor is 0 or missing"
+}
+
+test "the game master sorts stably, strips only one XL suffix and uses the last matching cup" {
+    let source = r#"{
+        "settings":{"maxBuffStages":4,"buffDivisor":4},
+        "pokemon":[
+            {"speciesId":"last","speciesName":"Z","types":["fire","none"]},
+            {"speciesId":"b","speciesName":"A","types":["fire","none"]},
+            {"speciesId":"a","speciesName":"A","types":["fire","none"]}],
+        "moves":[{"moveId":"none","type":"fire"},{"moveId":"X","type":"ghost"}],
+        "cups":[{"name":"test","levelCap":40},{"name":"test","levelCap":41,"rankingAlias":"main"}]
+    }"#
+    let g = parse(source)?
+    assert g.data.pokemon[0].id == "b" && g.data.pokemon[1].id == "a"
+    assert g.find("la_xlst")? == 2
+    assert g.pokemon_by_id("a_xl_xl").is_none()
+    assert g.pokemon_by_id("a_xs").is_none()
+    assert g.pokemon_by_id("a_xl").is_some()
+    assert g.new_move("none").is_none() && g.move_data("none").is_none()
+    assert g.new_move("X").is_some() && g.move_data("X").is_some()
+    assert g.new_move("UNKNOWN").is_none()
+    let .Some(cup) = g.cup_by_name("test") else { assert false; return }
+    assert cup.own_level_cap() == .Some(41.0) && cup.ranking_cup() == "main"
+    assert g.cup_by_name("missing").is_none()
+    assert base_id("a_shadow_shadow_xs_xs") == "a_shadow_xs"
+}
+
+test "master validation reports the first twenty problems in file order" {
+    let pools = std.json.encode(Vec.filled<str>(25, "MISSING"))
+    let species = TEST_SPECIES.replace("test", "Bad!").replace("}", ",\"extraChargedMoves\":$pools}")
+    let source = sample_data(species, "$TEST_MOVE,$TEST_MOVE")
+    let error = invalid_master(source)?
+    assert error.problems.len() == 20
+    assert error.problems[0] == "duplicate moveId \"TEST\""
+    assert error.problems[1] == "pokemon[0]: speciesId \"Bad!\" is not [a-z0-9_]+"
+    assert error.problems[19] == "pokemon Bad!: pool move \"MISSING\" is not in moves"
+    assert error.reason.starts_with("gamemaster: 20 invalid entries:")
+    let duplicate = invalid_master(sample_data("$TEST_SPECIES,$TEST_SPECIES", TEST_MOVE))?
+    assert duplicate.problems[0] == "duplicate speciesId \"test\""
+}
+
+test "only a move that gains energy needs positive cooldown" {
+    let source = sample_data(TEST_SPECIES, r#"{"moveId":"X","type":"normal","energyGain":8,"cooldown":731}"#)
+    assert parse(source)?.data.moves[0].cooldown == 731
+    assert invalid_master(source.replace("731", "-500"))?.problems[0] == "move X: a fast move needs a positive cooldown, not -500"
+    assert invalid_master(source.replace(",\"cooldown\":731", ""))?.problems[0] == "move X: a fast move needs a positive cooldown, not 0"
+    assert parse(source.replace("8", "0").replace("731", "0"))?.data.moves[0].charged
+}
+
+test "game data rejects malformed values before the master validation step" {
+    for field in [
+        r#""dex":"123""#, r#""dex":2147483648"#, r#""thirdMoveCost":true"#,
+        r#""nativeStatBuffs":[0]"#, r#""family":{}"#, r#""released":"1""#,
+        r#""defaultIVs":{"cp1500":[20,2,3]}"#, r#""formChange":{"type":"invalid","trigger":"hp"}"#,
+    ] {
+        let species = TEST_SPECIES.replace("}", ",$field}")
+        assert (try invalid_master(sample_data(species, TEST_MOVE))).is_err()
+    }
+    for field in [
+        r#""buffs":[0,1]"#, r#""buffs":[0,1],"buffTarget":"self","buffApplyChance":"x""#,
+        r#""buffsSelf":[0]"#, r#""buffsOpponent":[0,1,2]"#, r#""buffTarget":"user""#,
+        r#""category":"special""#, r#""damageMethod":"invalid""#, r#""power":-2147483649"#,
+    ] {
+        let m = TEST_MOVE.replace("}", ",$field}")
+        assert (try invalid_master(sample_data(TEST_SPECIES, m))).is_err()
+    }
+    assert (try invalid_master(sample_data(TEST_SPECIES.replace("fire", "Fire"), TEST_MOVE))).is_err()
+    assert (try invalid_master(sample_data(TEST_SPECIES.replace(",\"none\"", ""), TEST_MOVE))).is_err()
+    let bad = sample_data(TEST_SPECIES, TEST_MOVE).replace("\"settings\"", r#""rankingScenarios":[{"slug":"test","energy":[0,0],"shields":[1]}],"settings""#)
+    assert (try invalid_master(bad)).is_err()
+}
+
+test "species forms, flags, family, IV truncation and optional cost" {
+    let species = r#"{
+        "speciesId":"new","speciesName":"New","types":["water","none"],"aliasId":"a","originalFormId":"b",
+        "baseStats":{"hp":88},"nativeStatBuffs":[1,-2],"legacyMoves":["X"],"eliteMoves":["Y"],
+        "thirdMoveCost":false,"released":-1,"levelCap":40,"levelFloor":8,"tags":["mega"],
+        "family":{"id":"f","parent":"","evolutions":["next"]},
+        "formChange":{"type":"set","trigger":"future","effect":"future","moveIDs":["A","B"]},
+        "defaultIVs":{"cp1500":[20.5,2.9,-3.8,15.1]}
+    }"#
+    let g = parse(sample_data(species, TEST_MOVE))?
+    let s = g.data.pokemon[0]
+    assert s.has_third_charged_move() && s.released && s.third_move_cost.is_none()
+    assert s.alias_id == .Some("a") && s.original_form_id == .Some("b")
+    assert s.level_cap == .Some(40.0) && s.level_floor == .Some(8.0)
+    assert s.native_stat_buffs[1] == -2
+    assert s.legacy[0] == "X" && s.elite[0] == "Y"
+    assert s.evolution_stage() == 2
+    let .Some(form) = s.form_change else { assert false; return }
+    assert form.trigger == .Other && form.effect == .Some(.Other) && form.move_ids[1] == "B"
+    let .Some(iv) = s.default_iv("cp1500") else { assert false; return }
+    assert iv.level == 20.5 && iv.atk == 2 && iv.def == -3 && iv.hp == 15
+}
+
+test "cup flags, aliases and level caps" {
+    let cup = parse_cup(r#"{"name":"all","rankingAlias":"","levelCap":0,"excludeLowPokemon":1,"filterTargets":-1,"includeLowStatProduct":0}"#)?
+    assert cup.ranking_cup() == "all" && cup.own_level_cap().is_none()
+    assert cup.cap == DEFAULT_LEVEL_CAP && cup.exclude_low_pokemon && cup.filter_targets && !cup.low
+    let explicit = parse_cup(r#"{"name":"all","levelCap":50,"include":[{"filterType":"future"}]}"#)?
+    assert explicit.own_level_cap() == .Some(50.0)
+    assert explicit.include[0].filter_type() == .Other
+    assert parse_cup(std.json.encode(explicit))?.include[0].kind == "future"
+    assert parse_cup("{}")?.own_level_cap().is_none()
+    assert (try parse_cup(r#"{"filterTargets":"false"}"#)).is_err()
+}
+
+test "dex filters retain range positions and other filters split text from numbers" {
+    let f = parse_filter(r#"{"filterType":"dex","includeShadows":1,"values":["x",151," 252 ","386"]}"#)?
+    assert f.shadows && f.strings.is_empty() && f.numbers.len() == 4
+    assert f.numbers[0].is_nan() && f.numbers[1] == 151.0 && f.numbers[2] == 252.0 && f.numbers[3] == 386.0
+    let mixed = parse_filter(r#"{"filterType":"tag","values":["a",1,"b",2]}"#)?
+    assert mixed.numbers[1] == 2.0 && mixed.strings[1] == "b"
+    assert (try parse_filter(r#"{"filterType":"tag","values":[true]}"#)).is_err()
+}
+
+priv fn move_flags(id: str, values: [i64; 2], target: BuffTarget, chance: f64, own: [i64; 2]) -> [bool; 4] {
+    let t = build_move_template(MoveData {
+        id: id.clone(), element: "normal",
+        buffs: .Some(MoveBuffs { buffs: values, target, apply_chance: chance, buffs_self: own }),
+    })
+    [t.self_debuffing, t.self_buffing, t.self_attack_debuffing, t.self_defense_debuffing]
+}
+
+test "move flags for the user, the opponent and both sides" {
+    let none: [bool; 4] = [false, false, false, false]
+    let boost: [bool; 4] = [false, true, false, false]
+    assert move_flags("X", [-2, 0], .User, 0.5, [0, 0]) == [true, false, true, false]
+    assert move_flags("X", [-2, 0], .User, 0.3, [0, 0]) == none
+    assert move_flags("DRAGON_ASCENT", [0, -1], .User, 1.0, [0, 0]) == none
+    assert move_flags("X", [0, 1], .User, 1.0, [0, 0]) == boost
+    assert move_flags("X", [0, 1], .User, 0.5, [0, 0]) == none
+    assert move_flags("X", [1, -1], .User, 1.0, [0, 0]) == [true, true, false, true]
+    assert move_flags("X", [0, -1], .Opponent, 1.0, [0, 0]) == boost
+    assert move_flags("X", [0, -1], .Opponent, 0.125, [0, 0]) == none
+    assert move_flags("X", [0, 1], .Both, 1.0, [0, 1]) == boost
+    assert move_flags("X", [0, 1], .Both, 1.0, [0, -1]) == none
+}
+
+test "move abbreviation, explicit category, ignored chance and tags" {
+    let m = MoveData { id: "A_BC__D", element: "normal", gain: 5 }
+    let fast = build_move_template(m)
+    assert fast.abbreviation == "ABD" && !fast.charged
+    m.category = .Some(.Charged)
+    m.abbreviation = .Some("Zz")
+    let charged = build_move_template(m)
+    assert charged.charged && charged.abbreviation == "Zz"
+    let source = r#"{"moveId":"RETURN","type":"normal","buffApplyChance":"bad","isMegaMove":1,"unlisted":1,"tags":["instant","ignoresFaint"]}"#
+    let g = parse(sample_data(TEST_SPECIES, source))?
+    let t = g.data.moves[0]
+    assert !t.has_buffs() && t.legacy && t.mega && t.unlisted && t.instant && t.ignores_faint
+}
+
+test "the bundled data uses known filters, triggers and effects" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        assert g.data.formats.len() == 15 && g.data.cups.len() == 31 && g.data.scenarios.len() == 5
+        for cup in g.data.cups {
+            for f in cup.include { assert f.filter_type() != .Other }
+            for f in cup.exclude { assert f.filter_type() != .Other }
+        }
+        for s in g.data.pokemon {
+            if s.form_change is .Some(c) {
+                assert c.trigger != .Other
+                assert c.effect != .Some(.Other)
+            }
+        }
+    }
+}
+
+test "standalone species and move decoders use the game master rules" {
+    let m = parse_move(r#"{"moveId":"ÉCHO__ABC","abbreviation":"","type":"normal","buffTarget":"both","buffs":[0,0],"buffsSelf":[1,1],"buffsOpponent":[0,-1],"buffApplyChance":"1.0","damageMethod":"percentMaxHP","category":"fast"}"#)?
+    assert m.damage_method == .Some(.PercentMaxHp) && m.category == .Some(.Fast)
+    let t = build_move_template(m)
+    assert t.abbreviation == "ÉA" && t.self_buffing && t.certain_buffs() && !t.charged
+    assert t.user[0] == 1 && t.opponent[1] == -1 && t.method == "percentMaxHP"
+    let s = parse_species(TEST_SPECIES)?
+    assert s.level_cap.is_none() && s.evolution_stage() == 0
+}

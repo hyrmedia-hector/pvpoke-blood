@@ -2,7 +2,7 @@
 
 A [Blood](https://github.com/anomalyco/blood) library and command-line tool for Pokémon GO PvP battles, IVs, teams, and cup rankings. This fork starts at [pvpoke-rust 2419423](https://github.com/HYRMedia-LLC/pvpoke-rust/tree/2419423a84657426c4c47f61d2dabcf6bd6e3835). It uses the [PvPoke](https://github.com/pvpoke/pvpoke) game master in this repository.
 
-> **Experimental.** The battle engine and rankings can give different results from Rust and PvPoke. In 19,200 Great League battles, 17,499 outcomes agreed with Rust. See the [comparison and limits](docs/verification.md).
+> **Experimental.** The Blood engine matches the pinned Rust results for all 19,200 Great League battles and all 280 ranking files. The checks also cover 14,040 varied battle cases and 150 seeded team battles. See [verification](docs/verification.md) for the inputs and scope.
 
 ## Run the example
 
@@ -32,12 +32,14 @@ blood run -- rank all 1500 closers venusaur charizard
 blood run -- rank fantasy 1500 overall
 blood run -- check-team all 1500 venusaur,blastoise,charizard
 blood run -- counters fantasy 1500 steelix,azumarill
-blood run -- team 1500 venusaur,blastoise charizard,medicham
+blood run -- team 1500 venusaur,blastoise charizard,medicham 9
 ```
 
 Use species IDs from the game master. Use 500, 1500, 2500, or 10000 for CP. The last value selects Master League. Use 0, 1, or 2 shields for a battle.
 
-For a ranking, select `leads`, `closers`, `switches`, `chargers`, `attackers`, or `overall`. Omit the species IDs to rank all eligible species. Each overall row includes the five scenario scores in that order and a consistency score. The team battle reports the left player as 0, the right player as 1, and a tie as null.
+For a ranking, select `leads`, `closers`, `switches`, `chargers`, `attackers`, `overall`, or `consistency`. Omit the species IDs to rank all eligible species. Each overall row includes the five scenario scores in that order and a consistency score. The optional last argument of `team` is a 32-bit seed. The default is 0. Both players use the Champion level. The team battle reports the left player as 0, the right player as 1, and a tie as null.
+
+Set `PVPOKE_SOURCES` to the PvPoke `src/data` directory for published moves, aliases, overrides, and ranking filters. Use the same data revision for the game master. Without that directory, the rank command uses automatic moves unless you supply a ranking file.
 
 Use `PVPOKE_DATA` to select another game master. For `rank` and `counters`, set `PVPOKE_RANKINGS` to a ranking file or `PVPOKE_OVERRIDES` to a JSON array of move overrides. Run `blood run -- trim rankings.json` to keep only the fields used for ranking.
 

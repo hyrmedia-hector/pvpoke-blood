@@ -1,0 +1,136 @@
+namespace pvpoke
+
+@derive(Copy)
+priv struct ShieldDecision {
+    protect: bool,
+    weight: f64,
+    hit: i64,
+}
+
+// Predict fast damage after the charged move. Only an Attack increase
+// applies to the attacker. All other stages apply to the defender here.
+priv fn shield_fast_hit(g: Game, a: Side, d: Side, slot: u64, m: Move) -> i64 {
+    let fast = g.data.moves[a.fighter.fast]
+    if !a.active.marked[slot] && m.buffs.len() == 2 {
+        let limit = g.data.settings.max_buff_stages
+        if m.buffs[0] > 0 {
+            let attack = std.num.clamp(a.attack + m.buffs[0], -limit, limit)
+            return damage_at(g, a, d, fast, attack, d.defense)
+        }
+        if m.buffs[1] != 0 {
+            let defense = std.num.clamp(d.defense + m.buffs[1], -limit, limit)
+            return damage_at(g, a, d, fast, a.attack, defense)
+        }
+    }
+    damage(g, a, d, fast)
+}
+
+priv fn reserve_for_form(g: Game, d: Side, hit: f64) -> bool {
+    (is_aegislash_shield(g, d) && hit * 2.0 < d.hp.to_f64()) ||
+        (is_cramorant_gulp(g, d) && hit * 2.2 < d.hp.to_f64())
+}
+
+// The planner asks before the energy deduction. At impact the caller
+// has already paid for the move. Both use the energy available now.
+priv fn shield_decision(g: Game, a: Side, d: Side, slot: u64) -> ShieldDecision {
+    let m = g.data.moves[a.fighter.charged[slot]]
+    let hit = damage(g, a, d, m)
+    let fast = g.data.moves[a.fighter.fast]
+    let quick = shield_fast_hit(g, a, d, slot, m).to_f64()
+    let needed = m.energy - std.num.max(0, a.energy - m.energy)
+    let attacks = (needed.to_f64() / fast.gain.to_f64()).ceil() + 1.0
+    let cycle_hit = (attacks * quick + 1.0) * d.shields.to_f64()
+    let hp = d.hp.to_f64()
+    let protect = (d.hp - hit).to_f64() <= cycle_hit
+    let weight: f64 = if protect { 2.0 } else { 1.0 }
+    let per_turn = quick / turns(fast).to_f64()
+    if a.energy >= 0 {
+        for i in 0..a.fighter.count {
+            let threat = if i == slot { hit } else { charge_hit(g, a, d, i) }
+            if (threat.to_f64() >= hp / 1.4 && per_turn > 1.5) || threat.to_f64() >= hp - cycle_hit {
+                protect = true
+                weight = 4.0
+            }
+            if threat.to_f64() >= hp / 2.0 && per_turn > 2.0 { weight = 12.0 }
+        }
+    }
+    if a.active.attack_debuff[slot] && ((hp == 0.0 && hit > 0) || (hp > 0.0 && hit.to_f64() / hp > 0.55)) {
+        protect = true
+        weight = 4.0
+    }
+    if !a.real_time && a.bait_shields == 2 { protect = true }
+    if reserve_for_form(g, d, hit.to_f64()) || (is_minior_meteor(g, d) && hit.to_f64() * 2.0 < hp) {
+        protect = false
+    }
+    if is_cramorant(g, a) {
+        if hit != 0 && hp > 0.0 && hit.to_f64() / hp < 0.33 { protect = false }
+        if m.id == "DIVE" && hit > d.hp { protect = false }
+    }
+    ShieldDecision { protect, weight, hit }
+}
+
+priv fn would_shield(g: Game, a: Side, d: Side, slot: u64) -> bool {
+    shield_decision(g, a, d, slot).protect
+}
+
+priv fn improves_attack(m: Move) -> bool {
+    match m.target {
+        "self" => m.buffs.len() == 2 && m.buffs[0] > 0,
+        "opponent" => m.buffs.len() == 2 && m.buffs[1] < 0,
+        "both" => (m.user.len() == 2 && m.user[0] > 0) || (m.opponent.len() == 2 && m.opponent[1] < 0),
+        _ => false
+    }
+}
+
+// A move that reduces the user's Defense can make it useful to wait.
+// Keep negative counts when a side already has excess energy.
+priv fn reserve_before_debuff(g: Game, a: Side, d: Side) -> bool {
+    if d.fighter.count == 0 || !d.active.defense_debuff[d.active.best] { return false }
+    if a.shields > 0 { return true }
+    if a.fighter.count == 0 { return false }
+    let best = g.data.moves[d.fighter.charged[d.active.best]]
+    let fast = g.data.moves[d.fighter.fast]
+    let count = ((best.energy - d.energy).to_f64() / fast.gain.to_f64()).ceil()
+    let cycle_hit = count * d.active.fast_damage.to_f64() + d.active.charged_damage[d.active.best].to_f64()
+    let first = g.data.moves[a.fighter.charged[a.active.order[0]]]
+    let other = g.data.moves[a.fighter.fast]
+    let next = ((first.energy - a.energy).to_f64() / other.gain.to_f64()).ceil() * turns(other).to_f64()
+    if a.fighter.stats.atk > d.fighter.stats.atk { next -= 1.0 }
+    count * turns(fast).to_f64() >= next && a.hp.to_f64() <= cycle_hit
+}
+
+// At impact the default is to shield. Only these cases defer to the prediction.
+priv fn should_shield(g: Game, a: Side, d: Side, choice: i64) -> bool {
+    if choice <= 0 || d.shields <= 0 { return false }
+    let slot = choice.to_u64() - 1
+    let decision = shield_decision(g, a, d, slot)
+    if decision.protect { return true }
+    let m = g.data.moves[a.fighter.charged[slot]]
+    if a.active.boost[slot] && !a.active.marked[slot] && improves_attack(m) { return false }
+    if reserve_before_debuff(g, a, d) || reserve_for_form(g, d, decision.hit.to_f64()) { return false }
+    !(is_cramorant(g, a) && d.hp > 0 && decision.hit.to_f64() / d.hp.to_f64() < 0.33)
+}
+
+// Random mode uses the first two selected slots, independent of the
+// active move order. The caller supplies one draw even for a sure shield.
+priv fn random_shield(g: Game, a: Side, d: Side, choice: i64, draw: f64) -> bool {
+    if choice <= 0 || d.shields <= 0 { return false }
+    let slot = choice.to_u64() - 1
+    let decision = shield_decision(g, a, d, slot)
+    let cost = g.data.moves[a.fighter.charged[slot]].energy
+    let lowest = g.data.moves[a.fighter.charged[0]].energy
+    let weakest = if slot == 0 { decision.hit } else { a.active.charged_damage[0] }
+    if a.fighter.count > 1 {
+        lowest = std.num.min(lowest, g.data.moves[a.fighter.charged[1]].energy)
+        weakest = std.num.min(weakest, if slot == 1 { decision.hit } else { a.active.charged_damage[1] })
+    }
+    let hp = d.hp.to_f64()
+    let weight = decision.weight
+    if cost == lowest && decision.hit.to_f64() >= hp * 0.75 { weight += 10.0 }
+    let forced = (cost == lowest && decision.hit.to_f64() >= hp * 0.95) || weakest.to_f64() >= hp * 0.95
+    let options: [Weighted<bool>; 2] = [
+        Weighted { name: true, weight },
+        Weighted { name: false, weight: if forced { 0.0 } else { 2.0 } },
+    ]
+    choose_option(draw, options).name
+}

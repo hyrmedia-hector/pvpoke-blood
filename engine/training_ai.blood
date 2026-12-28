@@ -1,0 +1,194 @@
+namespace pvpoke
+
+pub struct Ai {
+    pub level: u64,
+    pub props: Archetype,
+    pub side: u64,
+    pub current: Option<Tactic> = .None,
+    pub previous: Option<Tactic> = .None,
+    pub scenarios: Option<Scenarios> = .None,
+    pub turn_last_evaluated: i64 = 0,
+}
+
+pub fn Ai.new(side: u64, level: u64, archetypes: [Archetype]) -> Ai fails { Invalid } {
+    if level >= archetypes.len() { fail Invalid { reason: "training: no AI archetype for the level $level" } }
+    Ai { side, level, props: archetypes[level].clone() }
+}
+
+pub fn Ai.has(ai: Ai, s: Strategy) -> bool { ai.props.has(s) }
+
+priv fn ai_hp_ratio(p: Side) -> f64 { p.hp.to_f64() / p.fighter.stats.hp.to_f64() }
+
+priv fn check_ai_moves(p: Side) fails { Invalid } {
+    if p.fighter.slot_count() != p.fighter.count {
+        fail Invalid { reason: "training: the AI reads a move that does not exist" }
+    }
+}
+
+pub fn calculate_potential_damage(g: Game, a: Side, d: Side, energy: i64, stack: bool) -> i64 fails { Invalid } {
+    let table = DamageTable {}
+    potential_damage_in(g, mut table, a, d, energy, stack)?
+}
+
+priv fn potential_damage_in(g: Game, mut table: DamageTable, a: Side, d: Side, energy: i64, stack: bool) -> i64 fails { Invalid } {
+    check_ai_moves(a)?
+    let best: i64 = 0
+    for i in 0..a.fighter.count {
+        let m = g.data.moves[a.fighter.charged[i]]
+        let count: i64 = if stack { (energy.to_f64() / m.energy.to_f64()).floor().to_i64() }
+            else if energy >= m.energy { 1 } else { 0 }
+        let hit = count * damage_cached(g, mut table, a.index, a, d, a.fighter.charged[i])
+        if i == 0 || hit > best { best = hit }
+    }
+    best
+}
+
+pub fn Ai.process_strategy(mut ai: Ai, mut b: RealTimeBattle, tactic: Tactic) {
+    ai.previous = ai.current
+    ai.current = .Some(tactic)
+    let i = b.battle.slot(ai.side)
+    match tactic {
+        .SwitchFarm | .Farm => b.pk[i].farm_energy = true,
+        .Default | .BaitShields => {
+            b.pk[i].bait_shields = if tactic == .Default { 0 } else { 1 }
+            b.pk[i].farm_energy = false
+        },
+        .SwitchBasic => {}
+    }
+}
+
+pub fn Ai.evaluate_matchup(mut ai: Ai, g: Game, mut b: RealTimeBattle) fails { Invalid } {
+    let poke = b.battle.slot(ai.side)
+    let opponent = b.battle.slot(1 - ai.side)
+    let options = ai.matchup_options(g, mut b, poke, opponent)?
+    let tactic = choose_option(b.battle.random(), options).name
+    ai.process_strategy(mut b, tactic)
+    ai.turn_last_evaluated = std.num.max(1, b.battle.turns)
+}
+
+@derive(Copy)
+priv struct TrainingMatchup {
+    poke: u64,
+    opponent: u64,
+    both_bait: f64,
+    no_bait: f64,
+    farm: f64,
+    overall: f64,
+}
+
+pub fn Ai.matchup_options(mut ai: Ai, g: Game, mut b: RealTimeBattle, poke: u64, opponent: u64) -> Vec<Weighted<Tactic>> fails { Invalid } {
+    for i in [poke, opponent] {
+        b.pk[i].bait_shields = 1
+        b.pk[i].farm_energy = false
+    }
+    ai.scenarios = .None
+    let both_bait = ai.run_scenario(g, mut b, .BothBait, poke, opponent)?
+    let neither_bait = ai.run_scenario(g, mut b, .NeitherBait, poke, opponent)?
+    let no_bait = ai.run_scenario(g, mut b, .NoBait, poke, opponent)?
+    let farm = ai.run_scenario(g, mut b, .Farm, poke, opponent)?
+    let m = TrainingMatchup {
+        poke, opponent, both_bait: both_bait.average, no_bait: no_bait.average, farm: farm.average,
+        overall: (both_bait.average + neither_bait.average + no_bait.average) / 3.0,
+    }
+    ai.scenarios = .Some(Scenarios { both_bait: move both_bait, neither_bait: move neither_bait, no_bait: move no_bait, farm: move farm })
+    let options: Vec<Weighted<Tactic>> = []
+    let total = 0.0
+    if ai.has(.SwitchBasic) && b.battle.players[ai.side].switch_timer == 0 &&
+        b.battle.players[ai.side].remaining_pokemon(b.pk) > 1 {
+        let decision = ai.weigh_switch(g, mut b, m)?
+        total = decision.0
+        options.push(Weighted { name: Tactic.SwitchBasic, weight: total })
+        if ai.has(.SwitchFarm) {
+            let weight = total * ai.switch_farm_factor(g, b, m, decision.1)
+            total += weight
+            options.push(Weighted { name: Tactic.SwitchFarm, weight: weight.floor() })
+        }
+    }
+    if total < 10.0 {
+        options.push(Weighted { name: Tactic.Default, weight: 1.0 })
+        if ai.has(.BaitShields) && b.pk[opponent].shields > 0 && b.pk[poke].fighter.slot_count() > 1 {
+            options.push(Weighted { name: Tactic.BaitShields, weight: ai.bait_weight(g, b, m)? })
+            if harmless_weight(g, b.pk[poke]) is .Some(w) {
+                options.push(Weighted { name: Tactic.Default, weight: w })
+            }
+        }
+        if ai.has(.FarmEnergy) {
+            options.push(Weighted { name: Tactic.Farm, weight: ai.farm_weight(b, m) })
+        }
+    }
+    move options
+}
+
+priv fn Ai.weigh_switch(ai: Ai, g: Game, mut b: RealTimeBattle, m: TrainingMatchup) -> (f64, bool) fails { Invalid } {
+    let other = 1 - ai.side
+    let preserve = ai.has(.PreserveSwitchAdvantage)
+    let opponents = b.battle.players[other].remaining_pokemon(b.pk)
+    let threshold = if preserve && opponents > 1 { 450.0 } else { 500.0 }
+    let weight = std.num.max(0.0, (threshold - m.overall) / 10.0).floor()
+    let counter = false
+    let timer = b.battle.players[other].switch_timer
+    if timer > 30000 {
+        for n in 0..b.battle.players[ai.side].team.len() {
+            let p = b.battle.players[ai.side].team[n]
+            if p == m.poke || b.pk[p].hp <= 0 { continue }
+            let rating = ai.run_scenario(g, mut b, .NoBait, p, m.opponent)?.average
+            if rating - 500.0 > (std.num.max(m.overall, 500.0) - 500.0) * 1.2 {
+                weight += round_half_up((rating - m.overall) / 10.0)
+                counter = true
+            }
+        }
+    }
+    if preserve && timer - b.battle.players[ai.side].switch_timer < 30 &&
+        ai_hp_ratio(b.pk[m.poke]) <= 0.25 && opponents > 1 { weight = 0.0 }
+    (weight, counter)
+}
+
+priv fn Ai.switch_farm_factor(ai: Ai, g: Game, b: RealTimeBattle, m: TrainingMatchup, counter: bool) -> f64 {
+    let p = b.pk[m.poke]
+    let o = b.pk[m.opponent]
+    let fast = g.data.moves[o.fighter.fast]
+    let duration = fast.cooldown.to_f64() / 500.0
+    let percent = o.active.fast_damage.to_f64() / duration / p.fighter.stats.hp.to_f64() * 100.0
+    let factor = round_half_up(std.num.max(0.0, 3.0 - percent)).pow(2.0)
+    if ai.previous == .Some(.SwitchFarm) || percent > 3.0 || fast.gain.to_f64() / duration < 3.0 { factor = 0.0 }
+    if counter || (ai_hp_ratio(p) < 0.5 && b.battle.players[1 - ai.side].remaining_pokemon(b.pk) > 1) { factor = 0.1 }
+    if ai_hp_ratio(p) < 0.25 { return 0.0 }
+    factor
+}
+
+priv fn Ai.bait_weight(ai: Ai, g: Game, b: RealTimeBattle, m: TrainingMatchup) -> f64 fails { Invalid } {
+    let p = b.pk[m.poke]
+    check_ai_moves(p)?
+    let me = b.battle.players[ai.side]
+    let them = b.battle.players[1 - ai.side]
+    let weight = std.num.max(1.0, round_half_up((m.both_bait - m.no_bait) / 20.0))
+    if m.both_bait >= 500.0 && p.fighter.count == 2 && (p.active.dpe[0] - p.active.dpe[1]).abs() <= 0.1 {
+        weight += 5.0
+    }
+    if me.shields < them.shields { weight += 2.0 }
+    if m.overall < 250.0 { weight = 1.0 }
+    if g.data.moves[p.fighter.charged[p.active.best]].id == "SKULL_BASH" && me.remaining_pokemon(b.pk) > 1 { return 0.0 }
+    if ai_hp_ratio(p) < 0.25 && p.energy < 70 { return 0.0 }
+    weight
+}
+
+priv fn Ai.farm_weight(ai: Ai, b: RealTimeBattle, m: TrainingMatchup) -> f64 {
+    let weight = round_half_up((m.farm - 600.0) / 20.0)
+    if b.pk[m.opponent].energy < 20 && m.farm > 500.0 { weight += 12.0 }
+    if b.battle.players[1 - ai.side].remaining_pokemon(b.pk) < 2 { return 0.0 }
+    if ai.has(.BadDecisionProtection) && weight >= 15.0 { weight *= 5.0 }
+    weight
+}
+
+priv fn harmless_weight(g: Game, p: Side) -> Option<f64> {
+    let biggest: i64 = 0
+    for i in 0..p.fighter.count {
+        let m = g.data.moves[p.fighter.charged[i]]
+        if m.has_buffs() && m.apply_chance >= 0.5 && !p.active.debuff[i] { return .None }
+        biggest = std.num.max(biggest, p.active.charged_damage[i])
+    }
+    if biggest.to_f64() < p.hp.to_f64() * 0.9 {
+        return .Some((p.hp.to_f64() / biggest.to_f64()).ceil())
+    }
+    .None
+}

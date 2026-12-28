@@ -1,77 +1,26 @@
 namespace pvpoke
 
+pub const LEAGUES: [i64; 4] = [500, 1500, 2500, 10000]
+pub const LEVEL_CAPS: [i64; 4] = [40, 41, 50, 51]
+pub const DEFAULT_LEVEL_CAP: f64 = 50.0
+pub const CUSTOM_CUP: str = "custom"
+pub const RANKING_CATEGORIES: [str; 7] = ["overall", "leads", "closers", "switches", "chargers", "attackers", "consistency"]
+
+@derive(Copy, std.Eq)
+pub enum SiteRules { PvPoke, PvPRank }
+
 @derive(Copy, std.Json)
-pub struct Base { pub atk: f64, pub def: f64, pub hp: f64 }
-
-@derive(std.Json)
-pub struct Family {
-    pub parent: str = "",
-    pub evolutions: Vec<str> = [],
+pub struct Settings {
+    @std.Json(rename: "maxBuffStages") pub max_buff_stages: i64 = 0,
+    @std.Json(rename: "buffDivisor") pub buff_divisor: f64 = 0.0,
 }
 
 @derive(std.Json)
-pub struct Species {
-    @std.Json(rename: "speciesId") pub id: str,
-    @std.Json(rename: "speciesName") pub name: str,
-    @std.Json(raw: true, rename: "dex") dex_value: str,
-    @std.Json(rename: "baseStats") pub base: Base,
-    pub types: Vec<str>,
-    @std.Json(rename: "fastMoves") pub fast: Vec<str>,
-    @std.Json(rename: "chargedMoves") pub charged: Vec<str>,
-    @std.Json(rename: "extraChargedMoves") pub extra: Vec<str> = [],
-    @std.Json(rename: "defaultIVs") pub defaults: Map<str, Vec<f64>> = Map.new(),
-    @std.Json(rename: "level25CP") pub level25: i64 = 0,
-    @std.Json(rename: "levelFloor") pub floor: f64 = 1.0,
-    @std.Json(raw: true, rename: "thirdMoveCost") pub cost: str = "0",
-    @std.Json(rename: "buddyDistance") pub distance: i64 = 0,
-    pub tags: Vec<str> = [],
-    pub released: bool = false,
-    pub family: Family = Family {},
-}
-
-pub fn Species.dex(s: Species) -> i64 {
-    std.num.parse_i64(s.dex_value.replace("\"", "")) ?? 0
-}
-
-@derive(std.Json)
-pub struct Move {
-    @std.Json(rename: "moveId") pub id: str,
-    @std.Json(rename: "type") pub element: str,
-    pub power: i64,
-    pub energy: i64,
-    @std.Json(rename: "energyGain") pub gain: i64,
-    pub cooldown: i64,
-    pub buffs: Vec<i64> = [],
-    @std.Json(rename: "buffTarget") pub target: str = "",
-    @std.Json(rename: "buffsSelf") pub user: Vec<i64> = [],
-    @std.Json(rename: "buffsOpponent") pub opponent: Vec<i64> = [],
-    @std.Json(rename: "buffApplyChance") pub chance: str = "0",
-    @std.Json(rename: "damageMethod") pub method: str = "",
-    @std.Json(rename: "isMegaMove") pub mega: bool = false,
-}
-
-@derive(std.Json)
-pub struct Filter {
-    @std.Json(rename: "filterType") pub kind: str,
-    @std.Json(raw: true) pub values: str,
-    pub leagues: Vec<i64> = [],
-    @std.Json(rename: "includeShadows") pub shadows: bool = false,
-}
-
-@derive(std.Json)
-pub struct Cup {
-    @std.Json(rename: "rankingAlias") pub alias: str = "",
-    pub name: str,
-    pub include: Vec<Filter> = [],
-    pub exclude: Vec<Filter> = [],
-    @std.Json(rename: "levelCap") pub cap: f64 = 50.0,
-    @std.Json(rename: "includeLowStatProduct") pub low: bool = false,
-    @std.Json(rename: "partySize") pub size: u64 = 3,
-    @std.Json(raw: true, rename: "tierRules") pub tiers: str = "null",
-    @std.Json(raw: true, rename: "restrictedPokemon") pub restricted: str = "[]",
-    @std.Json(raw: true, rename: "restrictedPicks") pub picks: str = "null",
-    @std.Json(raw: true, rename: "slots") pub slots: str = "[]",
-    @std.Json(raw: true, rename: "teamRules") pub rules: str = "{}",
+pub struct Format {
+    pub title: str = "",
+    pub cup: str = "",
+    pub cp: i64 = 0,
+    pub meta: str = "",
 }
 
 @derive(std.Json)
@@ -81,78 +30,210 @@ pub struct Scenario {
     pub energy: Vec<i64>,
 }
 
-@derive(std.Json)
 pub struct Master {
     pub pokemon: Vec<Species>,
     pub moves: Vec<Move>,
     pub cups: Vec<Cup> = [],
-    @std.Json(rename: "rankingScenarios") pub scenarios: Vec<Scenario> = [],
-    @std.Json(rename: "greatLeagueIneligible") pub banned: Vec<str> = [],
+    pub scenarios: Vec<Scenario> = [],
+    pub banned: Vec<str> = [],
+    pub settings: Settings = Settings {},
+    pub formats: Vec<Format> = [],
+}
+
+@derive(std.Json)
+priv struct MasterFile {
+    settings: Option<Settings>,
+    pokemon: Vec<SpeciesFile> = [],
+    moves: Vec<MoveFile> = [],
+    cups: Vec<Cup> = [],
+    @std.Json(rename: "rankingScenarios") scenarios: Vec<Scenario> = [],
+    @std.Json(rename: "greatLeagueIneligible") banned: Vec<str> = [],
+    formats: Vec<Format> = [],
 }
 
 pub struct Game {
     pub data: Master,
     pub species: Map<str, u64>,
     pub moves: Map<str, u64>,
+    pub rules: SiteRules = .PvPoke,
+    entries: Vec<MoveData> = [],
 }
 
-pub struct Invalid { pub reason: str }
+pub struct Invalid {
+    pub reason: str,
+    pub problems: Vec<str> = [],
+}
 
-priv fn without_bom(source: str) -> view str {
+pub fn strip_bom(source: str) -> view str {
     if source.starts_with("\u{feff}") { source[3..source.len()] } else { source }
 }
 
-pub fn parse(source: str) -> Game fails { std.json.Bad, Invalid } {
-    let data = std.json.decode<Master>(without_bom(source))?
-    if data.pokemon.is_empty() || data.moves.is_empty() { fail Invalid { reason: "empty game master" } }
-    data.pokemon.sort_by { a, b => std.text.cmp(a.name, b.name) }
+priv fn without_bom(source: str) -> view str { strip_bom(source) }
+
+priv fn remove_first(id: str, part: str) -> str {
+    let pos = id.find(part) ?? return id.clone()
+    let result = id[0..pos].clone()
+    result.push(id[pos + part.len()..id.len()])
+    move result
+}
+
+pub fn base_id(id: str) -> str { remove_first(remove_first(id, "_shadow"), "_xs") }
+
+priv fn valid_species_id(id: str) -> bool {
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') { return false }
+    }
+    !id.is_empty()
+}
+
+priv fn add_problem(mut problems: Vec<str>, move message: str) {
+    if problems.len() < 20 { problems.push(move message) }
+}
+
+priv fn validate_pool(mut problems: Vec<str>, moves: Map<str, u64>, species: str, pool: [str]) {
+    for id in pool {
+        if !moves.contains(id) {
+            add_problem(mut problems, "pokemon $species: pool move ${std.json.encode(id)} is not in moves")
+        }
+    }
+}
+
+// Report errors in file order. Only sort the species after this check.
+priv fn validate_master(data: Master) -> Map<str, u64> fails { Invalid } {
+    let problems: Vec<str> = []
+    if data.pokemon.is_empty() { add_problem(mut problems, "no pokemon") }
+    if data.moves.is_empty() { add_problem(mut problems, "no moves") }
+    if data.settings.max_buff_stages <= 0 { add_problem(mut problems, "settings.maxBuffStages is 0 or missing") }
+    if data.settings.buff_divisor == 0.0 { add_problem(mut problems, "settings.buffDivisor is 0 or missing") }
+    for i in 0..data.scenarios.len() {
+        if data.scenarios[i].slug.is_empty() { add_problem(mut problems, "rankingScenarios[$i] has no slug") }
+    }
     let moves: Map<str, u64> = Map.new()
     for i in 0..data.moves.len() {
         let m = data.moves[i]
-        if m.id.is_empty() || moves.contains(m.id) || m.gain < 0 || m.energy < 0 || m.power < 0 || (m.gain > 0 && (m.cooldown <= 0 || m.cooldown % 500 != 0)) {
-            fail Invalid { reason: "invalid move ${m.id}" }
+        if m.id.is_empty() { add_problem(mut problems, "moves[$i] has no moveId") }
+        if moves.contains(m.id) { add_problem(mut problems, "duplicate moveId ${std.json.encode(m.id)}") }
+        if m.gain != 0 && m.cooldown <= 0 {
+            add_problem(mut problems, "move ${m.id}: a fast move needs a positive cooldown, not ${m.cooldown}")
         }
         moves.insert(m.id.clone(), i)
     }
-    let species: Map<str, u64> = Map.new()
+    let ids: Set<str> = Set.new()
     for i in 0..data.pokemon.len() {
         let s = data.pokemon[i]
-        if s.id.is_empty() || species.contains(s.id) || s.dex() <= 0 || s.types.len() != 2 || s.base.def <= 0.0 || s.base.atk <= 0.0 || s.base.hp <= 0.0 {
-            fail Invalid { reason: "invalid species ${s.id}" }
+        if !valid_species_id(s.id) {
+            add_problem(mut problems, "pokemon[$i]: speciesId ${std.json.encode(s.id)} is not [a-z0-9_]+")
         }
-        for id in s.fast {
-            if !moves.contains(id) { fail Invalid { reason: "unknown move $id" } }
-        }
-        for id in s.charged {
-            if !moves.contains(id) { fail Invalid { reason: "unknown move $id" } }
-        }
-        for id in s.extra {
-            if !moves.contains(id) { fail Invalid { reason: "unknown move $id" } }
-        }
-        species.insert(s.id.clone(), i)
+        if !ids.insert(s.id.clone()) { add_problem(mut problems, "duplicate speciesId ${std.json.encode(s.id)}") }
+        validate_pool(mut problems, moves, s.id, s.fast)
+        validate_pool(mut problems, moves, s.id, s.charged)
+        validate_pool(mut problems, moves, s.id, s.extra)
     }
-    Game { data: move data, species: move species, moves: move moves }
+    if !problems.is_empty() {
+        let reason = "gamemaster: ${problems.len()} invalid entries: ${std.text.join(problems, "; ")}"
+        fail Invalid { reason, problems: move problems }
+    }
+    move moves
+}
+
+priv fn bad_data(field: str, expected: str) -> std.json.Bad {
+    std.json.Bad { at: 0, field: .Some(field.clone()), expected: expected.clone(), found: .Other }
+}
+
+priv fn flag(raw: str) -> bool fails { std.json.Bad } {
+    match raw {
+        "true" => true,
+        "false" => false,
+        _ => std.json.decode<f64>(raw)? != 0.0,
+    }
+}
+
+priv fn check_int(value: i64, field: str) fails { std.json.Bad } {
+    if value < -2147483648 || value > 2147483647 { fail bad_data(field, "i32") }
+}
+
+priv fn check_pair(values: [i64], field: str) fails { std.json.Bad } {
+    if values.len() != 2 { fail bad_data(field, "two integers") }
+    for value in values { check_int(value, field)? }
+}
+
+priv fn check_element(value: str) fails { std.json.Bad } {
+    if value != "none" && type_index(value).is_none() { fail bad_data("type", "Pokemon type") }
+}
+
+pub fn parse_with_rules(source: str, rules: SiteRules) -> Game fails { std.json.Bad, Invalid } {
+    let file = std.json.decode<MasterFile>(strip_bom(source))?
+    let data = Master {
+        settings: file.settings ?? Settings {},
+        pokemon: Vec.with_capacity(file.pokemon.len()), moves: Vec.with_capacity(file.moves.len()),
+        cups: move file.cups, scenarios: move file.scenarios, banned: move file.banned, formats: move file.formats,
+    }
+    check_int(data.settings.max_buff_stages, "maxBuffStages")?
+    for scenario in data.scenarios {
+        check_pair(scenario.shields, "shields")?
+        check_pair(scenario.energy, "energy")?
+    }
+    for format in data.formats { check_int(format.cp, "cp")? }
+    for entry in move file.pokemon { data.pokemon.push(decode_species(move entry)?) }
+    let entries: Vec<MoveData> = Vec.with_capacity(file.moves.len())
+    for entry in move file.moves {
+        let m = decode_move(move entry)?
+        data.moves.push(build_move_template(m))
+        entries.push(move m)
+    }
+    if file.settings.is_none() { fail Invalid { reason: "gamemaster: settings missing" } }
+    let moves = validate_master(data)?
+    data.pokemon.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    let species: Map<str, u64> = Map.new()
+    for i in 0..data.pokemon.len() { species.insert(data.pokemon[i].id.clone(), i) }
+    Game { data: move data, species: move species, moves: move moves, entries: move entries, rules }
+}
+
+pub fn parse(source: str) -> Game fails { std.json.Bad, Invalid } {
+    parse_with_rules(source, .PvPoke)?
+}
+
+pub fn load_with_rules(path: str, rules: SiteRules) -> Game needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Invalid } {
+    parse_with_rules(std.sys.Fs.read_text(path)?, rules)?
 }
 
 pub fn load(path: str) -> Game needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Invalid } {
-    parse(std.sys.Fs.read_text(path)?)?
+    load_with_rules(path, .PvPoke)?
 }
 
 pub fn Game.find(g: Game, id: str) -> u64 fails { Invalid } {
-    let .Some(i) = g.species.lookup(id) else { fail Invalid { reason: "unknown species $id" } }
+    let index = if id.contains("_xl") { g.species.lookup(remove_first(id, "_xl")) } else { g.species.lookup(id) }
+    let .Some(i) = index else { fail Invalid { reason: "unknown species $id" } }
     i
 }
 
+pub fn Game.pokemon_by_id(g: Game, id: str) -> Option<view Species> from { g } {
+    let i = g.find(id) ?? return .None
+    g.data.pokemon.get_view(i)
+}
+
 pub fn Game.move_index(g: Game, id: str) -> u64 fails { Invalid } {
+    if id == "none" { fail Invalid { reason: "unknown move $id" } }
     let .Some(i) = g.moves.lookup(id) else { fail Invalid { reason: "unknown move $id" } }
     i
 }
 
-test "load the complete game master" {
-    provide { std.sys.Host } {
-        let g = load("data/gamemaster.json")?
-        assert g.data.pokemon.len() == 1755
-        assert g.data.moves.len() == 363
-        assert g.data.pokemon[g.find("charizard")?].dex() == 6
+pub fn Game.move_data(g: Game, id: str) -> Option<view MoveData> from { g } {
+    let i = g.move_index(id) ?? return .None
+    g.entries.get_view(i)
+}
+
+pub fn Game.new_move(g: Game, id: str) -> Option<view Move> from { g } {
+    let i = g.move_index(id) ?? return .None
+    g.data.moves.get_view(i)
+}
+
+pub fn Game.cup_by_name(g: Game, name: str) -> Option<view Cup> from { g } {
+    let i = g.data.cups.len()
+    while i > 0 {
+        i -= 1
+        if g.data.cups[i].name == name { return g.data.cups.get_view(i) }
     }
+    .None
 }

@@ -1,0 +1,400 @@
+namespace pvpoke
+
+// These results use the default Great League moves and IVs in data/gamemaster.json.
+priv fn battle_case(g: Game, left: str, right: str, shields: i64, energy: i64) -> Battle fails { Invalid } {
+    let a = side(fighter(g, left, 1500, 50.0, false)?, shields, energy)
+    let d = side(fighter(g, right, 1500, 50.0, false)?, shields, energy)
+    Battle { sides: [move a, move d], slots: [.Some(0), .Some(1)], observe: true }
+}
+
+priv fn charge_first(g: Game, mut b: Battle, actor: u64) fails { Invalid } {
+    let index = b.sides[actor].fighter.charged[0]
+    b.sides[actor].energy = g.data.moves[index].energy
+    use_move_shielded(g, mut b, actor, .Charged(.Slot(0)), .None)?
+}
+
+test "a simulated start restores HP and energy before recording them" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "medicham", "azumarill", 0, 0)?
+        b.sides[0].starting_hp = 50
+        b.sides[0].hp = 10
+        b.sides[1].start_energy = 30
+        start_simulated(g, mut b)?
+        assert b.turns == 1 && b.use_priority
+        assert b.sides[0].hp == 50 && b.starting_values[0].hp == 50
+        assert b.sides[1].energy == 30 && b.starting_values[1].energy == 30
+    }
+}
+
+test "scenario energy uses the ranked fast move count for both sides" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = fighter(g, "registeel", 1500, 50.0, false)?
+        let d = fighter(g, "swampert", 1500, 50.0, false)?
+        select_move(g, mut a, .Fast, "LOCK_ON", 0, false)?
+        select_move(g, mut d, .Fast, "MUD_SHOT", 0, false)?
+        assert scenario_energy(g, a, d, [0, 0]) == [0, 0]
+        assert scenario_energy(g, a, d, [0, 4]) == [0, 9]
+        assert scenario_energy(g, a, d, [4, 0]) == [20, 0]
+        assert scenario_energy(g, a, d, [4, 6]) == [20, 36]
+        assert scenario_energy(g, a, d, [6, 4]) == [30, 54]
+        assert scenario_energy(g, a, d, [1, 1]) == [5, 9]
+        assert scenario_energy(g, a, d, [100, 100]) == [100, 100]
+    }
+}
+
+test "Morpeko changes Aura Wheel after each charge and resets on switch" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "morpeko_full_belly", "medicham", 0, 0)?
+        select_moveset(g, mut b.sides[0].fighter, ["THUNDER_SHOCK", "AURA_WHEEL_ELECTRIC"])?
+        start_simulated(g, mut b)?
+        for i in 0..3u64 {
+            charge_first(g, mut b, 0)?
+            let form = if i == 1 { "morpeko_full_belly" } else { "morpeko_hangry" }
+            let wheel = if i == 1 { "AURA_WHEEL_ELECTRIC" } else { "AURA_WHEEL_DARK" }
+            assert b.sides[0].fighter.species == g.find(form)?
+            assert b.sides[0].fighter.charged_slot(0) == .Some(g.move_index(wheel)?)
+        }
+        assert b.events[8].kind == "charged electric buff" && b.events[8].forms[0] == "Morpeko (Hangry)"
+        assert b.events[17].kind == "charged dark buff"
+        assert std.json.encode(b.events[8].values) == r#"[79,-45,56.0,"+1 Attack","Form Change"]"#
+        reset_side(g, mut b.sides[0], true)?
+        assert b.sides[0].fighter.species == g.find("morpeko_full_belly")?
+        assert b.sides[0].fighter.charged_slot(0) == .Some(g.move_index("AURA_WHEEL_ELECTRIC")?)
+    }
+}
+
+test "Mimikyu blocks one charged move without a shield" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "medicham", "mimikyu", 0, 0)?
+        start_simulated(g, mut b)?
+        let hp = b.sides[1].hp
+        charge_first(g, mut b, 0)?
+        assert b.sides[1].hp == hp - 1 && b.sides[1].shields == 0
+        assert b.sides[1].fighter.species == g.find("mimikyu_busted")?
+        assert b.sides[1].defense == -1
+        assert b.events[8].kind == "shieldSpecial" && b.events[8].forms[1] == "Mimikyu"
+        assert b.events[9].forms[1] == "Mimikyu (Busted)"
+        charge_first(g, mut b, 0)?
+        assert b.sides[1].hp < hp - 2
+        assert b.events.len() == 19
+    }
+}
+
+test "Aegislash charges in Shield Form and attacks in Blade Form" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "aegislash_shield", "medicham", 1, 0)?
+        start_simulated(g, mut b)?
+        let hp = b.sides[1].hp
+        use_move_shielded(g, mut b, 0, .Fast, .None)?
+        assert b.sides[1].hp == hp - 1 && b.sides[0].energy == 6
+        charge_first(g, mut b, 0)?
+        assert b.sides[0].fighter.species == g.find("aegislash_blade")?
+        b.sides[1].bait_shields = 2
+        charge_first(g, mut b, 1)?
+        assert b.sides[0].shields == 0
+        assert b.sides[0].fighter.species == g.find("aegislash_shield")?
+    }
+}
+
+test "Surf above half HP queues Arrokuda immediately after the incoming move" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "cramorant", "medicham", 0, 0)?
+        select_move(g, mut b.sides[0].fighter, .Charged, "SURF", 0, false)?
+        select_move(g, mut b.sides[0].fighter, .Charged, "none", 1, false)?
+        start_simulated(g, mut b)?
+        charge_first(g, mut b, 0)?
+        assert b.sides[0].fighter.species == g.find("cramorant_gulping")?
+        charge_first(g, mut b, 1)?
+        assert b.turn_actions.len() == 1
+        let missile = b.actions[b.turn_actions[0]]
+        assert missile.actor == 0 && missile.turn == 1
+        assert missile.kind == .Charged(.Gulp(.Arrokuda))
+    }
+}
+
+test "Gulp Missile can resolve after Cramorant faints and cause a tie" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "cramorant", "medicham", 0, 100)?
+        select_move(g, mut b.sides[0].fighter, .Charged, "SURF", 0, false)?
+        select_move(g, mut b.sides[0].fighter, .Charged, "none", 1, false)?
+        b.sides[0].starting_hp = 45
+        b.sides[0].optimize_move_timing = false
+        b.sides[1].optimize_move_timing = false
+        simulate(g, mut b)?
+        assert b.result.slot.is_none() && b.result.rating == 500
+        assert b.turns_to_win == [4, 4] && b.duration == 46500
+        assert b.events.len() == 41
+        assert b.events[36].name == "Ice Punch" && b.events[36].forms[0] == "Cramorant (Gorging)"
+        let missile = b.events[37]
+        assert missile.name == "Gulp Missile (Pikachu)" && missile.kind == "charged water debuff"
+        assert missile.turn == 3 && missile.time == 44000 && missile.actor == 0
+        assert !missile.editable && missile.forms[0] == "Cramorant"
+        assert std.json.encode(missile.values) == r#"[22,0,15.6,"-2 Attack","Form Change"]"#
+        assert b.events[38].kind == "switchAvailable"
+        assert b.events[39].kind == "faint" && b.events[40].kind == "faint"
+    }
+}
+
+test "Minior starts in Meteor Form and changes below half HP" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "minior_core", "medicham", 0, 0)?
+        simulate(g, mut b)?
+        assert b.events.len() == 70 && b.duration == 47500
+        assert b.events[0].forms[0] == "Minior (Meteor)"
+        let change = b.events[56]
+        assert change.kind == "formChange" && change.forms[0] == "Minior (Core)"
+        assert change.actor == 0 && change.turn == 26 && change.time == 32000
+        assert std.json.encode(change.values) == r#"["Minior (Meteor) &rarr; Minior (Core)"]"#
+        assert b.events[57].name == "Dynamic Punch" && b.events[57].time == 30500
+        assert b.result.slot == .Some(0) && b.result.hp == 18 && b.result.energy == 4
+    }
+}
+
+test "a higher attack cancels the other charged move on a knockout" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "azumarill", "charizard", 0, 100)?
+        for i in 0..2u64 {
+            b.sides[i].starting_hp = 1
+            b.sides[i].optimize_move_timing = false
+        }
+        simulate(g, mut b)?
+        assert b.use_priority && b.actions.len() == 2
+        assert b.actions[0].priority == 10 && !b.actions[0].valid && !b.actions[0].processed
+        assert b.actions[1].priority == 11 && b.actions[1].valid && b.actions[1].processed
+        assert b.timeline.len() == 1 && b.timeline[0].actor == 1
+        assert b.events[8].name == "Blast Burn" && b.events[8].time == 8500
+        assert b.sides[0].energy == 100 && b.sides[0].fainted_by_charged
+        assert b.battle_ratings == [495, 504] && b.turns_to_win == [2, 0]
+        assert b.result.slot == .Some(1) && b.result.hp == 1 && b.result.energy == 50
+    }
+}
+
+test "equal attack resolves both charges in slot order at the same time" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "charizard", "charizard", 0, 100)?
+        for i in 0..2u64 {
+            b.sides[i].starting_hp = 1
+            b.sides[i].optimize_move_timing = false
+        }
+        simulate(g, mut b)?
+        assert !b.use_priority && b.actions.len() == 2
+        assert b.events.len() == 20 && b.duration == 10000
+        for i in 0..2u64 {
+            assert b.actions[i].processed && b.actions[i].priority == 10
+            let hit = b.events[8 + 9 * i]
+            assert hit.actor == i && hit.name == "Blast Burn" && hit.time == 8500
+            assert b.events[18 + i].actor == i && b.events[18 + i].kind == "faint"
+            assert b.sides[i].hp == 0 && b.sides[i].energy == 50
+        }
+        assert b.turns_to_win == [2, 2] && b.battle_ratings == [500, 500]
+        assert b.result.slot.is_none() && b.result.rating == 500 && b.result.energy == 0
+    }
+}
+
+test "a shared Swampert in both slots acts only from slot 1" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "swampert", "swampert", 1, 0)?
+        b.slots = [.Some(0), .Some(0)]
+        simulate(g, mut b)?
+        assert b.result.slot.is_none() && b.battle_ratings == [500, 500]
+        assert b.turns_to_win == [17, 17] && b.duration == 27000
+        for p in b.sides { assert p.index == 1 && p.hp == 0 && p.energy == 3 }
+        for action in b.actions { assert action.actor == 1 }
+        assert b.events.len() == 46
+        for e in b.events { assert e.actor == 1 }
+    }
+}
+
+test "shielded charges take separate time slots before a pending fast move" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "azumarill", "charizard", 1, 100)?
+        b.sides[0].optimize_move_timing = false
+        b.sides[1].optimize_move_timing = false
+        simulate(g, mut b)?
+        assert b.events.len() == 50 && b.duration == 44000
+        assert b.events[8].kind == "shield" && b.events[8].actor == 0
+        assert b.events[8].time == 8500 && b.events[8].values[0] is .Int(46)
+        assert b.events[9].name == "Air Cutter" && b.events[9].time == 8500
+        assert b.events[18].kind == "shield" && b.events[18].actor == 1
+        assert b.events[18].time == 18500 && b.events[18].values[0] is .Int(50)
+        assert b.events[19].name == "Ice Beam" && b.events[19].time == 18500
+        assert b.events[29].name == "Air Cutter" && b.events[29].turn == 3
+        assert b.events[30].name == "Bubble" && b.events[30].turn == 4 && b.events[30].time == 30500
+        assert b.result.rating == 837 && b.result.hp == 129 && b.result.energy == 3
+    }
+}
+
+test "each shield reduces one charge to one damage and costs one shield" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "azumarill", "registeel", 2, 0)?
+        simulate(g, mut b)?
+        let last = [0i64, 0i64]
+        let count = [0i64, 0i64]
+        for hit in b.timeline {
+            if hit.shielded {
+                let d = 1 - hit.actor
+                assert last[d] < hit.turn && hit.damage == 1
+                last[d] = hit.turn
+                count[d] += 1
+            }
+        }
+        assert count == [2, 2] && last == [30, 41]
+        assert b.sides[0].shields == 0 && b.sides[1].shields == 0
+        assert b.events[105].kind == "switchAvailable" && b.events[105].time == 45000
+        assert b.turns == 71 && b.duration == 101500 && b.battle_ratings == [515, 484]
+    }
+}
+
+test "a charged knockout records the next turn and the winning state" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "registeel", "medicham", 1, 0)?
+        b.observe = false
+        simulate(g, mut b)?
+        assert b.done() && b.turns == 36 && b.duration == 55500
+        assert b.turns_to_win == [36, 0] && b.battle_ratings == [315, 684]
+        assert b.sides[0].hp == 0 && b.sides[0].fainted_by_charged
+        assert b.result.slot == .Some(1) && b.result.rating == 684
+        assert b.result.hp == 52 && b.result.energy == 5 && b.result.shields == 0
+        assert b.events.is_empty() && b.timeline.is_empty()
+    }
+}
+
+test "the time cap stops a battle only after 240 seconds" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "blissey", "blissey", 0, 0)?
+        for i in 0..2u64 {
+            select_move(g, mut b.sides[i].fighter, .Fast, "SPLASH", 0, false)?
+            b.sides[i].farm_energy = true
+        }
+        simulate(g, mut b)?
+        assert b.done() && b.turns == 482 && b.duration == 240500
+        assert b.turns_to_win == [0, 0] && b.result.slot.is_none()
+        for p in b.sides { assert p.hp == 187 && p.energy == 100 }
+        assert b.events.len() == 483 && b.events[90].kind == "switchAvailable"
+        assert b.events[90].turn == 91 && b.events[90].time == 45000
+    }
+}
+
+test "reusing a battle resets the action queue, timeline and winner" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "altaria", "medicham", 1, 0)?
+        let altaria = b.sides[0].clone()
+        for i in 0..3u64 {
+            if i == 2 {
+                b.sides[0] = side(fighter(g, "skarmory", 1500, 50.0, false)?, 1, 0)
+                simulate(g, mut b)?
+                assert b.battle_ratings == [414, 585] && b.result.slot == .Some(1)
+                b.sides[0] = altaria.clone()
+            }
+            simulate(g, mut b)?
+            assert b.turns == 42 && b.duration == 58500
+            assert b.battle_ratings == [554, 445] && b.result.slot == .Some(0)
+            assert b.sides[0].hp == 15 && b.sides[1].hp == 0 && !b.sides[1].fainted_by_charged
+            assert b.events.len() == 145 && b.events[144].kind == "faint"
+        }
+    }
+}
+
+test "a new simulation reads the defense stat that the caller changed" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "azumarill", "medicham", 0, 0)?
+        select_move(g, mut b.sides[0].fighter, .Fast, "BUBBLE", 0, false)?
+        select_move(g, mut b.sides[0].fighter, .Charged, "ICE_BEAM", 0, false)?
+        select_move(g, mut b.sides[1].fighter, .Fast, "COUNTER", 0, false)?
+        select_move(g, mut b.sides[1].fighter, .Charged, "ICE_PUNCH", 0, false)?
+        let fast = b.sides[0].fighter.fast
+        simulate(g, mut b)?
+        assert b.battle_ratings == [638, 361] && b.turns == 42
+        b.sides[1].defense = -1
+        let before = damage_cached(g, mut b.damage_table, 0, b.sides[0], b.sides[1], fast)
+        b.sides[1].fighter.stats.def /= 10.0
+        simulate(g, mut b)?
+        assert b.battle_ratings == [937, 62] && b.turns == 13
+        b.sides[1].defense = -1
+        assert damage_cached(g, mut b.damage_table, 0, b.sides[0], b.sides[1], fast) > 5 * before
+    }
+}
+
+test "Mega Level 4 raises the level cap only below 10000 CP" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let dragonite = fighter(g, "dragonite_mega", 1500, 50.0, false)?
+        assert dragonite.mega_level == 4
+        dragonite.initialize_at_cp(g, 10000, 50.0)?
+        assert dragonite.cap == 50.0 && dragonite.stats.level <= dragonite.cap
+        dragonite.initialize_at_cp(g, 2500, 50.0)?
+        assert dragonite.cap == 52.0 && dragonite.stats.level <= dragonite.cap
+    }
+}
+
+test "fast moves that land together can knock out both opponents" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "swampert", "swampert", 0, 0)?
+        b.sides[0].starting_hp = 1
+        b.sides[1].starting_hp = 1
+        simulate(g, mut b)?
+        assert b.result.slot.is_none() && b.turns_to_win == [3, 3]
+        assert b.duration == 1000 && b.events.len() == 6
+        for i in 0..2u64 {
+            assert b.events[i].kind == "tap interaction" && b.events[i].actor == i
+            assert b.events[2 + i].name == "Mud Shot" && b.events[2 + i].actor == i
+            assert b.events[4 + i].kind == "faint" && b.events[4 + i].actor == i
+            assert !b.sides[i].fainted_by_charged && b.sides[i].energy == 9
+        }
+    }
+}
+
+test "the winner record uses the shields of slot 0 even when slot 1 wins" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "charizard", "venusaur", 0, 0)?
+        b.sides[0].starting_hp = 1
+        b.sides[1].starting_hp = 1
+        b.sides[0].starting_shields = 2
+        simulate(g, mut b)?
+        assert b.events.len() == 4 && b.events[2].name == "Razor Leaf"
+        assert b.result.slot == .Some(1) && b.result.rating == 504 && b.result.energy == 4
+        assert b.sides[1].shields == 0 && b.result.shields == 2
+    }
+}
+
+test "every second Octazooka lowers attack even through a shield" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let b = battle_case(g, "medicham", "blissey", 2, 100)?
+        select_moveset(g, mut b.sides[0].fighter, ["PSYCHO_CUT", "OCTAZOOKA"])?
+        select_move(g, mut b.sides[1].fighter, .Fast, "SPLASH", 0, false)?
+        b.sides[0].optimize_move_timing = false
+        b.sides[1].farm_energy = true
+        simulate(g, mut b)?
+        let count: u64 = 0
+        for e in b.events {
+            if e.name != "Octazooka" { continue }
+            count += 1
+            if count % 2 == 0 {
+                assert e.kind == "charged water debuff" && e.values[3] is .Text("-2 Attack")
+            } else { assert e.kind == "charged water" && e.values.len() == 3 }
+        }
+        assert count == 8 && b.sides[1].attack == -4
+        assert b.events[21].kind == "shield" && b.events[22].values[0] is .Int(1)
+        assert b.turns == 93 && b.duration == 122000 && b.result.rating == 907
+    }
+}

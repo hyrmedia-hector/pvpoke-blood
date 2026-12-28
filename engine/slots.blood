@@ -1,0 +1,65 @@
+namespace pvpoke
+
+// A third charged move can leave one or both earlier slots empty.
+@derive(Copy, Eq)
+pub struct ChargedSlots {
+    values: [Option<u64>; 3] = [.None, .None, .None],
+    length: u64 = 0,
+}
+
+pub fn ChargedSlots.of(ids: [u64]) -> ChargedSlots {
+    let slots = ChargedSlots {}
+    for i in 0..ids.len() { slots.set(i, .Some(ids[i])) }
+    slots
+}
+
+pub fn ChargedSlots.len(slots: ChargedSlots) -> u64 { slots.length }
+pub fn ChargedSlots.is_empty(slots: ChargedSlots) -> bool { slots.length == 0 }
+
+pub fn ChargedSlots.get(slots: ChargedSlots, i: u64) -> Option<u64> {
+    if i >= slots.length { return .None }
+    slots.values[i]
+}
+
+pub fn ChargedSlots.count(slots: ChargedSlots) -> u64 {
+    let n: u64 = 0
+    for i in 0..slots.length { if slots.values[i].is_some() { n += 1 } }
+    n
+}
+
+pub fn ChargedSlots.set(mut slots: ChargedSlots, i: u64, value: Option<u64>) {
+    assert i < CHARGED_SLOTS
+    slots.values[i] = value
+    slots.length = std.num.max(i + 1, slots.length)
+}
+
+pub fn ChargedSlots.remove(mut slots: ChargedSlots, i: u64) {
+    assert i < slots.length
+    for j in (i + 1)..slots.length { slots.values[j - 1] = slots.values[j] }
+    slots.length -= 1
+    slots.values[slots.length] = .None
+}
+
+pub fn Fighter.charged_slots(p: Fighter) -> ChargedSlots {
+    ChargedSlots { length: p.slot_count(), values: [p.charged_slot(0), p.charged_slot(1), p.charged_slot(2)] }
+}
+
+pub fn Side.active_moves(p: Side) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for i in 0..p.fighter.count { ids.push(p.fighter.charged[p.active.order[i]]) }
+    move ids
+}
+
+
+test "empty positions survive a third charged move and shift on removal" {
+    let slots = ChargedSlots.of([7])
+    slots.set(2, .Some(11))
+    assert slots.len() == 3 && slots.count() == 2 && slots.get(1).is_none()
+    slots.remove(1)
+    assert slots.len() == 2 && slots.get(1) == .Some(11) && slots.get(2).is_none()
+    slots.remove(0)
+    slots.remove(0)
+    assert slots.is_empty()
+    slots.set(2, .None)
+    assert slots.len() == 3 && slots.count() == 0
+}

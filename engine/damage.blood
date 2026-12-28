@@ -3,82 +3,114 @@ namespace pvpoke
 // PvPoke multiplies the float32 constants in double precision.
 pub const STAB: f64 = 1.2000000476837158
 pub const BONUS: f64 = 1.2999999523162842
-pub const SUPER: f64 = 1.600000023841858
+pub const SUPER_EFFECTIVE: f64 = 1.600000023841858
+pub const SUPER: f64 = SUPER_EFFECTIVE
+pub const RESISTED: f64 = 0.625
+pub const DOUBLE_RESISTED: f64 = 0.390625
+pub const SHADOW_ATK: f64 = 1.2
+pub const SHADOW_DEF: f64 = 0.83333331
+pub const MEGA_BONUS: [f64; 4] = [1.0, 1.100000023841858, STAB, BONUS]
+
+pub const NUM_TYPES: u64 = 18
+pub const TYPE_NAMES: [str; 18] = [
+    "bug", "dark", "dragon", "electric", "fairy", "fighting", "fire", "flying", "ghost",
+    "grass", "ground", "ice", "normal", "poison", "psychic", "rock", "steel", "water",
+]
+
+pub fn type_index(name: str) -> Option<u64> {
+    for i in 0..NUM_TYPES {
+        if TYPE_NAMES[i] == name { return .Some(i) }
+    }
+    .None
+}
+
+pub fn parse_type(name: str) -> Option<str> {
+    let lower = std.text.lower(name)
+    if lower == "none" || type_index(lower).is_some() { return .Some(move lower) }
+    .None
+}
 
 priv fn against(attack: str, defender: str) -> f64 {
     match defender {
         "bug" => {
-            if attack == "fighting" || attack == "ground" || attack == "grass" { return 0.625 }
-            if attack == "flying" || attack == "rock" || attack == "fire" { return SUPER }
+            if attack == "fighting" || attack == "ground" || attack == "grass" { return RESISTED }
+            if attack == "flying" || attack == "rock" || attack == "fire" { return SUPER_EFFECTIVE }
         },
         "dark" => {
-            if attack == "psychic" { return 0.390625 }
-            if attack == "ghost" || attack == "dark" { return 0.625 }
-            if attack == "fighting" || attack == "fairy" || attack == "bug" { return SUPER }
+            if attack == "psychic" { return DOUBLE_RESISTED }
+            if attack == "ghost" || attack == "dark" { return RESISTED }
+            if attack == "fighting" || attack == "fairy" || attack == "bug" { return SUPER_EFFECTIVE }
         },
         "dragon" => {
-            if attack == "fire" || attack == "water" || attack == "grass" || attack == "electric" { return 0.625 }
-            if attack == "dragon" || attack == "ice" || attack == "fairy" { return SUPER }
+            if attack == "fire" || attack == "water" || attack == "grass" || attack == "electric" { return RESISTED }
+            if attack == "dragon" || attack == "ice" || attack == "fairy" { return SUPER_EFFECTIVE }
         },
         "electric" => {
-            if attack == "flying" || attack == "steel" || attack == "electric" { return 0.625 }
-            if attack == "ground" { return SUPER }
+            if attack == "flying" || attack == "steel" || attack == "electric" { return RESISTED }
+            if attack == "ground" { return SUPER_EFFECTIVE }
         },
         "fairy" => {
-            if attack == "dragon" { return 0.390625 }
-            if attack == "fighting" || attack == "bug" || attack == "dark" { return 0.625 }
-            if attack == "poison" || attack == "steel" { return SUPER }
+            if attack == "dragon" { return DOUBLE_RESISTED }
+            if attack == "fighting" || attack == "bug" || attack == "dark" { return RESISTED }
+            if attack == "poison" || attack == "steel" { return SUPER_EFFECTIVE }
         },
         "fighting" => {
-            if attack == "rock" || attack == "bug" || attack == "dark" { return 0.625 }
-            if attack == "flying" || attack == "psychic" || attack == "fairy" { return SUPER }
+            if attack == "rock" || attack == "bug" || attack == "dark" { return RESISTED }
+            if attack == "flying" || attack == "psychic" || attack == "fairy" { return SUPER_EFFECTIVE }
         },
         "fire" => {
-            if attack == "bug" || attack == "steel" || attack == "fire" || attack == "grass" || attack == "ice" || attack == "fairy" { return 0.625 }
-            if attack == "ground" || attack == "rock" || attack == "water" { return SUPER }
+            if attack == "bug" || attack == "steel" || attack == "fire" || attack == "grass" || attack == "ice" || attack == "fairy" { return RESISTED }
+            if attack == "ground" || attack == "rock" || attack == "water" { return SUPER_EFFECTIVE }
         },
         "flying" => {
-            if attack == "ground" { return 0.390625 }
-            if attack == "fighting" || attack == "bug" || attack == "grass" { return 0.625 }
-            if attack == "rock" || attack == "electric" || attack == "ice" { return SUPER }
+            if attack == "ground" { return DOUBLE_RESISTED }
+            if attack == "fighting" || attack == "bug" || attack == "grass" { return RESISTED }
+            if attack == "rock" || attack == "electric" || attack == "ice" { return SUPER_EFFECTIVE }
         },
         "ghost" => {
-            if attack == "normal" || attack == "fighting" { return 0.390625 }
-            if attack == "poison" || attack == "bug" { return 0.625 }
-            if attack == "ghost" || attack == "dark" { return SUPER }
+            if attack == "normal" || attack == "fighting" { return DOUBLE_RESISTED }
+            if attack == "poison" || attack == "bug" { return RESISTED }
+            if attack == "ghost" || attack == "dark" { return SUPER_EFFECTIVE }
         },
         "grass" => {
-            if attack == "ground" || attack == "water" || attack == "grass" || attack == "electric" { return 0.625 }
-            if attack == "flying" || attack == "poison" || attack == "bug" || attack == "fire" || attack == "ice" { return SUPER }
+            if attack == "ground" || attack == "water" || attack == "grass" || attack == "electric" { return RESISTED }
+            if attack == "flying" || attack == "poison" || attack == "bug" || attack == "fire" || attack == "ice" { return SUPER_EFFECTIVE }
         },
         "ground" => {
-            if attack == "electric" { return 0.390625 }
-            if attack == "poison" || attack == "rock" { return 0.625 }
-            if attack == "water" || attack == "grass" || attack == "ice" { return SUPER }
+            if attack == "electric" { return DOUBLE_RESISTED }
+            if attack == "poison" || attack == "rock" { return RESISTED }
+            if attack == "water" || attack == "grass" || attack == "ice" { return SUPER_EFFECTIVE }
         },
         "ice" => {
-            if attack == "ice" { return 0.625 }
-            if attack == "fighting" || attack == "fire" || attack == "steel" || attack == "rock" { return SUPER }
+            if attack == "ice" { return RESISTED }
+            if attack == "fighting" || attack == "fire" || attack == "steel" || attack == "rock" { return SUPER_EFFECTIVE }
         },
         "normal" => {
-            if attack == "ghost" { return 0.390625 }
-            if attack == "fighting" { return SUPER }
+            if attack == "ghost" { return DOUBLE_RESISTED }
+            if attack == "fighting" { return SUPER_EFFECTIVE }
         },
         "poison" => {
-            if attack == "fighting" || attack == "poison" || attack == "bug" || attack == "fairy" || attack == "grass" { return 0.625 }
-            if attack == "ground" || attack == "psychic" { return SUPER }
+            if attack == "fighting" || attack == "poison" || attack == "bug" || attack == "fairy" || attack == "grass" { return RESISTED }
+            if attack == "ground" || attack == "psychic" { return SUPER_EFFECTIVE }
         },
         "psychic" => {
-            if attack == "fighting" || attack == "psychic" { return 0.625 }
-            if attack == "bug" || attack == "ghost" || attack == "dark" { return SUPER }
+            if attack == "fighting" || attack == "psychic" { return RESISTED }
+            if attack == "bug" || attack == "ghost" || attack == "dark" { return SUPER_EFFECTIVE }
         },
         "rock" => {
-            if attack == "normal" || attack == "flying" || attack == "poison" || attack == "fire" { return 0.625 }
-            if attack == "fighting" || attack == "ground" || attack == "steel" || attack == "water" || attack == "grass" { return SUPER }
+            if attack == "normal" || attack == "flying" || attack == "poison" || attack == "fire" { return RESISTED }
+            if attack == "fighting" || attack == "ground" || attack == "steel" || attack == "water" || attack == "grass" { return SUPER_EFFECTIVE }
+        },
+        "steel" => {
+            if attack == "poison" { return DOUBLE_RESISTED }
+            if attack == "fighting" || attack == "ground" || attack == "fire" { return SUPER_EFFECTIVE }
+            if attack == "normal" || attack == "flying" || attack == "rock" || attack == "bug" ||
+                attack == "steel" || attack == "grass" || attack == "psychic" || attack == "ice" ||
+                attack == "dragon" || attack == "fairy" { return RESISTED }
         },
         "water" => {
-            if attack == "steel" || attack == "fire" || attack == "water" || attack == "ice" { return 0.625 }
-            if attack == "grass" || attack == "electric" { return SUPER }
+            if attack == "steel" || attack == "fire" || attack == "water" || attack == "ice" { return RESISTED }
+            if attack == "grass" || attack == "electric" { return SUPER_EFFECTIVE }
         },
         _ => {}
     }
@@ -89,4 +121,86 @@ pub fn effectiveness(attack: str, types: [str]) -> f64 {
     let result = 1.0
     for t in types { result *= against(attack, t) }
     result
+}
+
+pub fn effectiveness_table(types: [str]) -> [f64; 18] {
+    let result: [f64; 18] = [1.0; 18]
+    for i in 0..NUM_TYPES { result[i] = effectiveness(TYPE_NAMES[i], types) }
+    result
+}
+
+pub fn mega_multiplier(enabled: bool, level: i64) -> f64 {
+    if !enabled || level < 1 || level > 4 { return 1.0 }
+    MEGA_BONUS[level.to_u64() - 1]
+}
+
+priv fn charge_multiplier(charge: f64, fast: bool, ai: bool) -> f64 {
+    if fast || ai || charge == 0.0 { 1.0 } else { charge }
+}
+
+// The two formulas use different multiplication orders. Retain the order for each floor.
+pub fn default_damage(power: i64, stab: f64, attack: f64, defense: f64, eff: f64, charge: f64, mega: f64) -> i64 {
+    (power.to_f64() * stab * (attack / defense) * eff * charge * mega * 0.5 * BONUS).floor().to_i64() + 1
+}
+
+pub fn damage_by_stats(power: i64, stab: f64, attack: f64, defense: f64, mega: f64, eff: f64) -> i64 {
+    (power.to_f64() * stab * (attack / defense) * mega * eff * 0.5 * BONUS).floor().to_i64() + 1
+}
+
+pub fn percent_max_hp(power: i64, max_hp: i64) -> i64 {
+    (power.to_f64() / 100.0 * max_hp.to_f64()).floor().to_i64() + 1
+}
+
+priv fn attack_at(g: Game, p: Fighter, stage: i64) -> f64 {
+    p.stats.atk * (stat_buff_multiplier(g.data.settings.buff_divisor, stage) * p.shadow_attack())
+}
+
+priv fn defense_at(g: Game, p: Fighter, stage: i64) -> f64 {
+    p.stats.def * (stat_buff_multiplier(g.data.settings.buff_divisor, stage) * p.shadow_defense())
+}
+
+pub fn effective_attack(g: Game, s: Side) -> f64 { attack_at(g, s.fighter, s.attack) }
+pub fn effective_defense(g: Game, s: Side) -> f64 { defense_at(g, s.fighter, s.defense) }
+
+priv fn move_damage_at(g: Game, a: Side, d: Side, m: Move, attack_stage: i64, defense_stage: i64, charge: f64) -> i64 {
+    if m.method == "percentMaxHP" { return percent_max_hp(m.power, d.fighter.stats.hp) }
+    let attack = attack_at(g, a.fighter, attack_stage)
+    if m.charged && is_aegislash_shield(g, a) {
+        if form_stats(g, a.fighter, "aegislash_blade") is .Some(blade) { attack = blade.atk }
+    }
+    let defense = defense_at(g, d.fighter, defense_stage)
+    let element = move_type(g, a.fighter, m)
+    let bonus = if g.data.pokemon[a.fighter.species].types.contains(element) { STAB } else { 1.0 }
+    let eff = effectiveness(element, g.data.pokemon[d.fighter.species].types)
+    let mega = mega_multiplier(m.mega && is_mega(g, a), a.fighter.mega_level)
+    default_damage(m.power, bonus, attack, defense, eff, charge, mega)
+}
+
+pub fn damage_at(g: Game, a: Side, d: Side, m: Move, attack_stage: i64, defense_stage: i64) -> i64 {
+    // The real-time AI can copy the base damage of its scenario matchup.
+    // Stat changes and unselected moves always require a fresh calculation.
+    if attack_stage == 0 && defense_stage == 0 && a.decision_damages[0] >= 0 {
+        if g.data.moves[a.fighter.fast].id == m.id { return a.decision_damages[0] }
+        for i in 0..a.fighter.count {
+            if a.decision_damages[i + 1] >= 0 && g.data.moves[a.fighter.charged[i]].id == m.id {
+                return a.decision_damages[i + 1]
+            }
+        }
+    }
+    move_damage_at(g, a, d, m, attack_stage, defense_stage, 1.0)
+}
+
+pub fn damage(g: Game, a: Side, d: Side, m: Move) -> i64 {
+    damage_at(g, a, d, m, a.attack, d.defense)
+}
+
+pub fn live_damage(g: Game, a: Side, d: Side, m: Move, charge: f64, ai: bool) -> i64 {
+    move_damage_at(g, a, d, m, a.attack, d.defense, charge_multiplier(charge, !m.charged, ai))
+}
+
+@derive(Copy, Eq)
+pub enum ChargeSource { Fast, Player, Ai }
+
+pub fn ChargeSource.multiplier(source: ChargeSource, charge: f64) -> f64 {
+    charge_multiplier(charge, source == .Fast, source == .Ai)
 }

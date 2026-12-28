@@ -1,0 +1,121 @@
+namespace pvpoke
+
+// Reference queue with the two insertion rules from ActionLogic.
+priv fn reference_insert(mut states: Vec<SearchState>, state: SearchState, strict: bool) fails { std.NotFound } {
+    let i: u64 = 0
+    while i < states.len() && (states[i].turn < state.turn || (!strict && states[i].turn == state.turn)) {
+        i += 1
+    }
+    states.insert_copy(i, state)?
+}
+
+priv fn check_search_pop(mut q: SearchQueue, mut states: Vec<SearchState>) fails { std.NotFound } {
+    let got = pop_search_state(mut q)
+    if states.is_empty() {
+        assert got.is_none()
+        return
+    }
+    let expected = states.remove_copy(0)?
+    assert got.is_some()
+    if got is .Some(state) {
+        assert state.moves == expected.moves
+        assert state.turn.to_bits() == expected.turn.to_bits()
+    }
+}
+
+priv fn check_search_dedup(mut q: SearchQueue, mut states: Vec<SearchState>, turn: f64, compare: SearchState -> SearchMatch) fails { std.NotFound } {
+    let got = dedup_search_turn(mut q, turn, compare)
+    let expected = true
+    let i: u64 = 0
+    while i < states.len() && states[i].turn == turn {
+        match compare(states[i]) {
+            .Drop => { let _ = states.remove_copy(i)? },
+            .Block => { expected = false; i += 1 },
+            .Keep => { i += 1 }
+        }
+    }
+    assert got == expected
+}
+
+priv fn check_search_drain(mut q: SearchQueue, mut states: Vec<SearchState>) fails { std.NotFound } {
+    while !states.is_empty() { check_search_pop(mut q, mut states)? }
+    assert pop_search_state(mut q).is_none()
+}
+
+// Use the same seed and sequence as the Rust queue test.
+priv fn search_random(mut seed: u64) -> u64 {
+    seed = seed.wrapping_add(0x9e3779b97f4a7c15)
+    let z: u64 = seed
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb)
+    z ^ (z >> 31)
+}
+
+test "search queue matches the reference for mixed turns" {
+    let seed: u64 = 0xd9000001
+    let q = SearchQueue {}
+    let states: Vec<SearchState> = []
+    for _ in 0..120u64 {
+        clear_search_queue(mut q)
+        for step in 0..80u64 {
+            let op = search_random(mut seed) % 10
+            let turn = match search_random(mut seed) % 12 {
+                0 => -(search_random(mut seed) % 5 + 1).to_f64(),
+                1 => 256.0 + (search_random(mut seed) % 20).to_f64(),
+                2 => (search_random(mut seed) % 10).to_f64() + 0.5,
+                3 => std.f64.NAN,
+                _ => (search_random(mut seed) % 30).to_f64()
+            }
+            let state = SearchState {
+                turn, moves: step,
+                energy: (search_random(mut seed) % 100).to_f64(),
+                health: (search_random(mut seed) % 200).to_f64(),
+                shields: (search_random(mut seed) % 3).to_i64(),
+                buffs: (search_random(mut seed) % 9).to_i64() - 4,
+            }
+            if op < 6 {
+                queue_search_state(mut q, state, op >= 4)
+                reference_insert(mut states, state, op >= 4)?
+            } else if op < 8 {
+                check_search_pop(mut q, mut states)?
+            } else {
+                let threshold = (search_random(mut seed) % 100).to_f64()
+                check_search_dedup(mut q, mut states, turn, { s =>
+                    if s.energy < threshold { .Drop } else if s.energy == threshold { .Block } else { .Keep }
+                })?
+            }
+        }
+        check_search_drain(mut q, mut states)?
+    }
+}
+
+test "search queue matches all five step traces at bucket boundaries" {
+    let turns: [f64; 5] = [0.0, 63.0, 64.0, 255.0, 256.0]
+    let q = SearchQueue {}
+    let states: Vec<SearchState> = []
+    // Two inserts per turn, pop, reset and dedup give 13 choices per step.
+    for trace in 0..371293u64 {
+        clear_search_queue(mut q)
+        let code = trace
+        for step in 0..5u64 {
+            let op = code % 13
+            code /= 13
+            match op {
+                10 => check_search_pop(mut q, mut states)?,
+                11 => {
+                    clear_search_queue(mut q)
+                    states.clear()
+                },
+                12 => check_search_dedup(mut q, mut states, 64.0, { s =>
+                    if s.moves % 2 == 0 { .Drop } else { .Block }
+                })?,
+                _ => {
+                    let state = SearchState { turn: turns[op / 2], moves: step }
+                    queue_search_state(mut q, state, op % 2 == 1)
+                    reference_insert(mut states, state, op % 2 == 1)?
+                }
+            }
+        }
+        check_search_drain(mut q, mut states)?
+    }
+}

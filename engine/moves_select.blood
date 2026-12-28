@@ -1,0 +1,248 @@
+namespace pvpoke
+
+pub const CHARGED_SLOTS: u64 = 3
+
+pub fn Fighter.slot_count(p: Fighter) -> u64 { std.num.max(p.slot_len, p.count) }
+
+pub fn Fighter.charged_slot(p: Fighter, index: u64) -> Option<u64> {
+    for i in 0..p.count {
+        if p.slot_positions[i] == index { return .Some(p.charged[i]) }
+    }
+    .None
+}
+
+priv fn write_slot(mut p: Fighter, index: u64, value: Option<u64>) {
+    let slots = p.charged_slots()
+    if value.is_some() || slots.len() == CHARGED_SLOTS {
+        slots.set(index, value)
+    } else if index < slots.len() { slots.remove(index) }
+    p.slot_len = slots.len()
+    p.count = 0
+    p.charged = [0, 0, 0]
+    for i in 0..slots.len() {
+        if slots.get(i) is .Some(m) {
+            p.charged[p.count] = m
+            p.slot_positions[p.count] = i
+            p.count += 1
+        }
+    }
+}
+
+pub fn moveset(g: Game, p: Fighter) -> Vec<str> {
+    let ids: Vec<str> = []
+    if p.fast_selected { ids.push(g.data.moves[p.fast].id.clone()) }
+    for i in 0..p.slot_count() {
+        if p.charged_slot(i) is .Some(index) {
+            ids.push(g.data.moves[index].id.clone())
+        } else { ids.push("none") }
+    }
+    move ids
+}
+
+pub fn has_move(g: Game, p: Fighter, id: str) -> bool {
+    if p.fast_selected && g.data.moves[p.fast].id == id { return true }
+    for i in 0..p.count {
+        if g.data.moves[p.charged[i]].id == id { return true }
+    }
+    false
+}
+
+pub fn knows_move(g: Game, p: Fighter, id: str) -> bool {
+    let .Some(m) = g.moves.lookup(std.text.upper(id)) else { return false }
+    p.fast_pool.contains(m) || p.charged_pool.contains(m) || p.extra_pool.contains(m)
+}
+
+pub fn move_type(g: Game, p: Fighter, m: Move) -> view str {
+    let s = g.data.pokemon[p.original]
+    if m.id == "MULTI_ATTACK" && s.charged.contains(m.id) { s.types[0] } else { m.element }
+}
+
+pub fn knows_move_type(g: Game, p: Fighter, element: str) -> bool {
+    for i in p.fast_pool {
+        let m = g.data.moves[i]
+        if !m.id.contains("HIDDEN_POWER") && m.element == element { return true }
+    }
+    for i in p.charged_pool {
+        if move_type(g, p, g.data.moves[i]) == element { return true }
+    }
+    false
+}
+
+pub fn remove_move(g: Game, mut p: Fighter, id: str) -> bool {
+    for i in 0..p.charged_pool.len() {
+        if g.data.moves[p.charged_pool[i]].id == id {
+            if i < p.initial_pool_sizes[1] { p.initial_pool_sizes[1] -= 1 }
+            return p.charged_pool.try_remove(i).is_some()
+        }
+    }
+    false
+}
+
+priv fn slot_accepts(slot: MoveSlot, m: Move) fails { Invalid } {
+    if slot == .Fast && m.gain == 0 { fail Invalid { reason: "pokemon: the fast slot needs a move that gains energy" } }
+    if slot != .Fast && m.energy == 0 { fail Invalid { reason: "pokemon: a charged slot needs a move with an energy cost" } }
+}
+
+pub fn check_moves(g: Game, p: Fighter) fails { Invalid } {
+    if p.fast_selected { slot_accepts(.Fast, g.data.moves[p.fast])? }
+    for i in 0..p.count { slot_accepts(.Charged, g.data.moves[p.charged[i]])? }
+}
+
+priv fn slot_of(slot: MoveSlot, i: u64) -> MoveSlot {
+    if slot == .Charged && i == 2 { .ExtraCharged } else { slot }
+}
+
+priv fn pool_has(p: Fighter, slot: MoveSlot, index: u64) -> bool {
+    match slot {
+        .Fast => p.fast_pool.contains(index),
+        .Charged => p.charged_pool.contains(index),
+        .ExtraCharged => p.extra_pool.contains(index),
+    }
+}
+
+priv fn choose_slot(g: Game, mut p: Fighter, slot: MoveSlot, index: u64, m: u64) fails { Invalid } {
+    slot_accepts(slot, g.data.moves[m])?
+    if slot == .Fast {
+        p.fast = m
+        p.fast_selected = true
+    } else { write_slot(mut p, index, .Some(m)) }
+}
+
+pub fn select_move(g: Game, mut p: Fighter, request: MoveSlot, id: str, index: u64, disallow_custom_addition: bool) fails { Invalid } {
+    let slot = slot_of(request, index)
+    if slot != .Fast && index >= CHARGED_SLOTS { fail Invalid { reason: "pokemon: charged slot $index is past the third slot" } }
+    let found = false
+    if id != "none" {
+        if g.moves.lookup(id) is .Some(m) {
+            found = pool_has(p, slot, m) || (disallow_custom_addition && p.form_moves.contains(m))
+            if found { choose_slot(g, mut p, slot, index, m)? }
+        }
+    } else if slot != .Fast { write_slot(mut p, index, .None) }
+
+    if slot == .Charged && p.count > 1 {
+        let other: u64 = if index == 0 { 1 } else { 0 }
+        let .Some(m) = p.charged_slot(other) else { fail Invalid { reason: "pokemon: empty charged move slot" } }
+        if g.data.moves[m].id == id {
+            for i in 0..p.charged_pool.len() {
+                let replacement = p.charged_pool[i]
+                if g.data.moves[replacement].id != id {
+                    write_slot(mut p, other, .Some(replacement))
+                    break
+                }
+            }
+        }
+    }
+    if found { return }
+    if !disallow_custom_addition {
+        let _ = add_new_move(g, mut p, id, slot, true, index)?
+    } else if slot != .ExtraCharged {
+        if id == "none" { fail Invalid { reason: "pokemon: select an unknown move id" } }
+        choose_slot(g, mut p, slot, index, g.move_index(id)?)?
+    }
+}
+
+pub fn add_new_move(g: Game, mut p: Fighter, id: str, request: MoveSlot, select_new_move: bool, index: u64) -> bool fails { Invalid } {
+    if id == "none" { return false }
+    let .Some(m) = g.moves.lookup(id) else { return false }
+    let slot = slot_of(request, index)
+    if select_new_move { slot_accepts(slot, g.data.moves[m])? }
+    if slot != .ExtraCharged && knows_move(g, p, id) {
+        if select_new_move { select_move(g, mut p, slot, id, index, true)? }
+        return false
+    }
+    p.custom_moves.push(m)
+    match slot {
+        .Fast => p.fast_pool.push(m),
+        .Charged => p.charged_pool.push(m),
+        .ExtraCharged => p.extra_pool.push(m),
+    }
+    if select_new_move { select_move(g, mut p, slot, id, index, true)? }
+    p.pre_auto_best = .None
+    p.pre_auto_fastest = .None
+    true
+}
+
+pub fn replace_move(g: Game, mut p: Fighter, slot: MoveSlot, old_id: str, new_id: str) fails { Invalid } {
+    if slot == .Fast && p.fast_selected && g.data.moves[p.fast].id == old_id {
+        select_move(g, mut p, .Fast, new_id, 0, true)?
+    }
+    if slot == .Charged {
+        for i in 0..p.slot_count() {
+            let .Some(m) = p.charged_slot(i) else { fail Invalid { reason: "pokemon: empty charged move slot" } }
+            if g.data.moves[m].id == old_id {
+                select_move(g, mut p, .Charged, new_id, i, true)?
+                return
+            }
+        }
+    }
+}
+
+pub fn select_optional_moveset(g: Game, mut p: Fighter, fast: Option<str>, charged: Option<Vec<str>>) fails { Invalid } {
+    if fast is .Some(id) { select_move(g, mut p, .Fast, id, 0, false)? }
+    if charged is .Some(ids) {
+        for i in 0..ids.len() { select_move(g, mut p, .Charged, ids[i], i, false)? }
+        if ids.len() < 2 { select_move(g, mut p, .Charged, "none", 1, false)? }
+    }
+}
+
+// The CLI requires a complete list and rejects unknown ids before it changes the fighter.
+pub fn select_moveset(g: Game, mut p: Fighter, ids: [str]) fails { Invalid } {
+    if ids.is_empty() || ids.len() > 4 { fail Invalid { reason: "expected one fast move and up to three charged moves" } }
+    for i in 0..ids.len() {
+        if i == 0 || ids[i] != "none" {
+            let slot: MoveSlot = if i == 0 { .Fast } else { .Charged }
+            slot_accepts(slot, g.data.moves[g.move_index(ids[i])?])?
+        }
+    }
+    let next = p.clone()
+    select_move(g, mut next, .Fast, ids[0], 0, false)?
+    for i in 1..ids.len() { select_move(g, mut next, .Charged, ids[i], i - 1, false)? }
+    if ids.len() < 3 { select_move(g, mut next, .Charged, "none", 1, false)? }
+    p = move next
+}
+
+pub fn select_extra_move(g: Game, mut p: Fighter, id: str) fails { Invalid } {
+    if g.data.pokemon[p.original].has_third_charged_move() {
+        select_move(g, mut p, .ExtraCharged, id, 2, false)?
+    }
+}
+
+pub fn select_recommended_moveset(g: Game, mut p: Fighter, rankings: Option<[Entry]>) fails { Invalid } {
+    select_recommended_against(g, mut p, rankings, .None)?
+}
+
+pub fn select_recommended_against(g: Game, mut p: Fighter, rankings: Option<[Entry]>, opponent: Option<view Fighter>) fails { Invalid } {
+    let .Some(rows) = rankings else { return }
+    for row in rows {
+        if row.id != g.data.pokemon[p.original].id { continue }
+        let ids = row.moveset
+        let n = std.num.min(3, ids.len())
+        let charged = ids.slice(std.num.min(1, n), n)
+        select_optional_moveset(g, mut p, ids.get_cloned(0), .Some(move charged))?
+        if ids.len() > 3 { select_extra_move(g, mut p, ids[3])? }
+        p.pre_auto_best = .None
+        p.pre_auto_fastest = .None
+        p.overall = row.score
+        return
+    }
+    auto_select_moves(g, mut p, 2, opponent)?
+}
+
+pub fn boost_move(g: Game, a: Side) -> Option<u64> {
+    let .Some(slot) = plan_boost(g, a) else { return .None }
+    .Some(a.fighter.charged[slot])
+}
+
+// Use the caller's move pools for a neutral recommendation.
+pub fn recommended(g: Game, s: Species, fast: [str], charged: [str]) -> Vec<str> fails { Invalid } {
+    if fast.is_empty() || charged.is_empty() { fail Invalid { reason: "empty move pool for ${s.id}" } }
+    let p = new_fighter(g, s.id, 1500, 50.0)?
+    p.fast_pool.clear()
+    p.charged_pool.clear()
+    p.extra_pool.clear()
+    for id in fast { p.fast_pool.push(g.move_index(id)?) }
+    for id in charged { p.charged_pool.push(g.move_index(id)?) }
+    select_default_moves(mut p)
+    auto_select_moves(g, mut p, 2, .None)?
+    moveset(g, p)
+}

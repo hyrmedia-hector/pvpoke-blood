@@ -1,0 +1,273 @@
+namespace pvpoke
+
+priv fn sample_member(id: str, dex: i64, types: str, tags: Vec<str>) -> TeamSpecies {
+    TeamSpecies { id: id.clone(), group: group_key(dex, "", "", id), dex: dex,
+        types: types.split("/"), tags: tags.clone() }
+}
+
+priv fn pick_results(r: Rules, size: u64, list: [TeamSpecies]) -> Vec<str> {
+    let team: Vec<TeamEntry> = []
+    let results: Vec<str> = []
+    for s in list {
+        let pick = r.evaluate(s)
+        if r.check(team, pick, size) is .Some(reason) { results.push(reason.kind.clone()) }
+        else { team.push(move pick); results.push("") }
+    }
+    move results
+}
+
+test "default team size, group keys, and first blocking member" {
+    let r = parse_team_rules("all", "")?
+    let gengar = sample_member("gengar", 94, "ghost/poison", [])
+    let mega = sample_member("gengar_mega", 94, "ghost/poison", ["mega"])
+    let ice = sample_member("abomasnow_mega", 460, "grass/ice", ["MEGA"])
+    let primal = sample_member("kyogre_primal", 382, "water/none", ["primal"])
+    let fairy = sample_member("togekiss", 468, "fairy/flying", [])
+    assert r.team_size() == 6 && r.max_points() == 0.0
+    assert pick_results(r, 0, [gengar.clone(), mega.clone(), ice.clone(), primal.clone(), fairy]) == ["", "duplicateSpeciesGroup", "", "secondMega", ""]
+    assert pick_results(r, 2, [gengar, ice.clone(), mega]) == ["", "", "teamFull"]
+    let reason = r.check([r.evaluate(ice)], r.evaluate(primal), 0) ?? TeamReason { kind: "" }
+    assert reason.existing == "abomasnow_mega" && reason.limit == 1
+    assert reason.message("K", "A") == "A and K are both megas: a team has at most 1"
+    assert group_key(1, "o", "a", "s") == "dex:1"
+    assert group_key(0, " OrIgIn ", "alias", "s") == "original:origin"
+    assert group_key(-1, " ", " ALIAS ", "s") == "alias:alias"
+    assert group_key(0, "", "", "Species_ID") == "species:species_id"
+}
+
+test "factions must have a common member pool across the whole team" {
+    let r = parse_team_rules("whimsighoul", r#"{"teamRules":{"factions":[
+        {"name":"Whimsical","pool":[{"filterType":"type","values":["ice","flying","fairy"]}]},
+        {"name":"Ghoul","pool":[{"filterType":"type","values":["poison","dark","bug","ghost","fire"]}]}]}}"#)?
+    let yveltal = sample_member("yveltal", 717, "dark/flying", ["legendary"])
+    let charizard = sample_member("charizard", 6, "fire/flying", [])
+    let togekiss = sample_member("togekiss", 468, "fairy/flying", [])
+    let gengar = sample_member("gengar", 94, "ghost/poison", [])
+    let abomasnow = sample_member("abomasnow_mega", 460, "grass/ice", ["mega"])
+    let zacian = sample_member("zacian_crowned_sword", 888, "fairy/steel", ["legendary"])
+    assert !r.fits(r.evaluate(sample_member("dialga", 483, "steel/dragon", ["legendary"])))
+    assert pick_results(r, 0, [yveltal.clone(), charizard, togekiss.clone(), gengar.clone(), abomasnow]) == ["", "", "", "factionMismatch", ""]
+    assert pick_results(r, 0, [gengar, yveltal, togekiss, zacian]) == ["", "", "factionMismatch", "factionMismatch"]
+}
+
+test "team limits reserve enough places to reach minimum counts" {
+    let r = parse_team_rules("x", r#"{"teamRules":{"maxMegas":0,"limits":[
+        {"name":"Legendary","pool":[{"filterType":"tag","values":["legendary"]}],"max":1},
+        {"name":"Fairy","pool":[{"filterType":"type","values":["fairy"]}],"min":1,"max":-1}]}}"#)?
+    let list = [
+        sample_member("gengar_mega", 94, "ghost/poison", ["mega"]),
+        sample_member("yveltal", 717, "dark/flying", ["legendary"]),
+        sample_member("dialga", 483, "steel/dragon", ["legendary"]),
+        sample_member("gengar", 94, "ghost/poison", []),
+        sample_member("charizard", 6, "fire/flying", []),
+        sample_member("togekiss", 468, "fairy/flying", []),
+    ]
+    assert pick_results(r, 3, list) == ["limitReached", "", "limitReached", "", "limitMinimum", ""]
+    assert r.in_limit(r.evaluate(list[2]), "Legendary")
+    assert !r.in_limit(r.evaluate(list[2]), "Fairy")
+    assert r.limit("Legendary").is_some() && r.limit("other").is_none()
+}
+
+test "point budgets reserve the floor, honor the first cost, and report decimal amounts" {
+    let r = parse_team_rules("x", r#"{"tierRules":{"max":11,"floor":1,"tiers":[
+        {"points":6,"pokemon":["dialga"]},{"points":3,"pokemon":["yveltal","dialga"]}]}}"#)?
+    let team = [r.evaluate(sample_member("dialga_shadow", 483, "steel/dragon", []))]
+    let yveltal = r.evaluate(sample_member("yveltal", 717, "dark/flying", []))
+    let reason = r.check(team, yveltal, 6) ?? TeamReason { kind: "" }
+    assert r.max_points() == 11.0 && team[0].cost == 6.0
+    assert reason.kind == "pointLimitExceeded" && reason.cost == 3.0 && reason.remaining == 1.0
+    assert reason.message("Y", "") == "Y costs too many points: 3, and the team can spend 1"
+    assert r.check(team, r.evaluate(sample_member("gengar", 94, "ghost/poison", [])), 6).is_none()
+    assert decimal_points(-0.0000001) == 0.0 && decimal_points(0.1000006) == 0.100001
+    assert team_number(1e-9) == "0.000000001" && team_number(-1e20) == "-100000000000000000000"
+}
+
+priv fn first_over_budget(budget: f64, floor: f64, costs: [f64], size: u64) -> u64 {
+    let r = Rules { points: .Some(Points { budget: budget, floor: floor }) }
+    let team: Vec<TeamEntry> = []
+    for i in 0..costs.len() {
+        let pick = TeamEntry { cost: costs[i] }
+        if r.check(team, pick, size) is .Some(reason) {
+            assert reason.kind == "pointLimitExceeded"
+            return i
+        }
+        team.push(move pick)
+    }
+    costs.len()
+}
+
+@overflow(wrap)
+priv fn team_random(mut state: u64) -> u64 {
+    state += 0x9e3779b97f4a7c15
+    let a = (state ^ (state >> 30)) * 0xbf58476d1ce4e5b9
+    let b = (a ^ (a >> 27)) * 0x94d049bb133111eb
+    b ^ (b >> 31)
+}
+
+test "decimal point budgets match integer arithmetic for 20000 teams" {
+    assert first_over_budget(6.0, 2.0, [0.0, 2.0, 2.0, 2.0, 0.0, 0.0], 6) == 0
+    assert first_over_budget(6.0, 1.0, [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0], 12) == 6
+    assert first_over_budget(0.6, 0.0, [0.1, 0.1, 0.4], 3) == 3
+    assert first_over_budget(1.2, 0.0, [0.1, 0.1, 1.0], 3) == 3
+    assert first_over_budget(0.6, 0.1, [0.1, 0.1, 0.1, 0.1, 0.1, 0.1], 6) == 6
+    let state: u64 = 0x00b0d9e7
+    for _ in 0..20000u64 {
+        let size = 1 + team_random(mut state) % 6
+        let scale: f64 = match team_random(mut state) % 3 { 0 => 1.0, 1 => 10.0, _ => 100.0 }
+        let floor = team_random(mut state) % 50
+        let costs: Vec<f64> = []
+        let units: Vec<u64> = []
+        let sum: u64 = 0
+        for _ in 0..size {
+            let n = floor + team_random(mut state) % 500
+            sum += n
+            units.push(n)
+            costs.push(n.to_f64() / scale)
+        }
+        let budget = std.num.max(sum + team_random(mut state) % 3, 1) - 1
+        let spent: u64 = 0
+        let want = size
+        for i in 0..size {
+            spent += units[i]
+            if spent + (size - i - 1) * floor > budget { want = i; break }
+        }
+        assert first_over_budget(budget.to_f64() / scale, floor.to_f64() / scale, costs, size) == want
+    }
+}
+
+test "team picks respect groups, budgets, and overlapping slots" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let cup = std.json.decode<Cup>(r#"{"name":"test","teamRules":{"slots":[{"pool":[{"filterType":"dex","values":[1,151]}]},{"pool":[{"filterType":"type","values":["grass"]}]}],"points":{"budget":5,"floor":1,"costs":[{"points":5,"pool":[{"filterType":"id","values":["blastoise"]}]}]}}}"#)?
+        let rules = team_rules(cup)?
+        assert violation(g, rules, ["venusaur", "charizard"], 2)?.is_none()
+        assert (violation(g, rules, ["venusaur", "venusaur_shadow"], 2)? ?? "") == "duplicateSpeciesGroup"
+        assert (violation(g, rules, ["blastoise"], 2)? ?? "") == "pointLimitExceeded"
+        assert (violation(g, rules, ["charizard", "blastoise"], 2)? ?? "") == "slotTaken"
+    }
+}
+
+test "restricted picks include the first Shadow and XS parts only" {
+    let r = parse_team_rules("x", r#"{"restrictedPokemon":["Gourgeist"],"restrictedPicks":1.9}"#)?
+    let first = r.evaluate(sample_member("gourgeist", 0, "", []))
+    assert r.in_limit(first, LIMIT_RESTRICTED)
+    for id in ["gourgeist", "GOURGEIST_Shadow", "gourgeist_xs", "gourgeist_xs_shadow"] {
+        let next = r.evaluate(sample_member(id, 711, "", []))
+        let why = r.check([first.clone()], next, 0) ?? TeamReason { kind: "" }
+        assert why.kind == "restrictedPickLimitReached" && why.limit == 1
+    }
+    for id in ["gourgeist_small", "gourgeist_xs_xs", "gourgeist_shadow_shadow"] {
+        assert !r.in_limit(r.evaluate(sample_member(id, 711, "", [])), LIMIT_RESTRICTED)
+    }
+    let unlimited = parse_team_rules("x", r#"{"restrictedPicks":-2.5,"restrictedPokemon":["a"]}"#)?
+    assert unlimited.limits.len() == 2 && unlimited.limits[1].max.is_none()
+    let zero = parse_team_rules("x", r#"{"restrictedPicks":-0.9,"restrictedPokemon":["a"]}"#)?
+    assert (zero.limits[1].max ?? -1) == 0
+    let high = parse_team_rules("x", r#"{"restrictedPicks":1e60}"#)?
+    assert (high.limits[1].max ?? -1) == 2147483647
+}
+
+test "slot matching moves members to a free slot and rejects a shared last slot" {
+    let r = parse_team_rules("x", r#"{"slots":[{"pokemon":["gengar","yveltal"]},{"pokemon":["gengar"]},{"pokemon":["togekiss"]}]}"#)?
+    let limited = parse_team_rules("x", r#"{"slots":[{"pokemon":["gengar","yveltal"]},{"pokemon":["togekiss"]}]}"#)?
+    let list = [
+        sample_member("gengar", 94, "ghost/poison", []),
+        sample_member("yveltal", 717, "dark/flying", []),
+        sample_member("togekiss", 468, "fairy/flying", []),
+    ]
+    assert r.slots[1].name == "slot 2"
+    assert pick_results(r, 0, list) == ["", "", ""]
+    assert pick_results(limited, 0, list) == ["", "slotTaken", ""]
+    assert !limited.fits(limited.evaluate(sample_member("charizard", 6, "fire/flying", [])))
+}
+
+test "Labyrinth enforces unique types and ignores empty and none" {
+    let list = [
+        sample_member("gengar", 94, "ghost/poison", []),
+        sample_member("yveltal", 717, "dark/FLYING", []),
+        sample_member("togekiss", 468, "fairy/flying", []),
+        sample_member("kyogre_primal", 382, "water/none", ["primal"]),
+        sample_member("other", 0, "NONE/", []),
+    ]
+    for rules in [parse_team_rules("labyrinth", r#"{"teamRules":{"uniqueTypes":false}}"#)?,
+                  parse_team_rules("x", r#"{"teamRules":{"uniqueTypes":true}}"#)?] {
+        assert pick_results(rules, 0, list) == ["", "", "sharedType", "", ""]
+    }
+}
+
+test "strict pools combine filters, decimal dex pairs, and numeric identifiers" {
+    let r = parse_team_rules("x", r#"{"teamRules":{"maxMegas":null,"points":{"budget":7.5,"floor":1.5,"costs":[
+        {"points":4,"pool":[{"filterType":"dex","values":["0.1",1.5,"25",25]},{"filterType":"id","values":[25]}]},
+        {"points":2,"pool":[{"filterType":"type","values":["FIRE"]}]}
+    ]}}}"#)?
+    assert r.evaluate(sample_member("25", 25, "fire", [])).cost == 4.0
+    assert r.evaluate(sample_member("25", 26, "fire", [])).cost == 2.0
+    assert r.evaluate(sample_member("pikachu", 25, "electric", [])).cost == 1.5
+    assert !Pool {}.has(sample_member("pikachu", 25, "electric", []))
+    assert r.limits.len() == 1 && (r.limits[0].max ?? 0) == 1
+}
+
+priv fn team_parse_error(json: str) -> str {
+    let result = try parse_team_rules("x", json)
+    match result {
+        .Err(e) => e.reason.clone(),
+        .Ok(_) => "",
+    }
+}
+
+test "structural errors precede conflicts and pool errors" {
+    for cup in [
+        r#"{"teamRules":{"factions":[{"name":"x","pool":[{"filterType":"move","values":["X"]}]}]}}"#,
+        r#"{"teamRules":{"factions":[{"pool":[]}]}}"#,
+        r#"{"teamRules":{"unknown":1}}"#,
+        r#"{"teamRules":{"limits":[{"name":"mega","pool":[{"filterType":"tag","values":["x"]}],"max":1}]}}"#,
+        r#"{"teamRules":{"limits":[{"name":"restricted","pool":[{"filterType":"tag"}]}]}}"#,
+        r#"{"teamRules":{"limits":[{"pool":[{"filterType":"tag","values":["x"]}],"min":2,"max":1}]}}"#,
+        r#"{"teamRules":{"points":{"budget":10}},"tierRules":{"max":10}}"#,
+        r#"{"teamRules":{"limits":[{"pool":[{"filterType":"dex","values":[1]}]}]}}"#,
+        r#"{"teamRules":{"size":2}}"#,
+        r#"{"teamRules":{"uniqueSpecies":false}}"#,
+        r#"{"teamRules":{"slots":[{"min":1,"pool":[{"filterType":"type"}]}]}}"#,
+        r#"{"teamRules":{"maxMegas":2147483648}}"#,
+        r#"{"teamRules":{"maxMegas":1.0}}"#,
+        r#"{"teamRules":{"maxMegas":-0}}"#,
+        r#"{"teamRules":{"points":{"costs":[{"name":"invalid"}]}}}"#,
+        r#"{"teamRules":{"points":{"budget":1,"costs":[{"points":-1,"pool":[{"filterType":"tag"}]}]}}}"#,
+        r#"{"teamRules":{"points":{"floor":-1,"budget":5}}}"#,
+        r#"{"teamRules":{"limits":[{"pool":[{"filterType":"tag","leagues":[]}]}]}}"#,
+        r#"{"teamRules":{"slots":[{"pool":[{"filterType":"dex","values":[1,"oops"]}]}]}}"#,
+        r#"{"teamRules":{"slots":[{"pool":[{"filterType":"id","values":[false]}]}]}}"#,
+    ] { assert !team_parse_error(cup).is_empty() }
+    assert team_parse_error(r#"{"teamRules":false}"#) == "teamRules: teamRules is not an object"
+    assert team_parse_error(r#"{"teamRules":{"maxMegas":-1}}"#) == "teamRules: maxMegas is 0 or more"
+    assert team_parse_error(r#"{"teamRules":{"factions":[{}]}}"#) == "teamRules: factions[0]: a pool needs a filter"
+    assert team_parse_error(r#"{"slots":[{}],"teamRules":{"slots":[{}]}}"#) == "teamRules: give the slots in teamRules.slots or in slots, not both"
+    assert team_parse_error(r#"{"tierRules":{},"teamRules":{"points":{},"maxMegas":"1"}}"#) == "teamRules: invalid type: string \"1\", expected i32"
+}
+
+test "invalid legacy fields have no effect and null fields use defaults" {
+    for json in ["", "bad", "false", "[]", "null", r#"{"teamRules":null}"#,
+                 r#"{"other":1e500,"teamRules":{"uniqueTypes":true}}"#,
+                 r#"{"teamRules":{"slots":null,"limits":null,"uniqueTypes":null,"points":null}}"#] {
+        let r = parse_team_rules("x", json)?
+        assert r.unique_species && !r.unique_types && r.limits.len() == 1 && r.points.is_none()
+    }
+    let r = parse_team_rules("x", r#"{"tierRules":{"tiers":[{},{"pokemon":[false]}]},
+        "restrictedPokemon":["dialga"],"restrictedPicks":1,"slots":[{"pokemon":["dialga"]},false]}"#)?
+    assert r.points.is_none() && r.slots.is_empty()
+    assert r.in_limit(r.evaluate(sample_member("dialga", 483, "dragon/steel", [])), LIMIT_RESTRICTED)
+    let valid = parse_team_rules("x", r#"{"tierRules":false,"teamRules":{"points":{"budget":10}}}"#)?
+    assert valid.max_points() == 10.0
+}
+
+test "pool masks include bit 63 and reserve space for built-in limits" {
+    let item = r#"{"pool":[{"filterType":"id","values":["a"]}]}"#
+    let list = std.text.join(Vec.filled(64, item.clone()), ",")
+    let r = parse_team_rules("x", "{\"teamRules\":{\"factions\":[$list],\"slots\":[$list]}}")?
+    let pick = r.evaluate(sample_member("a", 1, "", []))
+    assert pick.factions == std.u64.MAX && pick.slots == std.u64.MAX
+    assert team_parse_error("{\"teamRules\":{\"slots\":[$list,$item]}}") == "teamRules: at most 64 factions or slots"
+    assert team_parse_error("{\"teamRules\":{\"limits\":[$list]}}") == "teamRules: at most 64 limits"
+    let costs = parse_team_rules("x", "{\"teamRules\":{\"points\":{\"budget\":1,\"costs\":[$list,$item]}}}")?
+    assert costs.points.is_some()
+}

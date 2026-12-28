@@ -1,0 +1,174 @@
+namespace pvpoke
+
+test "team scoring curves have a discontinuity above 500" {
+    assert std.json.encode(ShieldMode.Average) == "\"average\""
+    assert average_shield_rating(0, 999) == 0
+    assert average_shield_rating(1000, 1000) == 1000
+    assert matchup_scores(500.0) == [250.0, 250.0]
+    assert matchup_scores(501.0) == [501.0, 501.0]
+    assert meta_weight(600.0, 700.0, true) == [940.0, 955.0]
+    assert meta_weight(600.0, 700.0, false) == [585.0, 670.0]
+    assert cmp_f64(-0.0, 0.0) == .Equal
+    assert cmp_f64(std.f64.NAN, -1.0) == .Less
+    assert cmp_f64(std.f64.NAN, std.f64.NAN) == .Equal
+    assert cmp_f64(0.0, std.f64.NAN) == .Greater
+}
+
+test "team settings use whole fast moves and keep custom status" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "medicham", 1500, 50.0, true)?
+        let fast = g.data.moves[p.fast]
+        for i in 0..40i64 {
+            let settings = TeamSettings { start_energy: i, start_hp: 0.5 }
+            apply_settings_to_pokemon(g, settings, mut p)?
+            let count: i64 = 0
+            while (count + 1) * fast.cooldown <= i * 500 { count += 1 }
+            assert p.start_energy == std.num.min(count * fast.gain, 100)
+            assert (p.start_hp ?? -1) == p.stats.hp / 2
+            assert !p.custom
+        }
+        apply_settings_to_pokemon(g, TeamSettings { start_hp: 0.0, start_cooldown: 500, bait: 2 }, mut p)?
+        assert (p.start_hp ?? -1) == 0 && p.custom
+        apply_settings_to_pokemon(g, TeamSettings {}, mut p)?
+        assert p.custom && p.start_cooldown == 0 && p.bait_shields == 1
+        p.fast_selected = false
+        assert (try apply_settings_to_pokemon(g, TeamSettings { bait: 2 }, mut p)).is_err()
+        assert p.bait_shields == 1
+        assert (try moveset_string(g, p)).is_err()
+        assert (try generate_traits(g, p, 1500, [])).is_err()
+    }
+}
+
+test "team matrix events keep the same rating and duration" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let league = TeamLeague { cp: 1500, cup: g.cup("all")? }
+        let pk = prepare(g, ["medicham", "azumarill"], 1500, 50.0)?
+        let r = TeamRanker { targets: [0], keep_timeline: true }
+        let result = r.rank(g, mut pk, [1], league, [], .Matrix)?
+        r.keep_timeline = false
+        let plain = r.rank(g, mut pk, [1], league, [], .Matrix)?
+        let m = result.rankings[0].matchups[0]
+        let bare = plain.rankings[0].matchups[0]
+        assert m.rating == bare.rating && m.time == bare.time
+        assert bare.timeline.is_empty() && !m.timeline.is_empty()
+        assert m.timeline[m.timeline.len() - 1].kind == "faint"
+        let fast = for e in m.timeline { if e.kind.starts_with("fast ") { break true } } else { false }
+        assert fast
+        assert m.rating == 327 && m.time == 70000
+        assert result.csv == "Pokemon,Battle Rating,Energy Remaining,HP Remaining\nMedicham PC+DyP/IP,672,23,66"
+        let .Some(points) = m.matrix else { assert false; return }
+        assert points.breakpoint == 3 && points.bulkpoint == 5
+        assert (points.breakpoint_cm1 ?? 0) == 35 && (points.breakpoint_cm2 ?? 0) == 20
+        assert (points.bulkpoint_cm1 ?? 0) == 76 && (points.bulkpoint_cm2 ?? 0) == 40
+        assert (points.atk_differential - 13.50360393524177).abs() < 0.000000001
+    }
+}
+
+test "team traits and similarity use the league and the last ranking entry" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let pk = prepare(g, ["medicham", "azumarill", "registeel", "blastoise", "charizard", "charizard_shadow"], 1500, 50.0)?
+        let entries = [Entry { id: "medicham" }, Entry { id: "medicham", scores: [0.0, 0.0, 90.0, 0.0, 0.0, 75.0] }]
+        let t = generate_traits(g, pk[0], 1500, entries)?
+        assert std.text.join(t.pros, "/") == "Bulky/Spammy/Flexible/Dynamic/Shield Pressure"
+        assert std.text.join(t.cons, "/") == "Inconsistent"
+        assert moveset_string(g, pk[0])? == "PC+DyP/IP"
+        let sim = Similarity { cp: 1500 }
+        assert sim.calculate(g, pk[1], pk, 0, .None, false)? == 25.0
+        assert sim.calculate(g, pk[1], pk, 1, .None, false)? == -1.0
+        assert sim.traits(1).is_none()
+        assert sim.calculate(g, pk[1], pk, 2, .None, false)? == 550.0
+        assert sim.calculate(g, pk[1], pk, 3, .None, false)? == 625.0
+        assert sim.calculate(g, pk[4], pk, 5, .None, false)? == -1.0
+        pk[3].overall = 4.0
+        assert sim.calculate(g, pk[1], pk, 3, .None, true)? == 5000.0
+        let .Some(cached) = sim.traits(3) else { assert false; return }
+        assert std.text.join(cached.pros, "/") == "Bulky/Spammy/Shield Pressure"
+    }
+}
+
+test "team matrix retains defense changes during the next move reset" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let league = TeamLeague { cp: 1500, cup: g.cup("all")? }
+        let pk = prepare(g, ["onix", "azumarill", "venusaur"], 1500, 50.0)?
+        let r = TeamRanker { targets: [0, 2], shield_mode: .Average, matrix_direction: .Column }
+        let result = r.rank(g, mut pk, [1], league, [], .Matrix)?
+        let row = result.rankings[0]
+        assert row.rating == 232 && row.op_rating == 778
+        assert row.matchups[0].rating == 768 && row.matchups[0].time == 55500
+        assert result.team_ratings[0][0] == 778 && result.team_ratings[0][1] == 233
+        let win = result.rankings[1]
+        assert win.rating == 823 && win.matchups[0].rating == 177
+        assert (win.score - 576.1906873841054).abs() < 0.000000001
+        assert (win.alternative - 635.7757292248195).abs() < 0.000000001
+        assert win.matchups[0].alternative_score == win.score
+        assert result.csv.contains("Onix Tk+RS/ST,778,0,97")
+        assert std.json.encode(result).contains("breakpoint_cm1")
+    }
+}
+
+test "team contexts preserve the order and reset single member CSV" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let format = TeamFormat.new(g, "all", 1500, 50.0, .None)?
+        assert format.arena().cp == 1500 && format.arena().level_cap == 50.0
+        let pk = prepare(g, ["azumarill", "venusaur", "medicham", "charizard"], 1500, 50.0)?
+        let r = TeamRanker { targets: [1, 2, 3] }
+        assert (try r.rank(g, mut pk, [], format.league, [], .Matrix)).is_err()
+        let unknown = TeamLeague { cp: 1500, cup: Cup { name: "no-such-cup" } }
+        assert (try r.rank(g, mut pk, [0], unknown, [], .Matrix)).is_err()
+        r.set_meta_group([GroupEntry { id: "venusaur" }])
+        let counter = r.rank(g, mut pk, [0], format.league, [], .TeamCounters)?
+        assert counter.rankings[0].id == "venusaur"
+        assert counter.rankings[0].score == meta_weight(589.1070988340293, 662.1438986921803, true)[0]
+        let battle = r.rank(g, mut pk, [0], format.league, ["medicham"], .Battle)?
+        assert battle.rankings.len() == 2 && battle.rankings[0].id == "charizard" && battle.rankings[0].index == 1
+        let again = r.rank(g, mut pk, [0, 2], format.league, ["medicham"], .None)?
+        assert r.sticky_context == .Battle && again.csv.starts_with(battle.csv)
+        assert again.rankings[0].rating <= again.rankings[1].rating
+        for row in again.rankings {
+            assert row.score == (row.matchups[0].score + row.matchups[1].score) / 2.0
+        }
+        r.targets.clear()
+        let empty = r.rank(g, mut pk, [0], format.league, [], .Matrix)?
+        assert empty.rankings.is_empty() && empty.csv == "Pokemon,Battle Rating,Energy Remaining,HP Remaining"
+    }
+}
+
+test "team cup selection appends all members and excludes rows before scoring" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let league = TeamLeague { cp: 1500, cup: Cup { name: "custom", include: [
+            Filter { kind: "id", strings: ["medicham", "venusaur"] },
+        ] } }
+        let pk = prepare(g, ["azumarill"], 1500, 50.0)?
+        let selected = Entry { id: "medicham", score: 88.0, moveset: ["COUNTER", "ICE_PUNCH", "PSYCHIC"] }
+        let r = TeamRanker { rankings: .Some([move selected]) }
+        let result = r.rank(g, mut pk, [0], league, ["venusaur"], .TeamAlternatives)?
+        assert pk.len() == 3 && result.rankings.len() == 1
+        assert result.rankings[0].id == "medicham" && result.rankings[0].overall == 88.0
+        assert result.rankings[0].moveset.fast_move == g.move_index("COUNTER")?
+        assert result.rankings[0].matchups[0].matrix.is_none()
+    }
+}
+
+test "team settings apply to both matrix sides and retain the last matchup traits" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let league = TeamLeague { cp: 1500, cup: g.cup("all")? }
+        let pk = prepare(g, ["azumarill", "medicham", "charizard"], 1500, 50.0)?
+        let r = TeamRanker { targets: [1], overrides: [
+            TeamSettings { start_hp: 0.8, start_stat_buffs: [-1, 1], start_energy: 7, shields: 2, start_cooldown: 500 },
+            TeamSettings { start_hp: 0.76, start_stat_buffs: [1, -1], start_energy: 3, shields: 1, bait: 2, optimize_move_timing: false },
+        ] }
+        let result = r.rank(g, mut pk, [0, 2], league, [], .Matrix)?
+        assert result.csv == "\nMedicham PC+DyP/IP,798,6,114,756,2,60"
+        assert result.rankings[0].rating == 222 && result.rankings[0].op_rating == 756
+        assert result.rankings[0].score == 111.0
+        let t = generate_traits(g, pk[1], 1500, [])?
+        assert std.text.join(t.pros, "/") == "Bulky/Spammy/Flexible"
+    }
+}

@@ -1,35 +1,50 @@
 # Verify the experimental port
 
-Run `scripts/verify.sh` at the repository root. It needs Blood 0.0.25, Clang, Bash, Git, jq, and shasum. It checks the data blob, runs the compiler checks and tests, builds both programs, and checks the public API and CLI. It removes its temporary files on exit.
-
-## Reference results
-
-The baseline is [Rust commit 2419423](https://github.com/HYRMedia-LLC/pvpoke-rust/tree/2419423a84657426c4c47f61d2dabcf6bd6e3835) with the [recorded game master](../data/SOURCE.json). The [expected hashes](../tests/results.sha256) come from the Rust API driver. The Blood reference program generates the same text files from the game master.
-
-| Check | Result |
-| --- | --- |
-| Species and moves | 1,755 species and 363 moves |
-| Example battle and two rankings | All four lines match |
-| Level 1 CP for all species | Exact match |
-| Top three IV spreads where available, at 500, 1500 and 2500 CP | All three files match |
-| Eligible species in [39 formats](../tests/formats.txt) | All IDs match in order |
-| Winning side or tie | 17,499 of 19,200 agree |
-| Full battle result, including HP, energy, ratings, and turn count | 10,931 of 19,200 match |
-
-To repeat the battle comparison, run the [Rust API driver](https://github.com/HYRMedia-LLC/pvpoke-rust/blob/2419423a84657426c4c47f61d2dabcf6bd6e3835/.agents/skills/verify/drive-api.sh) at that commit. Keep the evidence directory. Download the [Great League ranking](https://raw.githubusercontent.com/pvpoke/pvpoke/2b9adddd7822643eb81a606d2669f2cdca561c84/src/data/rankings/all/overall/rankings-1500.json) from the same data revision. In this checkout, run the following command with the two file paths.
+Use [Rust commit 2419423](https://github.com/HYRMedia-LLC/pvpoke-rust/tree/2419423a84657426c4c47f61d2dabcf6bd6e3835) and the [recorded game master](../data/SOURCE.json) as the reference. Use Blood 0.0.25, Clang, Bash, Git, jq, realpath, and shasum. Run the commands at the root of this repository.
 
 ```sh
-scripts/compare-battles.sh rankings-1500.json /path/to/evidence/head/battles.txt
+scripts/verify.sh --doctor
+scripts/verify.sh
+scripts/verify-rankings.sh
 ```
 
-The program uses the first 80 species and their recorded movesets. It plays every ordered pair with zero, one, and two shields. The script reports agreement separately from the exact regression checks.
+The first command checks the tools and the game master. The second command runs the compiler checks, lint, and tests. It builds the CLI and the [API test program](../reference.blood). It checks the example, CLI behavior, and [reference hashes](../tests/results.sha256). The third command downloads the ranking inputs from the recorded PvPoke commit. It checks the [battle counts](../tests/ranking-counts.txt), file list, and [ranking hashes](../tests/rankings.sha256). These checks use Blood only.
 
-## Limits
+## Results at the fork point
 
-The Blood engine uses a bounded search for charged moves. Its action timing, shield decisions, form changes, and stat effects can differ from Rust. Training uses deterministic decisions and supports a subset of the AI strategies. It does not reproduce seeded real-time play.
+| Check | Exact matches |
+| --- | --- |
+| Level 1 CP | 1,755 species |
+| Top three IV spreads where available at 500, 1500, and 2500 CP | 5,265 rows |
+| Eligible species in order | [39 formats](../tests/formats.txt) |
+| Great League winner, HP, energy, ratings, and turn count | 19,200 of 19,200 battles |
+| Varied starting conditions and random decisions | 14,040 of 14,040 cases, including 63 rejected setups |
+| Seeded training battles | 150 of 150 battles |
+| Ranking output for 39 published formats and one custom cup | 280 of 280 files, byte for byte |
 
-Rankings run on one thread. Move selection, opponent weights, key matchups, and consistency scores can differ from PvPoke. Output rows omit some source fields, including full move usage totals and editor notes. The comparison tests do not establish equivalent rankings. Use the Rust version for results that must match the original port.
+The [Great League input](../tests/battle-input.json) contains the first 80 species and their movesets from the [upstream ranking](https://github.com/pvpoke/pvpoke/blob/2b9adddd7822643eb81a606d2669f2cdca561c84/src/data/rankings/all/overall/rankings-1500.json). The test plays each ordered pair with zero, one, and two shields. The varied cases use all species at 500, 1500, 2500, and 10000 CP. They include initial energy, stat changes, cooldowns, and unequal shields.
+
+The [training tests](../training_tests.blood) replay [144 teams](../tests/training.json) across four AI levels. They check HP, shields, switches, faint order, turns, time, and random draws. The [engine tests](../engine/training_tests.blood) cover six more battles. The ranking runs include 74,066,861 battles and produce 170,618 entries.
+
+These results apply to the listed inputs. Blood uses its own JSON parser. For invalid JSON syntax, the error text and location can differ from Rust.
+
+## Compare with a local Rust run
+
+In a separate checkout of the Rust commit, run the [Rust API driver](https://github.com/HYRMedia-LLC/pvpoke-rust/blob/2419423a84657426c4c47f61d2dabcf6bd6e3835/.agents/skills/verify/drive-api.sh). Keep the evidence directory that the driver prints. Set `head` to its `head` subdirectory. Run these commands in the Blood checkout.
+
+```sh
+head=/path/to/evidence/head
+scripts/compare-battles.sh tests/battle-input.json "$head/battles.txt"
+scripts/verify-rankings.sh "$head"
+scripts/compare-varied.sh
+```
+
+If you have the recorded PvPoke data locally, use `scripts/compare-rankings.sh /path/to/src/data "$head"` to skip the download. Both ranking commands compare every output file with Rust when you supply the evidence directory.
+
+The last command needs Cargo and the Rust commit in the local Git history. It builds the [test program](../tests/oracle/varied.rs) in a temporary directory. It compares all result rows, including setup errors. The library and the CLI have no Rust dependency.
 
 ## Data updates
 
-Run `scripts/sync-gamemaster.sh` to read the latest PvPoke game master. You can supply an upstream commit ID. The script checks the recorded Git blob and commit history before it replaces the two data files. After an update, repeat the reference checks with the same data on both sides. Review differences before you update the expected output or hashes.
+Run `scripts/verify-sync.sh` to test the update procedure in a temporary copy. Run `scripts/sync-gamemaster.sh` to update the data in this checkout. Supply a full upstream commit ID to select a revision. The script checks the Git blob and commit history before it replaces the two data files.
+
+The [sync workflow](../.github/workflows/gamemaster-sync.yml) supports manual runs. Set the repository variable `PVPOKE_AUTO_SYNC` to `true` to enable daily checks for updates. Review the upstream changes and repeat the comparisons with the same data on both sides before you replace any expected results.

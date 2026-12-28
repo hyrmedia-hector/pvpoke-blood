@@ -1,0 +1,121 @@
+namespace pvpoke
+
+@derive(Copy, Eq)
+pub enum ScenarioKind { BothBait, NeitherBait, NoBait, Farm }
+
+pub fn ScenarioKind.as_str(kind: ScenarioKind) -> str {
+    match kind {
+        .BothBait => "BOTH_BAIT",
+        .NeitherBait => "NEITHER_BAIT",
+        .NoBait => "NO_BAIT",
+        .Farm => "FARM"
+    }
+}
+
+pub struct TrainingScenario {
+    pub opponent: u64,
+    pub kind: ScenarioKind,
+    pub matchups: Vec<i64>,
+    pub average: f64,
+    pub min_shields: i64,
+}
+
+pub struct Scenarios {
+    pub both_bait: TrainingScenario,
+    pub neither_bait: TrainingScenario,
+    pub no_bait: TrainingScenario,
+    pub farm: TrainingScenario,
+}
+
+pub fn Scenarios.get(s: Scenarios, kind: ScenarioKind) -> view TrainingScenario {
+    match kind {
+        .BothBait => s.both_bait,
+        .NeitherBait => s.neither_bait,
+        .NoBait => s.no_bait,
+        .Farm => s.farm
+    }
+}
+
+// A reset adds the native stages of the start form. Save only the other stages.
+priv fn scenario_start(g: Game, mut p: Side, bait: i64, farm: bool) fails { Invalid } {
+    if p.shields < 0 || p.shields > 2 { fail Invalid { reason: "training: a Pokemon has more than 2 shields" } }
+    let native = g.data.pokemon[p.fighter.species].native_stat_buffs
+    p.starting_hp = p.hp
+    p.start_energy = p.energy
+    p.start_attack = p.attack - (native.get_cloned(0) ?? 0)
+    p.start_defense = p.defense - (native.get_cloned(1) ?? 0)
+    p.start_cooldown = p.cooldown
+    p.starting_shields = p.shields
+    p.start_form = .Some(p.fighter.species)
+    p.fighter.limit = 1500
+    p.fighter.set_level_cap(50.0)
+    check_moves(g, p.fighter)?
+    p.bait_shields = bait
+    p.farm_energy = farm
+}
+
+priv fn restore_scenario_side(g: Game, mut p: Side, saved: Side, opponent: Side) fails { Invalid } {
+    p.starting_shields = saved.starting_shields
+    p.starting_hp = saved.starting_hp
+    p.start_energy = saved.start_energy
+    p.start_cooldown = saved.start_cooldown
+    reset_side(g, mut p, false)?
+    reset_active(g, mut p, opponent)
+    p.index = saved.index
+    p.real_time = saved.real_time
+    p.farm_energy = false
+    if current_form_change(g, p.fighter).is_some() {
+        p.start_form = g.species.lookup(original_form_id(g, p.fighter))
+        let limit = g.data.settings.max_buff_stages
+        p.start_attack = std.num.clamp(p.start_attack, -limit, limit)
+        p.start_defense = std.num.clamp(p.start_defense, -limit, limit)
+    }
+}
+
+/// Simulate every shield pair in order. Keep the random stream of the live battle.
+pub fn Ai.run_scenario(ai: Ai, g: Game, mut b: RealTimeBattle, kind: ScenarioKind, poke: u64, opponent: u64) -> TrainingScenario fails { Invalid } {
+    let bait: i64 = if kind is .BothBait | .Farm { 1 } else { 0 }
+    scenario_start(g, mut b.pk[poke], bait, kind == .Farm)?
+    scenario_start(g, mut b.pk[opponent], bait, false)?
+    let pair = [poke, opponent]
+    // Resetting a form changes the damage version, even when the form ID stays the same.
+    for i in pair {
+        let active = b.battle.slots[0] == .Some(i) || b.battle.slots[1] == .Some(i)
+        if active && current_form_change(g, b.pk[i].fighter).is_some() { b.battle.damage_table.clear() }
+    }
+    let slots: [Option<u64>; 2] = [.Some(poke), .Some(opponent)]
+    let s = Battle { sides: [b.pk[poke].clone(), b.pk[opponent].clone()], slots, rng: b.battle.rng }
+    for i in 0..2u64 {
+        s.sides[i].index = i
+        s.sides[i].real_time = false
+        reset_side(g, mut s.sides[i], false)?
+    }
+    b.battle.venues.attach_scenario(ai.side, slots, pair)
+    let matchups: Vec<i64> = []
+    let weights: [i64; 3] = [4, 4, 1]
+    let sum: i64 = 0
+    let total: i64 = 0
+    let min_shields: i64 = 3
+    for i in 0..=b.pk[poke].shields.to_u64() {
+        for j in 0..=b.pk[opponent].shields.to_u64() {
+            s.sides[0].starting_shields = i.to_i64()
+            s.sides[1].starting_shields = j.to_i64()
+            simulate(g, mut s) catch {
+                error => { b.battle.rng = s.rng; fail error }
+            }
+            let score = s.battle_ratings[0]
+            matchups.push(score)
+            let weight = weights[i] * weights[j]
+            sum += score * weight
+            total += weight
+            if score >= 500 { min_shields = std.num.min(min_shields, i.to_i64()) }
+        }
+    }
+    b.battle.rng = s.rng
+    for i in 0..2u64 {
+        let target = s.sides[1 - i].clone()
+        restore_scenario_side(g, mut s.sides[i], b.pk[pair[i]], target)?
+        b.pk[pair[i]] = s.sides[i].clone()
+    }
+    TrainingScenario { opponent, kind, matchups: move matchups, average: sum.to_f64() / total.to_f64(), min_shields }
+}

@@ -1,0 +1,181 @@
+namespace pvpoke
+
+test "ranking pipeline requires five scenarios" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let cfg = Config { cup: g.cup("all")?, cp: 1500 }
+        let missing = try build_overall_from(g, cfg, RunResult { scenarios: [], real_cells: 0 })
+        assert missing.is_err()
+        let absent = try setup(g, cfg)
+        assert absent.is_err()
+        cfg.cup = Cup { name: "classic" }
+        cfg.ranking_data = .Some([])
+        assert setup(g, cfg)?.level_cap == 40.0
+        cfg.cup.level_cap = .Some(51.0)
+        assert setup(g, cfg)?.level_cap == 51.0
+        cfg.cup.level_cap = .Some(0.0)
+        assert setup(g, cfg)?.level_cap == 40.0
+    }
+}
+
+test "ranking setup merges sets and uses one scenario in auto mode" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let g = load("data/gamemaster.json")?
+        let cfg = Config {
+            cup: g.cup("all")?, cp: 1500, auto: true, exclude_low: .Some(false),
+            overrides: [
+                OverrideSet { league: 1500, cup: "all", pokemon: [Override { id: "first" }] },
+                OverrideSet { league: 2500, cup: "all", pokemon: [] },
+                OverrideSet { league: 1500, cup: "all", pokemon: [Override { id: "last" }] },
+            ],
+        }
+        let s = setup(g, cfg)?
+        assert s.scenarios.len() == 1 && s.scenarios[0].slug == "leads"
+        assert !s.cup.exclude_low_pokemon
+        assert s.overrides.len() == 2 && s.overrides[1].league == 2500
+        let .Some(set) = s.cup_overrides() else { fail Invalid { reason: "missing override set" } }
+        assert set.pokemon[0].id == "last"
+        let canceled = try run_observed(g, cfg, RunOptions {}, { => true }, { _, _, _ => () })
+        assert canceled.is_err()
+    }
+}
+
+test "ranking lists cull each low score once and preserve the order of the roster" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let cfg = Config {
+            cup: g.cup("custom")?, cp: 1500, ranking_data: .Some([]),
+            all_overall: .Some([Entry { id: "charizard", score: 69.9 }, Entry { id: "venusaur", score: 70.0 }]),
+            species: .Some(["venusaur", "charizard", "unknown", "venusaur"]),
+            exclude_low: .Some(true),
+        }
+        assert std.text.join(pokemon_list(g, cfg)?, " ") == "venusaur"
+        cfg.cup = g.cup("all")?
+        let named = build_lists(g, setup(g, cfg)?, cfg)?
+        assert named.list.len() == 2 && named.targets.len() == 1 && named.targets[0] == 1
+        cfg.auto = true
+        let auto = build_lists(g, setup(g, cfg)?, cfg)?
+        assert auto.list.len() == 2 && auto.targets.len() == 2
+        cfg.auto = false
+        cfg.cup = g.cup("custom")?
+        let team = prepare(g, ["charizard", "charizard", "venusaur"], 1500, 50.0)?
+        let repeated = select_targets(g, setup(g, cfg)?, team.clone(), cfg.all_overall)
+        assert repeated.list.len() == 2 && repeated.targets.len() == 2
+        cfg.cup.filter_targets = true
+        let filtered = select_targets(g, setup(g, cfg)?, move team, cfg.all_overall)
+        assert filtered.list.len() == 2 && filtered.targets.len() == 1 && filtered.targets[0] == 1
+    }
+}
+
+test "custom rankings prefer caller moves and add only missing Mega species" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let cup = g.cup("custom")?
+        let all = rankings(r#"[{"speciesId":"charizard","moveset":["FIRE_SPIN","BLAST_BURN","DRAGON_CLAW"],"moves":{"fastMoves":[{"moveId":"FIRE_SPIN"}],"chargedMoves":[{"moveId":"BLAST_BURN"},{"moveId":"DRAGON_CLAW"}]}}]"#)?
+        let mega = rankings(r#"[{"speciesId":"charizard_mega_y","moveset":["EMBER","FIRE_BLAST","AIR_CUTTER"],"moves":{"fastMoves":[{"moveId":"EMBER"}],"chargedMoves":[{"moveId":"FIRE_BLAST"},{"moveId":"AIR_CUTTER"}]}},{"speciesId":"charizard","moveset":["EMBER","OVERHEAT"]}]"#)?
+        let own = overrides(r#"[{"speciesId":"charizard_mega_y","fastMove":"WING_ATTACK","chargedMoves":["BLAST_BURN","DRAGON_CLAW"]}]"#)?
+        let cfg = custom_config(cup, 10000, .Some(move all), .Some(move mega), own)
+        let entries = cfg.ranking_data.clone() ?? []
+        assert entries.len() == 2 && entries[0].moveset[0] == "FIRE_SPIN"
+        assert entries[1].id == "charizard_mega_y"
+        assert (cfg.all_overall.clone() ?? []).len() == 1
+        let moves = cfg.overrides[0].pokemon
+        assert moves.len() == 3
+        assert (moves[0].fast.clone() ?? "") == "WING_ATTACK"
+        assert (moves[2].fast.clone() ?? "") == "EMBER"
+        assert std.text.join(moves[2].charged.clone() ?? [], " ") == "FIRE_BLAST AIR_CUTTER"
+        cfg.species = .Some(["charizard", "charizard_mega_y"])
+        let team = pokemon(g, cfg)?
+        assert team.len() == 2
+        for p in team {
+            let expected = if g.data.pokemon[p.original].id == "charizard" { "FIRE_SPIN" } else { "WING_ATTACK" }
+            assert std.text.join(moveset(g, p), " ") == "$expected BLAST_BURN DRAGON_CLAW"
+        }
+        let missing = custom_config(cup, 10000, .None, .Some(entries), [])
+        assert missing.ranking_data.is_none()
+    }
+}
+
+test "ranking sources read aliases and require the all file for low score filters" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("data/rankings/mega/overall")?
+            std.sys.write_text("data/rankings/mega/overall/rankings-1500.json", "[]")?
+            let absent = try sources_config(g, "mega", 1500, "data")
+            assert absent.is_err()
+            std.sys.Fs.make_dir_all("data/rankings/mountain/overall")?
+            std.sys.write_text("data/rankings/mountain/overall/rankings-1500.json", "[]")?
+            assert sources_config(g, "mountain", 1500, "data")?.all_overall.is_none()
+            std.sys.write_text("data/rankings/mega/overall/rankings-500.json", "[]")?
+            assert sources_config(g, "mega", 500, "data")?.all_overall.is_none()
+            std.sys.Fs.make_dir_all("data/rankings/all/overall")?
+            std.sys.write_text("data/rankings/all/overall/rankings-1500.json", r#"[{"speciesId":"azumarill","score":60}]"#)?
+            std.sys.Fs.make_dir_all("data/overrides/all")?
+            std.sys.write_text("data/overrides/all/1500.json", "[]")?
+            let cfg = sources_config(g, "mega", 1500, "data")?
+            assert (cfg.all_overall.clone() ?? []).len() == 1
+            assert cfg.overrides.len() == 1 && cfg.overrides[0].cup == "all"
+            let default_cfg = sources_config(g, "all", 1500, "data")?
+            assert default_cfg.overrides.len() == 2
+            assert setup(g, default_cfg)?.overrides.len() == 1
+            assert (default_cfg.ranking_data.clone() ?? []).len() == 1
+            let alias = sources_config(g, "gobattleleague", 1500, "data")?
+            assert alias.cup.name == "gobattleleague" && alias.overrides.len() == 1
+            assert (alias.ranking_data.clone() ?? []).len() == 1
+            assert (try sources_config(g, "unknown", 1500, "data")).is_err()
+            assert (try sources_config(g, "all", 2500, "data")).is_err()
+            std.sys.write_text("data/overrides/all/1500.json", "[")?
+            assert (try sources_config(g, "all", 1500, "data")).is_err()
+        }
+    }
+}
+
+test "auto ranking data retains move usage and maps an absent score to zero" {
+    let rows = [
+        Row {
+            id: "charizard", name: "Charizard", rating: 500,
+            moveset: ["FIRE_SPIN", "BLAST_BURN"], score: std.f64.NAN, has_score: false,
+            moves: MoveUsage {
+                fast: [MoveUse { id: "FIRE_SPIN", uses: .Some(2.5) }],
+                charged: [MoveUse { id: "BLAST_BURN", uses: .None }],
+                extra: [MoveUse { id: "OVERHEAT", uses: .Some(0.0) }],
+            },
+        },
+    ]
+    let data = ranking_data(rows)
+    assert data[0].id == "charizard" && data[0].name == "Charizard"
+    assert data[0].score == 0.0 && data[0].moveset[1] == "BLAST_BURN"
+    assert (data[0].moves.fast[0].uses ?? 0.0) == 2.5
+    assert data[0].moves.charged[0].uses.is_none()
+    assert (data[0].moves.extra[0].uses ?? 1.0) == 0.0
+}
+
+test "custom auto ranking selects moves before all five force scenarios" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let g = load("data/gamemaster.json")?
+        let cup = g.cup("custom")?
+        cup.include = [parse_filter(r#"{"filterType":"id","values":["charizard","venusaur","blastoise"]}"#)?]
+        let opt = RunOptions { matrix: true, workers: 1 }
+        let cfg = custom_auto_config(g, cup, 1500, .None, opt)?
+        assert !cfg.auto && cfg.scenarios.is_none() && cfg.overrides.is_empty()
+        let data = cfg.ranking_data.clone() ?? []
+        assert data.len() == 3
+        for entry in data {
+            assert !entry.moves.fast.is_empty() && !entry.moves.charged.is_empty()
+        }
+        let output = run_pipeline(g, cfg, opt)?
+        assert output.result.scenarios.len() == 5
+        assert output.overall.overall.len() == 3 && output.overall.consistency.len() == 3
+        for scenario in output.result.scenarios {
+            assert scenario.entries.len() == 3 && scenario.matrix.is_some()
+        }
+        for entry in output.overall.overall { assert entry.scores.len() == 6 }
+        // The last scenario with a given slug supplies that category.
+        output.result.scenarios.insert(0, ScenarioResult { slug: "leads", entries: [] })?
+        let repeated = build_overall_from(g, cfg, output.result)?
+        assert std.json.encode(repeated.overall) == std.json.encode(output.overall.overall)
+        cfg.species = .Some([])
+        assert (try run(g, cfg, opt)).is_err()
+    }
+}
