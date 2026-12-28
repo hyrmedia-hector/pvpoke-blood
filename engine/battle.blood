@@ -1,0 +1,190 @@
+namespace pvpoke
+
+pub struct Side {
+    pub fighter: Fighter,
+    pub hp: i64,
+    pub energy: i64 = 0,
+    pub shields: i64 = 0,
+    pub attack: i64 = 0,
+    pub defense: i64 = 0,
+    pub remaining: i64 = 0,
+    meters: [f64; 4] = [-1.0, -1.0, -1.0, -1.0],
+}
+
+pub fn side(p: Fighter, shields: i64, energy: i64) -> Side {
+    Side { fighter: p.clone(), hp: p.stats.hp, shields: std.num.max(0, shields), energy: std.num.clamp(energy, 0, 100) }
+}
+
+pub fn Side.start_hp(mut p: Side, fraction: f64) {
+    p.hp = std.num.max(1, (p.fighter.stats.hp.to_f64() * std.num.clamp(fraction, 0.0, 1.0)).floor().to_i64())
+}
+
+@derive(Copy, std.Json)
+pub struct Event {
+    pub turn: i64,
+    pub actor: u64,
+    pub move_index: u64,
+    pub damage: i64,
+    pub shielded: bool,
+    pub energy: i64,
+}
+
+pub struct Battle {
+    pub sides: [Side; 2],
+    pub turn: i64 = 0,
+    pub observe: bool = false,
+    pub timeline: Vec<Event> = [],
+}
+
+pub fn Battle.done(b: Battle) -> bool {
+    b.sides[0].hp == 0 || b.sides[1].hp == 0 || b.turn >= 480
+}
+
+pub fn Battle.winner(b: Battle) -> Option<u64> {
+    if !b.done() { return .None }
+    let a = rating(b.sides[0], b.sides[1])
+    let d = rating(b.sides[1], b.sides[0])
+    if a == d { return .None }
+    if a > d { .Some(0) } else { .Some(1) }
+}
+
+pub fn rating(a: Side, d: Side) -> i64 {
+    let health = a.hp.to_f64() / a.fighter.stats.hp.to_f64()
+    let lost = (d.fighter.stats.hp - d.hp).to_f64() / d.fighter.stats.hp.to_f64()
+    ((health + lost) * 500.0).floor().to_i64()
+}
+
+pub fn damage(g: Game, a: Side, d: Side, m: Move) -> i64 {
+    if m.method == "percentMaxHP" { return (m.power.to_f64() / 100.0 * d.fighter.stats.hp.to_f64()).floor().to_i64() + 1 }
+    let ai = a.fighter.species
+    let di = d.fighter.species
+    if m.gain > 0 && g.data.pokemon[ai].id == "aegislash_shield" { return 1 }
+    let attack = a.fighter.stats.atk * (stage(a.attack) * if g.data.pokemon[ai].tags.contains("shadow") { 1.2 } else { 1.0 })
+    let defense = d.fighter.stats.def * (stage(d.defense) * if g.data.pokemon[di].tags.contains("shadow") { 0.83333331 } else { 1.0 })
+    let eff = if m.id == "MULTI_ATTACK" {
+        effectiveness(g.data.pokemon[ai].types[0], g.data.pokemon[di].types)
+    } else { effectiveness(m.element, g.data.pokemon[di].types) }
+    let mega = if m.mega && g.data.pokemon[ai].tags.contains("mega") {
+        match a.fighter.mega_level { 2 => 1.100000023841858, 3 => STAB, 4 => BONUS, _ => 1.0 }
+    } else { 1.0 }
+    (m.power.to_f64() * stab(g.data.pokemon[ai], m) * (attack / defense) * eff * mega * 0.5 * BONUS).floor().to_i64() + 1
+}
+
+priv fn change(mut s: Side, buffs: [i64]) {
+    if buffs.len() != 2 { return }
+    s.attack = std.num.clamp(s.attack + buffs[0], -4, 4)
+    s.defense = std.num.clamp(s.defense + buffs[1], -4, 4)
+}
+
+priv fn apply_effect(mut sides: [Side; 2], actor: u64, slot: u64, m: Move) {
+    if m.buffs.is_empty() { return }
+    let chance = std.num.parse_f64(m.chance) ?? 0.0
+    let before = sides[actor].meters[slot]
+    if before < 0.0 { before = if chance == 0.5 { 0.0 } else { chance } }
+    let meter = before + chance
+    sides[actor].meters[slot] = meter
+    if meter.floor() == before.floor() { return }
+    match m.target {
+        "self" => change(mut sides[actor], m.buffs),
+        "opponent" => change(mut sides[1 - actor], m.buffs),
+        "both" => {
+            change(mut sides[actor], m.user)
+            change(mut sides[1 - actor], m.opponent)
+        },
+        _ => {}
+    }
+}
+
+priv fn resolve(g: Game, mut b: Battle, actor: u64, slot: u64, shield: bool) {
+    let other = 1 - actor
+    if slot > 0 && g.data.pokemon[b.sides[actor].fighter.species].id == "aegislash_shield" {
+        transform(g, mut b.sides[actor].fighter, "aegislash_blade")
+    }
+    let p = b.sides[actor].fighter
+    let index = if slot == 0 { p.fast } else { p.charged[slot - 1] }
+    let blocked = slot > 0 && shield && b.sides[other].shields > 0
+    let hit = damage(g, b.sides[actor], b.sides[other], g.data.moves[index])
+    if blocked {
+        b.sides[other].shields -= 1
+        hit = 1
+        if g.data.pokemon[b.sides[other].fighter.species].id == "aegislash_blade" {
+            transform(g, mut b.sides[other].fighter, "aegislash_shield")
+        }
+    } else if slot > 0 && g.data.pokemon[b.sides[other].fighter.species].id == "mimikyu" {
+        hit = 1
+        transform(g, mut b.sides[other].fighter, "mimikyu_busted")
+        change(mut b.sides[other], [0, -1])
+    }
+    b.sides[actor].energy = std.num.min(100, b.sides[actor].energy + g.data.moves[index].gain - g.data.moves[index].energy)
+    b.sides[other].hp = std.num.max(0, b.sides[other].hp - hit)
+    apply_effect(mut b.sides, actor, slot, g.data.moves[index])
+    if slot > 0 { after_charge(g, mut b.sides[actor], g.data.moves[index].id) }
+    if g.data.pokemon[b.sides[other].fighter.species].id == "minior_meteor" && b.sides[other].hp * 2 <= b.sides[other].fighter.stats.hp {
+        transform(g, mut b.sides[other].fighter, "minior_core")
+    }
+    if b.observe {
+        b.timeline.push(Event { turn: b.turn, actor, move_index: index, damage: hit, shielded: blocked, energy: b.sides[actor].energy })
+    }
+    if slot > 0 && !blocked { missile(g, mut b, other) }
+}
+
+// Validate both choices before mutating either side. Fast moves with the same
+// deadline can knock each other out. Charged moves resolve by attack priority.
+pub fn step(g: Game, mut b: Battle, choices: [i64; 2], shields: [bool; 2]) fails { Invalid } {
+    if b.done() { fail Invalid { reason: "battle already finished" } }
+    for i in 0..2u64 {
+        let choice = choices[i]
+        let p = b.sides[i].fighter
+        if choice < -1 || choice > p.count.to_i64() || (choice >= 0 && b.sides[i].remaining > 0) {
+            fail Invalid { reason: "invalid action or cooldown" }
+        }
+        if choice > 0 && g.data.moves[p.charged[choice.to_u64() - 1]].energy > b.sides[i].energy {
+            fail Invalid { reason: "insufficient energy" }
+        }
+    }
+    b.turn += 1
+    let first: u64 = if b.sides[0].fighter.stats.atk >= b.sides[1].fighter.stats.atk { 0 } else { 1 }
+    let charged = choices[0] > 0 || choices[1] > 0
+    let due = [false, false]
+    for i in 0..2u64 {
+        if choices[i] == 0 { b.sides[i].remaining = std.num.max(1, g.data.moves[b.sides[i].fighter.fast].cooldown / 500) }
+        if b.sides[i].remaining > 0 {
+            b.sides[i].remaining -= 1
+            if charged { b.sides[i].remaining = 0 }
+            due[i] = b.sides[i].remaining == 0
+        }
+    }
+    let equal_attack = b.sides[0].fighter.stats.atk == b.sides[1].fighter.stats.atk
+    for i in [first, 1 - first] {
+        if choices[i] > 0 && (equal_attack || b.sides[i].hp > 0) { resolve(g, mut b, i, choices[i].to_u64(), shields[1 - i]) }
+    }
+    for i in [first, 1 - first] {
+        if due[i] && (!charged || b.sides[i].hp > 0) { resolve(g, mut b, i, 0, false) }
+    }
+    if charged && !b.done() { b.turn += 1 }
+}
+
+pub fn simulate(g: Game, mut b: Battle) fails { Invalid } {
+    while !b.done() {
+        let a = decide(g, b.sides[0], b.sides[1])
+        let d = decide(g, b.sides[1], b.sides[0])
+        let left = should_shield(g, b.sides[1], b.sides[0], d)
+        let right = should_shield(g, b.sides[0], b.sides[1], a)
+        step(g, mut b, [a, d], [left, right])?
+    }
+}
+
+test "the default battle ends with Air Cutter on turn 16" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = fighter(g, "venusaur", 1500, 50.0, false)?
+        let d = fighter(g, "charizard", 1500, 50.0, false)?
+        let b = Battle { sides: [side(a, 0, 0), side(d, 0, 0)], observe: true }
+        simulate(g, mut b)?
+        assert b.sides[0].hp == 0
+        assert b.sides[1].hp == 89
+        assert b.timeline.len() == 13
+        assert b.timeline[12].turn == 16
+        assert g.data.moves[b.timeline[12].move_index].id == "AIR_CUTTER"
+    }
+}

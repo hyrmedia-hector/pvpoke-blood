@@ -1,0 +1,6 @@
+Package {
+    name: "pvpoke"
+    version: "0.1.0-experimental"
+    caps: []
+    test_caps: [.Fs, .Stdio, .Env]
+}

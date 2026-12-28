@@ -1,0 +1,96 @@
+namespace pvpoke
+
+test "raw CP, minimum HP, half levels, and unaffordable IVs" {
+    let fish = Base { atk: 29.0, def: 85.0, hp: 85.0 }
+    let zero = Ivs { atk: 0, def: 0, hp: 0 }
+    assert cp_at(fish, zero, cpm(1.0)?) == 2
+    assert stats_at(fish, zero, 1.0)?.hp == 10
+    assert highest_level(fish, zero, 1, 1.0, 50.0).is_none()
+    assert (try cpm(20.25)).is_err()
+    assert (try cpm(55.5)).is_err()
+}
+
+test "keep float32 type factors in double precision" {
+    assert effectiveness("ghost", ["normal", "none"]) == 0.390625
+    assert effectiveness("fire", ["grass", "water"]) == 1.0000000149011612
+    assert effectiveness("rock", ["fire", "flying"]) == SUPER * SUPER
+    assert stage(-4) == 0.5 && stage(4) == 2.0
+}
+
+test "invalid moves do not partially commit a turn or a moveset" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = fighter(g, "venusaur", 1500, 50.0, false)?
+        let first = a.fast
+        assert (try select_moveset(g, mut a, ["VINE_WHIP", "UNKNOWN"])).is_err()
+        assert a.fast == first
+        let b = Battle { sides: [side(a, 0, 0), side(a, 0, 0)] }
+        assert (try step(g, mut b, [0, 1], [false, false])).is_err()
+        assert b.turn == 0 && b.sides[0].remaining == 0
+        b.sides[0].start_hp(0.0)
+        assert b.sides[0].hp == 1
+    }
+}
+
+test "a charged attack breaks disguise only after shields" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = fighter(g, "melmetal", 1500, 50.0, false)?
+        select_moveset(g, mut a, ["THUNDER_SHOCK", "DOUBLE_IRON_BASH"])?
+        let d = fighter(g, "mimikyu", 1500, 50.0, false)?
+        let b = Battle { sides: [side(a, 0, 100), side(d, 1, 0)] }
+        step(g, mut b, [1, -1], [false, true])?
+        assert b.sides[1].fighter.species == d.species
+        assert b.sides[1].shields == 0
+        step(g, mut b, [1, -1], [false, false])?
+        assert b.sides[1].fighter.species == g.find("mimikyu_busted")?
+        assert b.sides[1].hp == d.stats.hp - 2
+        assert b.sides[1].defense == -1
+    }
+}
+
+test "equal attack keeps both charged moves valid" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "charizard", 1500, 50.0, false)?
+        let b = Battle { sides: [side(p, 0, 100), side(p, 0, 100)] }
+        b.sides[0].hp = 1
+        b.sides[1].hp = 1
+        step(g, mut b, [1, 1], [false, false])?
+        assert b.done() && b.winner().is_none()
+        assert b.sides[0].hp == 0 && b.sides[1].hp == 0
+    }
+}
+
+test "read text dex values and reject invalid fast moves" {
+    let text = r#"{"pokemon":[{"speciesId":"test","speciesName":"Test","dex":"123","types":["water","none"],"baseStats":{"atk":99,"def":90,"hp":87},"fastMoves":["TEST"],"chargedMoves":[]}],"moves":[{"moveId":"TEST","type":"water","power":5,"energyGain":8,"energy":0,"cooldown":1000}]}"#
+    let g = parse("\u{feff}$text")?
+    assert g.data.pokemon[0].dex() == 123
+    let zero_cooldown: Option<Game> = try parse(text.replace("1000", "0"))
+    assert zero_cooldown.is_none()
+    let unknown_move: Option<Game> = try parse(text.replace("[\"TEST\"]", "[\"MISSING\"]"))
+    assert unknown_move.is_none()
+    assert (try trim_rankings(r#"[{"speciesId":"test"}]"#)).is_err()
+}
+
+test "a scenario with no second side is invalid" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "medicham", 1500, 50.0, true)?
+        let bad = Scenario { slug: "bad", shields: [1], energy: [0, 0] }
+        assert (try matchup(g, p, p, bad)).is_err()
+        let rules = Cup { name: "test", rules: r#"{"unknown":42}"# }
+        let bad_rules: Option<Rules> = try team_rules(rules)
+        assert bad_rules.is_none()
+    }
+}
+
+test "legacy restricted picks also cover shadow variants" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let cup = std.json.decode<Cup>(r#"{"name":"custom","restrictedPokemon":["venusaur","blastoise"],"restrictedPicks":1}"#)?
+        let rules = team_rules(cup)?
+        let result = violation(g, rules, ["venusaur_shadow", "blastoise"], 3)?
+        assert (result ?? "") == "restrictedPickLimitReached"
+    }
+}

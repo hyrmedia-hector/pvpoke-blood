@@ -1,0 +1,222 @@
+namespace pvpoke
+
+priv fn turns(m: Move) -> i64 { std.num.max(1, m.cooldown / 500) }
+
+priv fn debuffs(m: Move) -> bool {
+    m.target == "self" && m.buffs.len() == 2 && (m.buffs[0] < 0 || m.buffs[1] < 0)
+        && m.id != "DRAGON_ASCENT" && (std.num.parse_f64(m.chance) ?? 0.0) >= 0.5
+}
+
+priv fn boosts(m: Move) -> bool {
+    m.chance == "1" && m.buffs.len() == 2 && (m.target == "opponent" || m.buffs[0] > 0 || m.buffs[1] > 0)
+}
+
+priv fn preferred(g: Game, a: Side, d: Side, first: u64) -> u64 {
+    let p = a.fighter
+    let pick = first
+    for i in 0..p.count {
+        if i == pick { continue }
+        let m = p.charged[i]
+        let old = p.charged[pick]
+        let delta = g.data.moves[m].energy - g.data.moves[old].energy
+        if delta > 10 || debuffs(g.data.moves[m]) { continue }
+        let hit = damage(g, a, d, g.data.moves[m])
+        let previous = damage(g, a, d, g.data.moves[old])
+        let improvement = hit.to_f64() / g.data.moves[m].energy.to_f64() - previous.to_f64() / g.data.moves[old].energy.to_f64()
+        if (delta == 0 && (hit > previous || !g.data.moves[m].buffs.is_empty())) ||
+            (boosts(g.data.moves[m]) && (delta <= 5 || improvement > -0.3)) ||
+            (debuffs(g.data.moves[old]) && (g.data.moves[old].buffs[0] < 0 || g.data.moves[old].energy > 50)) {
+            pick = i
+        }
+    }
+    pick
+}
+
+// Simulate the opposing actions that can land before the next decision.
+priv fn survival(g: Game, a: Side, d: Side, hp: i64, energy: i64, shields: i64, time: i64, horizon: i64, fast_hit: i64) -> i64 {
+    if hp <= 0 { return time }
+    let fast = d.fighter.fast
+    let duration = turns(g.data.moves[fast])
+    if time > horizon { return if hp <= fast_hit { time + duration } else { 1000 } }
+    let earliest = survival(g, a, d, hp - fast_hit, energy + g.data.moves[fast].gain, shields, time + duration, horizon, fast_hit)
+    for i in 0..d.fighter.count {
+        let m = d.fighter.charged[i]
+        let cost = g.data.moves[m].energy
+        if cost > energy { continue }
+        let hit = if shields > 0 { 1 } else { damage(g, d, a, g.data.moves[m]) }
+        if hp <= hit {
+            let priority = a.fighter.stats.atk > d.fighter.stats.atk && duration % turns(g.data.moves[a.fighter.fast]) == 0
+            return time + if priority { 1 } else { 0 }
+        }
+        let next = survival(g, a, d, hp - hit, energy - cost, std.num.max(0, shields - 1), time + 1, horizon, fast_hit)
+        earliest = std.num.min(earliest, next)
+    }
+    earliest
+}
+
+priv fn time_left(g: Game, a: Side, d: Side, incoming: i64) -> i64 {
+    let own = turns(g.data.moves[a.fighter.fast])
+    let opp = turns(g.data.moves[d.fighter.fast])
+    let horizon = own + if a.fighter.stats.atk < d.fighter.stats.atk { 1 } else { 0 }
+    let hp = if d.remaining > 0 { a.hp - incoming } else { a.hp }
+    let energy = if d.remaining > 0 { d.energy + g.data.moves[d.fighter.fast].gain } else { d.energy }
+    let ttl = survival(g, a, d, hp, energy, a.shields, d.remaining, horizon, incoming)
+    if a.hp <= incoming * 2 && opp == 1 { ttl -= 1 }
+    if a.hp <= incoming && d.hp > damage(g, a, d, g.data.moves[a.fighter.fast]) {
+        if d.remaining > 0 && opp > 1 { return d.remaining - 1 }
+        if d.remaining == 0 && opp <= own + 1 { ttl -= 1 }
+    }
+    ttl
+}
+
+priv fn wait_for_timing(g: Game, a: Side, d: Side, ttl: i64, cheapest: i64, incoming: i64) -> bool {
+    let fast = a.fighter.fast
+    let own = turns(g.data.moves[fast])
+    let opp = turns(g.data.moves[d.fighter.fast])
+    if own % opp == 0 || a.energy + g.data.moves[fast].gain > 100 { return false }
+    let target: i64 = if own >= 4 || (own >= 3 && opp == 5) || (own == 2 && opp == 4) { 2 } else { 1 }
+    if d.remaining > 0 && d.remaining <= target { return false }
+    let planned = own + a.energy / cheapest + if a.fighter.stats.atk < d.fighter.stats.atk { 1 } else { 0 }
+    ttl >= planned && a.hp > incoming * std.num.max(1, (own + 1) / opp)
+}
+
+@derive(Copy)
+priv struct Plan {
+    time: i64,
+    first: i64,
+    damage: i64,
+}
+
+// Branch at charged moves. Each branch includes the minimum number of fast
+// moves needed to pay for it. A fast-only finish bounds the remaining search.
+priv fn finish(g: Game, a: Side, d: Side, depth: i64, bound: i64, mut remaining: i64) -> Plan {
+    let f = a.fighter.fast
+    let gain = g.data.moves[f].gain
+    let duration = turns(g.data.moves[f])
+    let quick = damage(g, a, d, g.data.moves[f])
+    let farm = ((d.hp + quick - 1) / quick) * duration
+    let best = Plan { time: std.num.min(bound, farm), first: 0, damage: 0 }
+    if depth == 0 || remaining == 0 { return best }
+    remaining -= 1
+    for i in 0..a.fighter.count {
+        let index = a.fighter.charged[i]
+        let cost = g.data.moves[index].energy
+        let n = std.num.max(0, (cost - a.energy + gain - 1) / gain)
+        let time = n * duration + 1
+        if time > best.time || time > bound { continue }
+        let hit = damage(g, a, d, g.data.moves[index])
+        let left = d.hp - n * quick - if d.shields > 0 { 1 } else { hit }
+        let plan = Plan { time, first: i.to_i64() + 1, damage: hit }
+        if left > 0 {
+            if time >= best.time { continue }
+            let next = a.clone()
+            let target = d.clone()
+            next.energy = std.num.min(100, a.energy + n * gain) - cost
+            target.hp = left
+            target.shields = std.num.max(0, d.shields - 1)
+            if g.data.moves[index].chance == "1" {
+                if g.data.moves[index].target == "self" { change(mut next, g.data.moves[index].buffs) }
+                if g.data.moves[index].target == "opponent" { change(mut target, g.data.moves[index].buffs) }
+            }
+            let tail = finish(g, next, target, depth - 1, best.time - time, mut remaining)
+            plan.time += tail.time
+            if d.shields == 0 && tail.damage > hit && !debuffs(g.data.moves[index]) {
+                plan.first = tail.first
+                plan.damage = tail.damage
+            }
+        }
+        if plan.time < best.time { best = plan }
+    }
+    best
+}
+
+priv fn should_shield(g: Game, a: Side, d: Side, choice: i64) -> bool {
+    if choice <= 0 || d.shields == 0 { return false }
+    let m = g.data.moves[a.fighter.charged[choice.to_u64() - 1]]
+    let hit = damage(g, a, d, m)
+    let defender = g.data.pokemon[d.fighter.species].id
+    if defender == "aegislash_shield" && hit * 2 < d.hp { return false }
+    if defender.starts_with("cramorant_") && hit * 22 < d.hp * 10 { return false }
+    if g.data.pokemon[a.fighter.original].id == "cramorant" && hit * 100 < d.hp * 33 { return false }
+    if m.buffs.len() < 2 || !((m.target == "self" && m.buffs[0] > 0) || (m.target == "opponent" && m.buffs[1] < 0)) {
+        return true
+    }
+    let user = a.clone()
+    let target = d.clone()
+    if m.buffs[0] > 0 { change(mut user, m.buffs) } else { change(mut target, m.buffs) }
+    let f = a.fighter.fast
+    let quick = damage(g, user, target, g.data.moves[f])
+    let count = ((m.energy - std.num.max(0, a.energy - m.energy)).to_f64() / g.data.moves[f].gain.to_f64()).ceil().to_i64() + 1
+    let cycle = (count * quick + 1) * d.shields
+    for i in 0..a.fighter.count {
+        let threat = damage(g, a, d, g.data.moves[a.fighter.charged[i]])
+        if threat >= d.hp - cycle || (threat * 14 >= d.hp * 10 && quick * 2 > turns(g.data.moves[f]) * 3) { return true }
+    }
+    false
+}
+
+pub fn decide(g: Game, a: Side, d: Side) -> i64 {
+    if a.remaining > 0 { return -1 }
+    let p = a.fighter
+    let cheap: u64 = 0
+    for i in 0..p.count {
+        if g.data.moves[p.charged[i]].energy < g.data.moves[p.charged[cheap]].energy { cheap = i }
+    }
+    if p.count == 0 || a.energy < g.data.moves[p.charged[cheap]].energy { return 0 }
+    let active = preferred(g, a, d, cheap)
+    let bait = active.to_i64() + 1
+    let bait_cost = g.data.moves[p.charged[active]].energy
+    let quick = damage(g, a, d, g.data.moves[p.fast])
+    let incoming = damage(g, d, a, g.data.moves[d.fighter.fast])
+    let ttl = time_left(g, a, d, incoming)
+    let duration = turns(g.data.moves[p.fast])
+    let urgent = ttl < duration || (ttl == duration && (p.stats.atk < d.fighter.stats.atk || a.hp <= incoming))
+    let best = active
+    let efficiency = damage(g, a, d, g.data.moves[p.charged[active]]).to_f64() / bait_cost.to_f64()
+    let strongest: i64 = 0
+    let ready = bait
+    for i in 0..p.count {
+        let m = p.charged[i]
+        let hit = damage(g, a, d, g.data.moves[m])
+        let energy = g.data.moves[m].energy
+        let ratio = hit.to_f64() / energy.to_f64()
+        if ratio - efficiency > 0.3 || (ratio - efficiency > 0.03 && !boosts(g.data.moves[p.charged[best]]) && g.data.moves[m].id != "SUPER_POWER") {
+            efficiency = ratio
+            best = i
+        }
+        if energy <= a.energy {
+            let total = if a.energy >= 2 * energy && p.stats.atk > d.fighter.stats.atk { hit * 2 } else { hit }
+            if total > strongest { strongest = total; ready = i.to_i64() + 1 }
+        }
+    }
+    if urgent { return ready }
+    if d.shields == 0 && quick < d.hp && a.energy >= bait_cost && !debuffs(g.data.moves[p.charged[active]]) &&
+        damage(g, a, d, g.data.moves[p.charged[active]]) >= d.hp { return bait }
+    if g.data.pokemon[d.fighter.species].id == "mimikyu" && d.shields == 0 { return cheap.to_i64() + 1 }
+    if (g.data.pokemon[p.species].id == "minior_meteor" || g.data.pokemon[d.fighter.species].id == "minior_meteor") &&
+        a.energy + g.data.moves[p.fast].gain <= 100 && ttl > duration { return 0 }
+    if (d.shields > 0 || strongest < d.hp) && wait_for_timing(g, a, d, ttl, bait_cost, incoming) { return 0 }
+    if g.data.pokemon[p.species].id == "aegislash_shield" && a.energy < 97 { return 0 }
+    let chosen = p.charged[best]
+    let needed = g.data.moves[chosen].energy
+    let gain = g.data.moves[p.fast].gain
+    let cycle = damage(g, a, d, g.data.moves[chosen]) + quick * ((needed + gain - 1) / gain)
+    if d.hp > 2 * cycle {
+        if d.shields > 0 { return if a.energy >= bait_cost { bait } else { 0 } }
+        if a.energy < needed { return 0 }
+        return best.to_i64() + 1
+    }
+    let budget: i64 = 500
+    let plan = finish(g, a, d, 7, 1000, mut budget)
+    if plan.first == 0 { return 0 }
+    let index = p.charged[(plan.first - 1).to_u64()]
+    if d.shields > 0 {
+        if a.energy < needed && efficiency > damage(g, a, d, g.data.moves[index]).to_f64() / g.data.moves[index].energy.to_f64() { return 0 }
+        if !debuffs(g.data.moves[p.charged[active]]) { return if a.energy >= bait_cost { bait } else { 0 } }
+    }
+    if g.data.moves[index].energy > a.energy { return 0 }
+    let price = g.data.moves[index].energy
+    if debuffs(g.data.moves[index]) && a.energy < (100 / price) * price && (d.shields > 0 || damage(g, a, d, g.data.moves[index]) < d.hp) &&
+        (a.hp > incoming * 2 || turns(g.data.moves[d.fighter.fast]) - duration > 1) { return 0 }
+    plan.first
+}

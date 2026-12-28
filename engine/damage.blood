@@ -1,0 +1,92 @@
+namespace pvpoke
+
+// PvPoke multiplies the float32 constants in double precision.
+pub const STAB: f64 = 1.2000000476837158
+pub const BONUS: f64 = 1.2999999523162842
+pub const SUPER: f64 = 1.600000023841858
+
+priv fn against(attack: str, defender: str) -> f64 {
+    match defender {
+        "bug" => {
+            if attack == "fighting" || attack == "ground" || attack == "grass" { return 0.625 }
+            if attack == "flying" || attack == "rock" || attack == "fire" { return SUPER }
+        },
+        "dark" => {
+            if attack == "psychic" { return 0.390625 }
+            if attack == "ghost" || attack == "dark" { return 0.625 }
+            if attack == "fighting" || attack == "fairy" || attack == "bug" { return SUPER }
+        },
+        "dragon" => {
+            if attack == "fire" || attack == "water" || attack == "grass" || attack == "electric" { return 0.625 }
+            if attack == "dragon" || attack == "ice" || attack == "fairy" { return SUPER }
+        },
+        "electric" => {
+            if attack == "flying" || attack == "steel" || attack == "electric" { return 0.625 }
+            if attack == "ground" { return SUPER }
+        },
+        "fairy" => {
+            if attack == "dragon" { return 0.390625 }
+            if attack == "fighting" || attack == "bug" || attack == "dark" { return 0.625 }
+            if attack == "poison" || attack == "steel" { return SUPER }
+        },
+        "fighting" => {
+            if attack == "rock" || attack == "bug" || attack == "dark" { return 0.625 }
+            if attack == "flying" || attack == "psychic" || attack == "fairy" { return SUPER }
+        },
+        "fire" => {
+            if attack == "bug" || attack == "steel" || attack == "fire" || attack == "grass" || attack == "ice" || attack == "fairy" { return 0.625 }
+            if attack == "ground" || attack == "rock" || attack == "water" { return SUPER }
+        },
+        "flying" => {
+            if attack == "ground" { return 0.390625 }
+            if attack == "fighting" || attack == "bug" || attack == "grass" { return 0.625 }
+            if attack == "rock" || attack == "electric" || attack == "ice" { return SUPER }
+        },
+        "ghost" => {
+            if attack == "normal" || attack == "fighting" { return 0.390625 }
+            if attack == "poison" || attack == "bug" { return 0.625 }
+            if attack == "ghost" || attack == "dark" { return SUPER }
+        },
+        "grass" => {
+            if attack == "ground" || attack == "water" || attack == "grass" || attack == "electric" { return 0.625 }
+            if attack == "flying" || attack == "poison" || attack == "bug" || attack == "fire" || attack == "ice" { return SUPER }
+        },
+        "ground" => {
+            if attack == "electric" { return 0.390625 }
+            if attack == "poison" || attack == "rock" { return 0.625 }
+            if attack == "water" || attack == "grass" || attack == "ice" { return SUPER }
+        },
+        "ice" => {
+            if attack == "ice" { return 0.625 }
+            if attack == "fighting" || attack == "fire" || attack == "steel" || attack == "rock" { return SUPER }
+        },
+        "normal" => {
+            if attack == "ghost" { return 0.390625 }
+            if attack == "fighting" { return SUPER }
+        },
+        "poison" => {
+            if attack == "fighting" || attack == "poison" || attack == "bug" || attack == "fairy" || attack == "grass" { return 0.625 }
+            if attack == "ground" || attack == "psychic" { return SUPER }
+        },
+        "psychic" => {
+            if attack == "fighting" || attack == "psychic" { return 0.625 }
+            if attack == "bug" || attack == "ghost" || attack == "dark" { return SUPER }
+        },
+        "rock" => {
+            if attack == "normal" || attack == "flying" || attack == "poison" || attack == "fire" { return 0.625 }
+            if attack == "fighting" || attack == "ground" || attack == "steel" || attack == "water" || attack == "grass" { return SUPER }
+        },
+        "water" => {
+            if attack == "steel" || attack == "fire" || attack == "water" || attack == "ice" { return 0.625 }
+            if attack == "grass" || attack == "electric" { return SUPER }
+        },
+        _ => {}
+    }
+    1.0
+}
+
+pub fn effectiveness(attack: str, types: [str]) -> f64 {
+    let result = 1.0
+    for t in types { result *= against(attack, t) }
+    result
+}

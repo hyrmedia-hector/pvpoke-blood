@@ -1,0 +1,108 @@
+namespace pvpoke
+
+pub fn ranking_path(cup: Cup, category: str, cp: i64) -> str {
+    let name = if cup.alias.is_empty() { cup.name.clone() } else { cup.alias.clone() }
+    "rankings/$name/$category/rankings-$cp.json"
+}
+
+pub fn override_path(cup: str, cp: i64) -> str { "overrides/$cup/$cp.json" }
+
+@derive(std.Json)
+pub struct MoveId { @std.Json(rename: "moveId") pub id: str }
+
+@derive(std.Json)
+pub struct MoveLists {
+    @std.Json(rename: "fastMoves", omit_empty) pub fast: Vec<MoveId> = [],
+    @std.Json(rename: "chargedMoves", omit_empty) pub charged: Vec<MoveId> = [],
+    @std.Json(rename: "extraChargedMoves", omit_empty) pub extra: Vec<MoveId> = [],
+}
+
+@derive(std.Json)
+pub struct Entry {
+    @std.Json(rename: "speciesId") pub id: str,
+    @std.Json(raw: true) pub score: str,
+    @std.Json(raw: true) pub moveset: str = "[]",
+    pub moves: MoveLists = MoveLists {},
+}
+
+pub fn rankings(text: str) -> Vec<Entry> fails { std.json.Bad } {
+    std.json.decode<Vec<Entry>>(without_bom(text))?
+}
+
+pub fn trim_rankings(text: str) -> str fails { std.json.Bad } {
+    let entries = rankings(text)?
+    for e in mut entries {
+        e.moves.fast.truncate(1)
+        e.moves.charged.truncate(2)
+        e.moves.extra.truncate(1)
+    }
+    std.json.encode(entries)
+}
+
+pub fn selected(entry: Entry) -> Vec<str> fails { Invalid } {
+    let ids = std.json.decode<Vec<str>>(entry.moveset) ?? []
+    if ids.is_empty() {
+        if entry.moves.fast.is_empty() { fail Invalid { reason: "missing fast move for ${entry.id}" } }
+        ids.push(entry.moves.fast[0].id.clone())
+        for i in 0..std.num.min(2, entry.moves.charged.len()) { ids.push(entry.moves.charged[i].id.clone()) }
+        if !entry.moves.extra.is_empty() { ids.push(entry.moves.extra[0].id.clone()) }
+    }
+    ids.filter { id => id != "none" }
+}
+
+@derive(std.Json)
+pub struct Override {
+    @std.Json(rename: "speciesId") pub id: str,
+    @std.Json(raw: true, rename: "fastMove") pub fast: str = "null",
+    @std.Json(rename: "chargedMoves") pub charged: Option<Vec<str>> = .None,
+    @std.Json(rename: "extraChargedMoves") pub extra: Vec<str> = [],
+    pub weight: f64 = 1.0,
+}
+
+pub fn apply_override(g: Game, mut p: Fighter, entry: Override) fails { Invalid } {
+    let ids = moveset(g, p)
+    if entry.fast != "null" {
+        let names = std.json.decode<Vec<str>>(entry.fast) ?? []
+        ids[0] = if names.is_empty() { std.json.decode<str>(entry.fast) ?? fail Invalid { reason: "bad fast move" } }
+            else { names[0].clone() }
+    }
+    if entry.charged is .Some(moves) {
+        ids.truncate(1)
+        for id in moves { if id != "none" { ids.push(id.clone()) } }
+    }
+    if !entry.extra.is_empty() {
+        ids.truncate(3)
+        if entry.extra[0] != "none" { ids.push(entry.extra[0].clone()) }
+    }
+    select_moveset(g, mut p, ids)?
+    p.weight = entry.weight
+}
+
+pub fn prepare_ranked(g: Game, ids: [str], cp: i64, cap: f64, entries: [Entry], overrides: [Override]) -> Vec<Fighter> fails { Invalid } {
+    let index: Map<str, u64> = Map.new()
+    for i in 0..entries.len() {
+        if !index.contains(entries[i].id) { index.insert(entries[i].id.clone(), i) }
+    }
+    let team: Vec<Fighter> = []
+    for id in ids {
+        let p = fighter(g, id, cp, cap, !index.contains(id))?
+        if index.lookup(id) is .Some(i) { select_moveset(g, mut p, selected(entries[i])?)? }
+        for entry in overrides {
+            if entry.id == id { apply_override(g, mut p, entry)?; break }
+        }
+        team.push(p)
+    }
+    move team
+}
+
+test "trim rankings and apply a move override" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let input = r#" [{"speciesId":"charizard","score":91,"moves":{"fastMoves":[{"moveId":"EMBER","uses":80},{"moveId":"AIR_SLASH","uses":20}],"chargedMoves":[{"moveId":"BLAST_BURN"}]}}]"#
+        let text = trim_rankings(input)?
+        assert !text.contains("uses") && !text.contains("AIR_SLASH")
+        let overrides = std.json.decode<Vec<Override>>(r#"[{"speciesId":"charizard","fastMove":["FIRE_SPIN"]}]"#)?
+        let team = prepare_ranked(g, ["charizard"], 1500, 50.0, rankings(text)?, overrides)?
+        assert std.text.join(moveset(g, team[0]), " ") == "FIRE_SPIN BLAST_BURN"
+    }
+}

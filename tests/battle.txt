@@ -1,0 +1,4 @@
+Loaded 1755 species and 363 moves
+Charizard won with 89 HP
+closers #1 Charizard (591)
+closers #2 Venusaur (408)

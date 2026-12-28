@@ -1,0 +1,106 @@
+namespace pvpoke
+
+pub fn Game.cup(g: Game, name: str) -> Cup fails { Invalid } {
+    for c in g.data.cups {
+        if c.name == name { return c.clone() }
+    }
+    fail Invalid { reason: "unknown cup $name" }
+}
+
+pub fn evolution(s: Species) -> i64 {
+    if !s.family.evolutions.is_empty() { return if s.family.parent.is_empty() { 1 } else { 2 } }
+    if s.family.parent.is_empty() { 0 } else { 3 }
+}
+
+pub fn charged_pool(s: Species, cp: i64) -> Vec<str> {
+    let ids = s.charged.clone()
+    if ids.is_empty() { ids.push("STRUGGLE") }
+    if s.tags.contains("shadoweligible") && s.level25 > 0 && s.level25 <= cp { ids.push("RETURN") }
+    if s.tags.contains("shadow") { ids.push("FRUSTRATION") }
+    ids.sort()
+    move ids
+}
+
+priv fn hits(g: Game, s: Species, f: Filter, cp: i64, forms: bool) -> i64 {
+    let numbers = std.json.decode<Vec<i64>>(f.values) ?? []
+    match f.kind {
+        "dex" => {
+            for i in 0..(numbers.len() / 2) {
+                if s.dex() >= numbers[2 * i] && s.dex() <= numbers[2 * i + 1] { return 1 }
+            }
+        },
+        "cost" => { if numbers.contains(std.num.parse_i64(s.cost) ?? -1) { return 1 } },
+        "distance" => { if numbers.contains(s.distance) { return 1 } },
+        "evolution" => { if numbers.contains(evolution(s)) { return 1 } },
+        _ => {}
+    }
+    let values = std.json.decode<Vec<str>>(f.values) ?? []
+    let n: i64 = 0
+    for value in values {
+        match f.kind {
+            "type" => { if s.types.contains(value) { return 1 } },
+            "tag" => { if s.tags.contains(value) { n += 1 } },
+            "id" => {
+                if s.id == value || (forms && s.id.replace("_shadow", "").replace("_xs", "") == value) { return 1 }
+            },
+            "move" => { if s.fast.contains(value) || charged_pool(s, cp).contains(value) { n += 1 } },
+            "moveType" => {
+                let ids = charged_pool(s, cp)
+                for id in s.fast { ids.push(id.clone()) }
+                for id in ids {
+                    if g.moves.lookup(id) is .Some(i) {
+                        if g.data.moves[i].element == value { n += 1; break }
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+    n
+}
+
+priv fn passes(g: Game, s: Species, cup: Cup, cp: i64) -> bool {
+    let required = cup.include.len().to_i64()
+    let count: i64 = 0
+    for f in cup.include {
+        if !f.leagues.is_empty() && !f.leagues.contains(cp) { required -= 1; continue }
+        let matches = hits(g, s, f, cp, f.shadows)
+        if f.kind == "id" {
+            if matches > 0 { return true }
+            if cup.include.len() > 1 { required -= 1 }
+        }
+        count += matches
+    }
+    if count < required { return false }
+    for f in cup.exclude {
+        if !f.leagues.is_empty() && !f.leagues.contains(cp) { continue }
+        if hits(g, s, f, cp, true) > 0 { return false }
+    }
+    true
+}
+
+pub fn exclusions(g: Game, s: Species, cup: Cup, cp: i64) -> Vec<str> fails { Invalid } {
+    let reasons: Vec<str> = []
+    if !s.released { reasons.push("Unreleased") }
+    if cp < 2500 && g.data.banned.contains(s.id) { reasons.push("LeagueBan") }
+    if (s.tags.contains("duplicateeuic") && cup.name != "euic2027") ||
+       (s.tags.contains("duplicate1500") && !(cp == 1500 && (cup.name == "all" || cup.name == "retro"))) {
+        reasons.push("Duplicate")
+    }
+    let stats = initialize(s, cp, cup.cap)?
+    let minimum = match cp { 500 => 0.0, 1500 => 1370.0, 2500 => 2800.0, _ => 4900.0 }
+    if !cup.low && !s.tags.contains("mega") && !s.tags.contains("include$cp") && stats.product() / 1000.0 < minimum {
+        reasons.push("StatProduct")
+    }
+    if cp == 500 && s.tags.contains("shadow") && stats.level < 8.0 { reasons.push("ShadowLevel") }
+    if !passes(g, s, cup, cp) { reasons.push("Filters") }
+    move reasons
+}
+
+pub fn roster(g: Game, cup: Cup, cp: i64) -> Vec<str> fails { Invalid } {
+    let ids: Vec<str> = []
+    for s in g.data.pokemon {
+        if exclusions(g, s, cup, cp)?.is_empty() { ids.push(s.id.clone()) }
+    }
+    move ids
+}

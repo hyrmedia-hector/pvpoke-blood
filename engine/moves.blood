@@ -1,0 +1,154 @@
+namespace pvpoke
+
+pub struct Fighter {
+    pub species: u64,
+    pub original: u64,
+    pub limit: i64,
+    pub stats: Stats,
+    pub fast: u64,
+    pub charged: [u64; 3],
+    pub count: u64,
+    pub mega_level: i64 = 1,
+    pub weight: f64 = 1.0,
+}
+
+pub fn select_moveset(g: Game, mut p: Fighter, ids: [str]) fails { Invalid } {
+    if ids.is_empty() || ids.len() > 4 { fail Invalid { reason: "expected one fast move and up to three charged moves" } }
+    let fast = g.move_index(ids[0])?
+    if g.data.moves[fast].gain <= 0 { fail Invalid { reason: "first move must gain energy" } }
+    let slots: [u64; 3] = [0, 0, 0]
+    for i in 1..ids.len() {
+        let m = g.move_index(ids[i])?
+        if g.data.moves[m].energy <= 0 { fail Invalid { reason: "charged move must cost energy" } }
+        slots[i - 1] = m
+    }
+    p.fast = fast
+    p.charged = slots
+    p.count = ids.len() - 1
+}
+
+pub fn fighter(g: Game, id: str, cp: i64, cap: f64, auto_select: bool) -> Fighter fails { Invalid } {
+    let index = g.find(id)?
+    let s = g.data.pokemon[index]
+    let fast = s.fast.clone()
+    if fast.is_empty() { fast.push("SPLASH") }
+    fast.sort()
+    let charged = charged_pool(s, cp)
+    let ids: Vec<str> = []
+    if auto_select {
+        ids = recommended(g, s, fast, charged)?
+    } else {
+        ids.push(fast[0].clone())
+        for i in 0..std.num.min(2, charged.len()) { ids.push(charged[i].clone()) }
+    }
+    if !s.extra.is_empty() && g.data.moves[g.move_index(s.extra[0])?].energy > 0 { ids.push(s.extra[0].clone()) }
+    let p = Fighter { species: index, original: index, limit: cp, mega_level: if s.tags.contains("supermega") { 4 } else { 3 }, stats: initialize(s, cp, cap)?, fast: 0, charged: [0, 0, 0], count: 0 }
+    select_moveset(g, mut p, ids)?
+    if id == "minior_core" { transform(g, mut p, "minior_meteor") }
+    p
+}
+
+pub fn moveset(g: Game, p: Fighter) -> Vec<str> {
+    let ids: Vec<str> = [g.data.moves[p.fast].id.clone()]
+    for i in 0..p.count { ids.push(g.data.moves[p.charged[i]].id.clone()) }
+    move ids
+}
+
+pub fn stage(n: i64) -> f64 {
+    if n > 0 { (4.0 + n.to_f64()) / 4.0 } else { 4.0 / (4.0 - n.to_f64()) }
+}
+
+priv fn stab(s: Species, m: Move) -> f64 {
+    if m.id == "MULTI_ATTACK" || s.types.contains(m.element) { STAB } else { 1.0 }
+}
+
+priv fn neutral(s: Species, m: Move) -> f64 { (m.power.to_f64() * stab(s, m)).floor() }
+
+priv fn buff_weight(m: Move) -> f64 {
+    let weight = 1.0
+    for i in 0..m.buffs.len() {
+        if m.target == "opponent" { weight /= stage(m.buffs[i]) }
+        if m.target == "self" && !(i == 1 && m.buffs[i] < 0) { weight *= stage(m.buffs[i]) }
+    }
+    1.0 + (weight - 1.0) * (std.num.parse_f64(m.chance) ?? 0.0)
+}
+
+@derive(Copy)
+priv struct Usage { index: u64, weight: f64, dpe: f64 }
+
+priv fn compare_usage(a: Usage, b: Usage) -> Ordering {
+    if a.weight > b.weight { .Less } else if a.weight < b.weight { .Greater } else { .Equal }
+}
+
+priv fn normalize(mut items: Vec<Usage>) {
+    let total = 0.0
+    for item in items { total += item.weight }
+    if total > 0.0 {
+        for item in mut items { item.weight = (item.weight * 100.0 / total).round() }
+    }
+    items.sort_by { a, b => compare_usage(a, b) }
+}
+
+priv fn cycle(f: Move, damage: f64, top: Move, power: f64) -> f64 {
+    let moves = 150.0 / f.gain.to_f64()
+    (moves * damage + power * (150.0 / top.energy.to_f64() - 1.0) + 1.0) /
+        (moves * f.cooldown.to_f64() / 500.0 + 1.0)
+}
+
+pub fn recommended(g: Game, s: Species, fast: [str], charged: [str]) -> Vec<str> fails { Invalid } {
+    let charges: Vec<Usage> = []
+    let best = 0.0
+    for id in charged {
+        let index = g.move_index(id)?
+        let m = g.data.moves[index]
+        if m.energy == 0 { continue }
+        let power = neutral(s, m)
+        let cost = m.energy.to_f64()
+        let dpe = power / cost
+        best = std.num.max(best, dpe)
+        let strength = dpe / cost * buff_weight(m)
+        charges.push(Usage { index, dpe, weight: strength * strength })
+    }
+    if charges.is_empty() || fast.is_empty() { fail Invalid { reason: "empty move pool for ${s.id}" } }
+    charges.sort_by { a, b => compare_usage(a, b) }
+    for i in 1..charges.len() {
+        let m = g.data.moves[charges[i].index]
+        for j in 0..i {
+            let prior = g.data.moves[charges[j].index]
+            if m.element == prior.element && m.energy >= prior.energy && charges[i].dpe < 1.3 * charges[j].dpe {
+                charges[i].weight *= 0.5
+                break
+            }
+        }
+    }
+    let top = g.data.moves[charges[0].index]
+    let power = neutral(s, top)
+    let baseline = cycle(g.data.moves[g.move_index("YAWN")?], 1.0, top, power)
+    let quick: Vec<Usage> = []
+    for id in fast {
+        let index = g.move_index(id)?
+        let m = g.data.moves[index]
+        let damage = neutral(s, m)
+        let turns = m.cooldown.to_f64() / 500.0
+        let gain = m.gain.to_f64() / turns
+        let speed = (damage / turns * gain.pow(4.0)).pow(0.2)
+        let improvement = std.num.max(0.1, cycle(m, damage, top, power) - baseline)
+        let weight = improvement * speed.pow(std.num.max(1.0, best - 1.0))
+        quick.push(Usage { index, weight, dpe: 0.0 })
+    }
+    normalize(mut quick)
+    normalize(mut charges)
+    let ids: Vec<str> = [g.data.moves[quick[0].index].id.clone()]
+    for i in 0..std.num.min(2, charges.len()) { ids.push(g.data.moves[charges[i].index].id.clone()) }
+    move ids
+}
+
+test "moves selected against the Yawn baseline" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = fighter(g, "venusaur", 1500, 50.0, true)?
+        let b = fighter(g, "charizard", 1500, 50.0, true)?
+        assert std.text.join(moveset(g, a), " ") == "VINE_WHIP FRENZY_PLANT SLUDGE"
+        assert std.text.join(moveset(g, b), " ") == "DRAGON_BREATH BLAST_BURN AIR_CUTTER"
+    }
+}

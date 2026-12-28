@@ -1,0 +1,162 @@
+namespace pvpoke
+
+@derive(std.Json)
+pub struct Matchup { pub opponent: str, pub rating: i64 }
+
+@derive(std.Json)
+pub struct Row {
+    @std.Json(rename: "speciesId") pub id: str,
+    @std.Json(rename: "speciesName") pub name: str,
+    pub rating: i64,
+    pub moveset: Vec<str>,
+    pub score: f64,
+    pub matchups: Vec<Matchup> = [],
+    pub counters: Vec<Matchup> = [],
+    pub scores: Vec<f64> = [],
+}
+
+@derive(Copy)
+pub struct Cell { pub rating: i64, pub adjusted: f64, pub opponent: i64 }
+
+pub fn Game.scenario(g: Game, slug: str) -> Scenario fails { Invalid } {
+    for sc in g.data.scenarios {
+        if sc.slug == slug { return sc.clone() }
+    }
+    fail Invalid { reason: "unknown ranking scenario $slug" }
+}
+
+pub fn matchup(g: Game, a: Fighter, d: Fighter, sc: Scenario) -> Cell fails { Invalid } {
+    if sc.shields.len() != 2 || sc.energy.len() != 2 { fail Invalid { reason: "scenario needs two sides" } }
+    let count = std.num.max(1, sc.energy[0] * 500 / g.data.moves[a.fast].cooldown)
+    let ea = if sc.energy[0] == 0 { 0 } else { count * g.data.moves[a.fast].gain }
+    let ed = if sc.energy[1] == 0 { 0 } else { count * g.data.moves[d.fast].gain }
+    let b = Battle { sides: [side(a, sc.shields[0], ea), side(d, sc.shields[1], ed)] }
+    simulate(g, mut b)?
+    let value = rating(b.sides[0], b.sides[1])
+    let opponent = rating(b.sides[1], b.sides[0])
+    let bonus = if value > 500 { 100 * (sc.shields[1] - b.sides[1].shields + b.sides[0].shields) } else { 0 }
+    Cell { rating: value, adjusted: (value + bonus).to_f64(), opponent }
+}
+
+pub fn matrix(g: Game, list: [Fighter], targets: [Fighter], sc: Scenario) -> Vec<Vec<Cell>> fails { Invalid } {
+    let result: Vec<Vec<Cell>> = []
+    for p in list {
+        let cells: Vec<Cell> = []
+        for t in targets {
+            if p.species == t.species && p.fast == t.fast && p.charged == t.charged && p.count == t.count &&
+                p.stats.level == t.stats.level && p.stats.ivs == t.stats.ivs && p.mega_level == t.mega_level &&
+                sc.shields.len() == 2 && sc.energy.len() == 2 && sc.shields[0] == sc.shields[1] && sc.energy[0] == sc.energy[1] {
+                cells.push(Cell { rating: 500, adjusted: 500.0, opponent: 500 })
+            } else { cells.push(matchup(g, p, t, sc)?) }
+        }
+        result.push(move cells)
+    }
+    move result
+}
+
+pub fn prepare(g: Game, ids: [str], cp: i64, cap: f64) -> Vec<Fighter> fails { Invalid } {
+    let team: Vec<Fighter> = []
+    for id in ids { team.push(fighter(g, id, cp, cap, true)?) }
+    move team
+}
+
+priv fn highest(values: [f64]) -> f64 {
+    let high = 0.0
+    for v in values { high = std.num.max(v, high) }
+    high
+}
+
+priv fn score_pass(team: [Fighter], mut cells: Vec<Vec<Cell>>, prior: [f64], cutoff: f64, switches: bool) -> Vec<f64> {
+    let high = highest(prior)
+    let result: Vec<f64> = []
+    for i in 0..cells.len() {
+        let sum = 0.0
+        let total = 0.0
+        for j in 0..cells[i].len() {
+            if i == j { continue }
+            let weight = std.num.max(0.0, prior[j] / high - cutoff).pow(1.65) * team[j].weight
+            let value = cells[i][j].adjusted
+            if value > 700.0 { value = 700.0 + (value - 700.0).sqrt() }
+            if value < 300.0 { value = 300.0f64.pow((300.0 + value) / 600.0) }
+            if switches && value < 500.0 { weight *= 1.0 + (500.0 - value).pow(2.0) / 20000.0 }
+            cells[i][j].adjusted = value
+            total += weight
+            sum += value * weight
+        }
+        result.push(if total > 0.0 { (sum / total).floor() } else { prior[i] })
+    }
+    move result
+}
+
+priv fn charger(g: Game, p: Fighter) -> f64 {
+    let m = g.data.moves[p.fast]
+    let shadow = if g.data.pokemon[p.species].tags.contains("shadow") { 1.2 } else { 1.0 }
+    let dpt = m.power.to_f64() * stab(g.data.pokemon[p.species], m) * shadow * (p.stats.atk / 100.0) / (m.cooldown.to_f64() / 500.0)
+    let cheapest: i64 = 100
+    for i in 0..p.count { cheapest = std.num.min(cheapest, g.data.moves[p.charged[i]].energy) }
+    (((100 - cheapest).to_f64() / 100.0).sqrt() * (dpt / 5.0).pow(1.0 / 6.0)).pow(1.0 / 6.0)
+}
+
+priv fn sort_rows(mut rows: Vec<Row>) {
+    rows.sort_by { a, b =>
+        if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { std.text.cmp(a.name, b.name) }
+    }
+}
+
+priv fn highlights(g: Game, team: [Fighter], cells: [Cell], wins: bool) -> Vec<Matchup> {
+    let indices: Vec<u64> = []
+    for i in 0..cells.len() {
+        if (wins && cells[i].rating > 500) || (!wins && cells[i].rating < 500) { indices.push(i) }
+    }
+    indices.sort_by { a, b =>
+        if wins { cells[b].rating.cmp(cells[a].rating) } else { cells[a].rating.cmp(cells[b].rating) }
+    }
+    let out: Vec<Matchup> = []
+    for i in 0..std.num.min(5, indices.len()) {
+        let j = indices[i]
+        out.push(Matchup { opponent: g.data.pokemon[team[j].original].id.clone(), rating: cells[j].rating })
+    }
+    move out
+}
+
+pub fn rank(g: Game, team: [Fighter], sc: Scenario, custom: bool) -> Vec<Row> fails { Invalid } {
+    let cells = matrix(g, team, team, sc)?
+    let ratings: Vec<f64> = []
+    for line in cells {
+        let sum = 0.0
+        for cell in line { sum += cell.adjusted }
+        ratings.push((sum / team.len().to_f64()).floor())
+    }
+    let scores = ratings.clone()
+    let passes: u64 = if custom { 7 } else { 1 }
+    for n in 0..passes {
+        scores = score_pass(team, mut cells, scores, 0.1 + 0.06 * n.to_f64(), sc.slug == "switches")
+    }
+    if sc.slug == "chargers" {
+        for i in 0..team.len() { scores[i] *= charger(g, team[i]) }
+    }
+    let high = highest(scores)
+    let rows: Vec<Row> = []
+    for i in 0..team.len() {
+        let p = team[i]
+        let s = g.data.pokemon[p.original]
+        rows.push(Row {
+            id: s.id.clone(), name: s.name.clone(), rating: ratings[i].to_i64(),
+            moveset: moveset(g, p), score: if high > 0.0 { (scores[i] / high * 1000.0).floor() / 10.0 } else { 0.0 },
+            matchups: highlights(g, team, cells[i], true), counters: highlights(g, team, cells[i], false),
+        })
+    }
+    sort_rows(mut rows)
+    move rows
+}
+
+test "rank the two Great League closers" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let team = prepare(g, ["venusaur", "charizard"], 1500, 50.0)?
+        let rows = rank(g, team, g.scenario("closers")?, false)?
+        assert rows[0].id == "charizard"
+        assert rows[0].rating == 591
+        assert rows[1].rating == 408
+    }
+}

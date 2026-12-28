@@ -1,0 +1,177 @@
+namespace pvpoke
+
+@derive(std.Json)
+pub struct Candidate {
+    pub id: str,
+    pub ratings: Vec<i64>,
+    pub score: f64,
+    pub alternative: f64,
+}
+
+pub fn average_shield_rating(zero: i64, one: i64) -> i64 {
+    (zero.to_f64() * one.to_f64().pow(3.0)).pow(0.25).round().to_i64()
+}
+
+pub fn team_rank(g: Game, candidates: [Fighter], team: [Fighter]) -> Vec<Candidate> fails { Invalid } {
+    if team.is_empty() { fail Invalid { reason: "empty target team" } }
+    let zero = matrix(g, candidates, team, g.scenario("closers")?)?
+    let one = matrix(g, candidates, team, g.scenario("leads")?)?
+    let rows: Vec<Candidate> = []
+    for i in 0..candidates.len() {
+        let row = Candidate { id: g.data.pokemon[candidates[i].original].id.clone(), ratings: [], score: 0.0, alternative: 0.0 }
+        for j in 0..team.len() {
+            let value = average_shield_rating(zero[i][j].rating, one[i][j].rating)
+            let d = value.to_f64() - 500.0
+            row.ratings.push(value)
+            row.score += if d > 0.0 { 500.0 + d.pow(0.75) } else { value.to_f64() / 2.0 }
+            row.alternative += if d > 0.0 { 500.0 + d.pow(0.85) } else { value.to_f64() / 2.0 }
+        }
+        rows.push(move row)
+    }
+    rows.sort_by { a, b => if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { .Equal } }
+    move rows
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Archetype {
+    pub name: str = "",
+    pub level: i64 = 0,
+    pub charged_move_count: i64 = 2,
+    pub energy_guess_range: i64 = 0,
+    pub move_guess_certainty: i64 = 0,
+    pub reaction_time: i64 = 0,
+    pub iv_combo_range: i64 = 0,
+    pub strategies: Vec<str> = [],
+}
+
+pub fn parse_archetypes(text: str) -> Vec<Archetype> fails { Invalid, std.json.Bad } {
+    let levels = std.json.decode<Vec<Archetype>>(text)?
+    if levels.is_empty() { fail Invalid { reason: "no training levels" } }
+    move levels
+}
+
+pub struct Player {
+    pub team: Vec<Side>,
+    pub active: u64 = 0,
+    pub shields: i64 = 2,
+    pub cooldown: i64 = 0,
+    pub switches: i64 = 0,
+}
+
+pub fn player(team: [Fighter]) -> Player fails { Invalid } {
+    if team.is_empty() { fail Invalid { reason: "empty team" } }
+    let sides: Vec<Side> = []
+    for p in team { sides.push(side(p, 2, 0)) }
+    Player { team: move sides }
+}
+
+priv fn Player.alive(p: Player) -> bool {
+    for s in p.team { if s.hp > 0 { return true } }
+    false
+}
+
+priv fn pressure(g: Game, a: Side, d: Side) -> f64 {
+    let m = g.data.moves[a.fighter.fast]
+    let hit = damage(g, a, d, m).to_f64()
+    (hit + m.gain.to_f64() * 1.5) / m.cooldown.to_f64() / d.hp.to_f64()
+}
+
+priv fn replacement(g: Game, p: Player, enemy: Side) -> u64 {
+    if enemy.hp <= 0 {
+        for i in 0..p.team.len() { if p.team[i].hp > 0 { return i } }
+    }
+    let best = p.active
+    let high = -1.0
+    for i in 0..p.team.len() {
+        if p.team[i].hp == 0 { continue }
+        let score = pressure(g, p.team[i], enemy) / pressure(g, enemy, p.team[i])
+        if score > high { best = i; high = score }
+    }
+    best
+}
+
+pub fn switch_to(g: Game, mut p: Player, index: u64) fails { Invalid } {
+    if index >= p.team.len() || p.team[index].hp == 0 || index == p.active { fail Invalid { reason: "invalid replacement" } }
+    let old = p.active
+    if p.team[old].hp > 0 {
+        if p.cooldown > 0 { fail Invalid { reason: "switch cooldown" } }
+        p.cooldown = 100
+        p.switches += 1
+    }
+    p.team[old].remaining = 0
+    p.team[old].attack = 0
+    p.team[old].defense = 0
+    let original = g.data.pokemon[p.team[old].fighter.original].id
+    if original == "aegislash_shield" || original == "cramorant" || original == "morpeko_full_belly" {
+        transform(g, mut p.team[old].fighter, original)
+    }
+    p.active = index
+}
+
+@derive(std.Json)
+pub struct TeamResult {
+    pub turns: i64,
+    pub winner: Option<u64>,
+    pub left_hp: Vec<i64>,
+    pub right_hp: Vec<i64>,
+    pub switches: Vec<i64>,
+}
+
+priv fn health(p: Player) -> Vec<i64> {
+    let hp: Vec<i64> = []
+    for member in p.team { hp.push(member.hp) }
+    move hp
+}
+
+// Each side retains energy on the bench and shares shields across the team.
+pub fn training(g: Game, mut players: [Player; 2], ai: Archetype) -> TeamResult fails { Invalid } {
+    let turns: i64 = 0
+    while players[0].alive() && players[1].alive() && turns < 480 {
+        let choices: [i64; 2] = [-1, -1]
+        let sides = [players[0].team[players[0].active], players[1].team[players[1].active]]
+        for i in 0..2u64 {
+            let enemy = sides[1 - i]
+            let forced = sides[i].hp == 0
+            let ready = players[i].cooldown == 0 && sides[i].remaining == 0 && turns >= ai.reaction_time
+            let may_switch = ai.strategies.contains("SWITCH_BASIC") || ai.strategies.contains("SWITCH_ADVANCED")
+            if forced || (ready && may_switch && enemy.hp > 0 && pressure(g, sides[i], enemy) < pressure(g, enemy, sides[i]) * 0.8) {
+                let next = replacement(g, players[i], enemy)
+                if next != players[i].active {
+                    switch_to(g, mut players[i], next)?
+                    sides[i] = players[i].team[next]
+                    continue
+                }
+            }
+            choices[i] = decide(g, sides[i], enemy)
+        }
+        for i in 0..2u64 { sides[i].shields = players[i].shields }
+        let b = Battle { sides, turn: turns }
+        let shield = ai.strategies.contains("SHIELD") || ai.strategies.contains("ADVANCED_SHIELDING")
+        step(g, mut b, choices, [shield, shield])?
+        for i in 0..2u64 {
+            let active = players[i].active
+            players[i].team[active] = b.sides[i]
+            players[i].shields = b.sides[i].shields
+            players[i].cooldown = std.num.max(0, players[i].cooldown - 1)
+        }
+        turns = b.turn
+    }
+    let winner: Option<u64> = if players[0].alive() == players[1].alive() { .None }
+        else if players[0].alive() { .Some(0) } else { .Some(1) }
+    TeamResult { turns, winner, left_hp: health(players[0]), right_hp: health(players[1]), switches: [players[0].switches, players[1].switches] }
+}
+
+test "training replaces fainted leads and spends shared shields" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let left = prepare(g, ["venusaur", "blastoise"], 1500, 50.0)?
+        let right = prepare(g, ["charizard", "medicham"], 1500, 50.0)?
+        let players = [player(left)?, player(right)?]
+        let result = training(g, mut players, Archetype { strategies: ["SHIELD", "SWITCH_BASIC"] })?
+        assert result.turns > 0 && result.turns < 480
+        assert players[0].shields < 2 && players[1].shields < 2
+        assert !players[0].alive() || !players[1].alive()
+        assert team_rank(g, left, right)?.len() == 2
+    }
+}

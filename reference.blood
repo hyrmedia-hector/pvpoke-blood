@@ -1,0 +1,72 @@
+namespace pvpoke_cli.reference
+
+// Emit the same three text formats as the upstream public API verification program.
+pub fn main() fails { pvpoke.Invalid, std.sys.IoError, std.Malformed, std.json.Bad } {
+    provide { std.sys.Host } {
+        let g = pvpoke.load("data/gamemaster.json")?
+        let args = std.os.args()
+        if args.len() == 2 && args[0] == "battles" {
+            std.sys.Stdio.write_out(battles(g, std.sys.Fs.read_text(args[1])?)?)?
+            return
+        }
+        for arg in args {
+            if arg.starts_with("ivs-") || arg == "cp" {
+                let limit = std.num.parse_i64(arg.replace("ivs-", "")) ?? 0
+                for s in g.data.pokemon {
+                    let line = s.id.clone()
+                    if arg == "cp" {
+                        let cp = pvpoke.cp_at(s.base, pvpoke.Ivs { atk: 0, def: 0, hp: 0 }, pvpoke.CPMS[0])
+                        line.push(" ${std.num.max(10, cp)}")
+                    } else {
+                        let rows = pvpoke.spreads(s, limit, 50.0, pvpoke.iv_floor(s, limit))
+                        if rows.is_empty() { line.push(" ") }
+                        for i in 0..std.num.min(rows.len(), 3) {
+                            let r = rows[i]
+                            let v = r.ivs
+                            let level = "${r.level}".replace(".0", "")
+                            line.push(" $level/${v.atk}/${v.def}/${v.hp}/${r.cp}")
+                        }
+                    }
+                    std.sys.Stdio.write_out("$line\n")?
+                }
+            } else {
+                let parts = arg.split("/")
+                if parts.len() != 2 { fail pvpoke.Invalid { reason: "expected cup/cp" } }
+                let ids = pvpoke.roster(g, g.cup(parts[0])?, std.num.parse_i64(parts[1]) ?? 0)?
+                let list = std.text.join(ids, " ")
+                std.sys.Stdio.write_out("$arg $list\n")?
+            }
+        }
+    }
+}
+
+// Reproduce the ordered 80 by 80 matchups used by the Rust API driver.
+pub fn battles(g: pvpoke.Game, text: str) -> str fails { pvpoke.Invalid, std.json.Bad } {
+    let entries = pvpoke.rankings(text)?
+    entries.truncate(80)
+    let team: Vec<pvpoke.Fighter> = []
+    for entry in entries {
+        let p = pvpoke.fighter(g, entry.id, 1500, 50.0, false)?
+        let ids = pvpoke.selected(entry)?
+        ids.truncate(3)
+        pvpoke.select_moveset(g, mut p, ids)?
+        team.push(p)
+    }
+    let out = ""
+    for a in team {
+        for d in team {
+            for n in 0..3u64 {
+                let shields = n.to_i64()
+                let b = pvpoke.Battle { sides: [pvpoke.side(a, shields, 0), pvpoke.side(d, shields, 0)] }
+                pvpoke.simulate(g, mut b)?
+                let left = b.sides[0]
+                let right = b.sides[1]
+                let result = if b.winner() is .Some(i) { "Some($i)" } else { "None" }
+                out.push("${g.data.pokemon[a.original].id} ${g.data.pokemon[d.original].id} shields $n: winner $result, ")
+                out.push("HP ${left.hp} ${right.hp}, energy ${left.energy} ${right.energy}, ")
+                out.push("ratings [${pvpoke.rating(left, right)}, ${pvpoke.rating(right, left)}], turns ${b.turn + 1}\n")
+            }
+        }
+    }
+    move out
+}

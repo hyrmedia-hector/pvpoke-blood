@@ -1,0 +1,124 @@
+namespace pvpoke
+
+@derive(Copy, std.Json, std.Eq)
+pub struct Ivs { pub atk: i64 = 15, pub def: i64 = 15, pub hp: i64 = 15 }
+
+@derive(Copy, std.Json)
+pub struct Stats {
+    pub level: f64,
+    pub ivs: Ivs,
+    pub cp: i64,
+    pub atk: f64,
+    pub def: f64,
+    pub hp: i64,
+}
+
+pub fn Stats.product(s: Stats) -> f64 { s.hp.to_f64() * s.atk * s.def }
+
+pub fn cpm(level: f64) -> f64 fails { Invalid } {
+    let n = (level - 1.0) * 2.0
+    if n < 0.0 || n > 108.0 || n.floor() != n { fail Invalid { reason: "invalid level" } }
+    CPMS[n.to_u64()]
+}
+
+priv fn factor(b: Base, v: Ivs) -> f64 {
+    (b.atk + v.atk.to_f64()) * (b.def + v.def.to_f64()).sqrt() * (b.hp + v.hp.to_f64()).sqrt()
+}
+
+pub fn cp_at(b: Base, v: Ivs, mult: f64) -> i64 {
+    (factor(b, v) * (mult * mult) / 10.0).floor().to_i64()
+}
+
+pub fn stats_at(b: Base, v: Ivs, level: f64) -> Stats fails { Invalid } {
+    let m = cpm(level)?
+    Stats {
+        level, ivs: v, cp: cp_at(b, v, m),
+        atk: (b.atk + v.atk.to_f64()) * m,
+        def: (b.def + v.def.to_f64()) * m,
+        hp: std.num.max(10, ((b.hp + v.hp.to_f64()) * m).floor().to_i64()),
+    }
+}
+
+pub fn initialize(s: Species, cp: i64, cap: f64) -> Stats fails { Invalid } {
+    let key = "cp$cp"
+    if cap == 40.0 && s.defaults.contains("${key}l40") { key.push("l40") }
+    let ivs = Ivs {}
+    let level = if cp == 10000 { cap } else { 1.0 }
+    if cp != 10000 {
+        if s.defaults.get_view(key) is .Some(d) {
+            if d.len() != 4 { fail Invalid { reason: "invalid IV spread for ${s.id}" } }
+            level = std.num.min(cap, d[0])
+            ivs = Ivs { atk: d[1].to_i64(), def: d[2].to_i64(), hp: d[3].to_i64() }
+        }
+    }
+    let stats = stats_at(s.base, ivs, level)?
+    if s.dex() == 292 { stats.hp = 10 }
+    stats.cp = std.num.max(10, stats.cp)
+    stats
+}
+
+// Search for the first level at the CP limit, or the last one below it.
+pub fn highest_level(b: Base, v: Ivs, limit: i64, floor: f64, cap: f64) -> Option<Stats> {
+    if floor > cap || floor < 1.0 || cap > 55.0 { return .None }
+    let lo = ((floor - 1.0) * 2.0).to_u64()
+    let hi = ((cap - 1.0) * 2.0).to_u64()
+    let start = lo
+    let scale = factor(b, v)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let m = CPMS[mid]
+        if (scale * (m * m) / 10.0).floor().to_i64() < limit {
+            lo = mid + 1
+        } else { hi = mid }
+    }
+    if cp_at(b, v, CPMS[lo]) > limit {
+        if lo == start { return .None }
+        lo -= 1
+    }
+    let m = CPMS[lo]
+    let stats = stats_at(b, v, 1.0 + lo.to_f64() / 2.0) ?? return .None
+    stats.hp = ((b.hp + v.hp.to_f64()) * m).floor().to_i64()
+    .Some(stats)
+}
+
+pub fn iv_floor(s: Species, limit: i64) -> i64 {
+    let pool = charged_pool(s, limit)
+    for i in 0..std.num.min(2, pool.len()) {
+        if pool[i] == "RETURN" { return 2 }
+    }
+    if s.tags.contains("untradeable") { return 10 }
+    if s.tags.contains("legendary") || s.tags.contains("ultrabeast") {
+        if s.tags.contains("shadow") { return 6 }
+        if !s.tags.contains("wildlegendary") { return 1 }
+    }
+    0
+}
+
+pub fn spreads(s: Species, limit: i64, cap: f64, minimum: i64) -> Vec<Stats> {
+    let out: Vec<Stats> = []
+    let max_level = if limit < 10000 && s.tags.contains("supermega") { 52.0 } else { cap }
+    let floor = if limit == 500 { 1.0 } else { s.floor }
+    let n = (16 - std.num.clamp(minimum, 0, 15)).to_u64()
+    // Descending HP, defense, attack break stat product ties.
+    for i in 0..(n * n * n) {
+        let v = Ivs { atk: 15 - (i % n).to_i64(), def: 15 - (i / n % n).to_i64(), hp: 15 - (i / n / n).to_i64() }
+        if highest_level(s.base, v, limit, floor, max_level) is .Some(stats) { out.push(stats) }
+    }
+    out.sort_by { a, b =>
+        if a.product() > b.product() { .Less }
+        else if a.product() < b.product() { .Greater }
+        else { .Equal }
+    }
+    move out
+}
+
+test "rank all Medicham spreads and keep the HP tie break" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let rows = spreads(g.data.pokemon[g.find("medicham")?], 1500, 50.0, 0)
+        assert rows.len() == 4096
+        assert rows[0].level == 50.0
+        assert rows[0].ivs == Ivs { atk: 5 }
+        assert rows[1].ivs == Ivs { atk: 5, hp: 14 }
+    }
+}

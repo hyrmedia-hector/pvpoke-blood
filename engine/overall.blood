@@ -1,0 +1,116 @@
+namespace pvpoke
+
+priv fn chance_factor(m: Move, raw: f64) -> f64 {
+    let chance = std.num.parse_f64(m.chance) ?? 0.0
+    if m.buffs.len() != 2 || chance >= 1.0 || chance <= 0.15 { return 1.0 }
+    let stages = (m.buffs[0].abs() + m.buffs[1].abs()).to_f64()
+    raw / (raw + stages * 25.0 * (0.5 - (0.5 - chance).abs()))
+}
+
+priv fn consistency_factor(g: Game, p: Fighter, left: f64, right: f64) -> f64 {
+    let order: Vec<Usage> = []
+    for i in 0..p.count {
+        let index = p.charged[i]
+        let m = g.data.moves[index]
+        let raw = m.power.to_f64() * stab(g.data.pokemon[p.species], m)
+        let scale = if m.element == g.data.moves[p.charged[0]].element { left }
+            else if m.element == g.data.moves[p.charged[1]].element { right } else { 1.0 }
+        let dpe = raw * scale / m.energy.to_f64()
+        order.push(Usage { index, weight: dpe, dpe: raw })
+    }
+    order.sort_by { a, b => compare_usage(a, b) }
+    let last = order.len() - 1
+    if g.data.moves[order[last].index].id == "POWER_UP_PUNCH" {
+        order[last].weight *= 2.0
+        order.sort_by { a, b => compare_usage(a, b) }
+    }
+    let a = g.data.moves[order[0].index]
+    let b = g.data.moves[order[1].index]
+    let f = g.data.moves[p.fast]
+    let energy = a.energy.to_f64()
+    let other = b.energy.to_f64()
+    let quick = f.power.to_f64() * stab(g.data.pokemon[p.species], f) * (energy / f.gain.to_f64()).ceil()
+    let total = quick + order[0].dpe
+    if f.element == a.element { quick *= left } else if f.element == b.element { quick *= right }
+    let factor = 1.0
+    let debuff = a.target == "self" && a.buffs.len() == 2 && (a.buffs[0] < 0 || (energy > 50.0 && a.buffs[1] < 0))
+    if (energy > other || (energy == other && b.id == "ACID_SPRAY") || (debuff && other - energy <= 10.0)) && total > 0.0 && order[0].weight > 0.0 {
+        factor = quick / total + order[0].dpe / total * (order[1].weight / order[0].weight)
+        if other < energy {
+            if a.target == "self" && buff_weight(a) > 1.0 {
+                factor += (1.0 - factor) * ((other - 20.0) / (energy - 20.0))
+            } else if energy > 30.0 {
+                factor += (1.0 - factor) * ((other - 30.0) / (energy - 30.0)) * 0.5
+            }
+        }
+    }
+    let chance = 0.0
+    for item in order { chance += chance_factor(g.data.moves[item.index], item.dpe) }
+    factor * (chance / order.len().to_f64())
+}
+
+pub fn consistency(g: Game, p: Fighter) -> f64 {
+    let score = 1.0
+    if p.count >= 2 {
+        score = consistency_factor(g, p, 1.0, 1.0)
+        if g.data.moves[p.charged[0]].element != g.data.moves[p.charged[1]].element {
+            score *= consistency_factor(g, p, 0.625, 1.0)
+            score *= consistency_factor(g, p, 1.0, 0.625)
+            score = score.pow(1.0 / 3.0)
+        }
+    }
+    for i in 0..p.count {
+        let id = g.data.moves[p.charged[i]].id
+        if id == "POWER_UP_PUNCH" || id == "LUNGE" { score *= 0.85 }
+        if id == "FEATHER_DANCE" || id == "BUBBLE_BEAM" { score *= 0.75 }
+    }
+    (score * 1000.0).round() / 10.0
+}
+
+pub fn overall_score(sc: [f64; 5], steady: f64) -> f64 {
+    let values: Vec<f64> = [sc[0], sc[1], std.num.max(sc[2], sc[3]), sc[4]]
+    values.sort_by { a, b => if a > b { .Less } else if a < b { .Greater } else { .Equal } }
+    let product = values[0].pow(12.0) * values[1].pow(6.0) * values[2].pow(4.0) * values[3].pow(2.0) * steady.pow(2.0)
+    let result = product.pow(1.0 / 26.0)
+    if sc[4] <= 75.0 && steady <= 75.0 { result = (result.pow(14.0) * sc[4] * steady).pow(1.0 / 16.0) }
+    (result * 10.0).floor() / 10.0
+}
+
+pub fn pipeline(g: Game, team: [Fighter], custom: bool) -> Vec<Row> fails { Invalid } {
+    let leads = rank(g, team, g.scenario("leads")?, custom)?
+    let index: Map<str, u64> = Map.new()
+    for i in 0..leads.len() {
+        index.insert(leads[i].id.clone(), i)
+        let value = leads[i].score
+        leads[i].scores.push(value)
+    }
+    for slug in ["closers", "switches", "chargers", "attackers"] {
+        let rows = rank(g, team, g.scenario(slug)?, custom)?
+        for row in rows {
+            let i = index.get(row.id) ?? fail Invalid { reason: "inconsistent scenario" }
+            leads[i].scores.push(row.score)
+        }
+    }
+    for p in team {
+        let i = index.get(g.data.pokemon[p.original].id) ?? fail Invalid { reason: "missing overall entry" }
+        let steady = consistency(g, p)
+        let s = leads[i].scores.clone()
+        leads[i].score = overall_score([s[0], s[1], s[2], s[3], s[4]], steady)
+        leads[i].scores.push(steady)
+    }
+    sort_rows(mut leads)
+    move leads
+}
+
+test "combine five scenarios and consistency by species" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let team = prepare(g, ["venusaur", "charizard", "blastoise"], 1500, 50.0)?
+        let rows = pipeline(g, team, false)?
+        assert rows.len() == 3
+        for row in rows {
+            assert row.scores.len() == 6
+            assert row.score > 0.0 && row.score <= 100.0
+        }
+    }
+}

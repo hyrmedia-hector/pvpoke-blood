@@ -1,0 +1,195 @@
+namespace pvpoke
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Pool {
+    pub name: str = "",
+    pub pool: Vec<Filter>,
+    pub min: i64 = 0,
+    pub max: i64 = -1,
+    pub points: f64 = 0.0,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Points {
+    pub budget: f64,
+    pub floor: f64 = 0.0,
+    pub costs: Vec<Pool> = [],
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Rules {
+    @std.Json(rename: "uniqueTypes") pub unique_types: bool = false,
+    @std.Json(rename: "maxMegas") pub megas: i64 = 1,
+    pub slots: Vec<Pool> = [],
+    pub factions: Vec<Pool> = [],
+    pub limits: Vec<Pool> = [],
+    pub points: Option<Points> = .None,
+}
+
+priv fn validate_pools(pools: [Pool]) fails { Invalid } {
+    if pools.len() > 64 { fail Invalid { reason: "too many team pools" } }
+    for pool in pools {
+        if pool.pool.is_empty() || pool.min < 0 || (pool.max >= 0 && pool.min > pool.max) {
+            fail Invalid { reason: "invalid pool ${pool.name}" }
+        }
+        for f in pool.pool {
+            if f.kind == "dex" {
+                let numbers = std.json.decode<Vec<i64>>(f.values) ?? []
+                if numbers.is_empty() || numbers.len() % 2 != 0 { fail Invalid { reason: "expected dex ranges in pairs" } }
+            } else if f.kind != "type" && f.kind != "tag" && f.kind != "id" {
+                fail Invalid { reason: "invalid team filter ${f.kind}" }
+            }
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct Tier {
+    pokemon: Vec<str> = [],
+    points: f64 = 0.0,
+}
+
+@derive(std.Json)
+priv struct Tiers {
+    max: f64 = 0.0,
+    floor: f64 = 0.0,
+    tiers: Vec<Tier> = [],
+}
+
+priv fn id_filter(ids: Vec<str>) -> Filter {
+    Filter { kind: "id", values: std.json.encode(ids) }
+}
+
+priv fn legacy_rules(cup: Cup, mut rules: Rules) fails { Invalid } {
+    let tiers: Option<Tiers> = try std.json.decode<Tiers>(cup.tiers)
+    if tiers is .Some(old) {
+        if rules.points.is_some() { fail Invalid { reason: "two point budgets" } }
+        let costs: Vec<Pool> = []
+        for tier in old.tiers { costs.push(Pool { pool: [id_filter(tier.pokemon)], points: tier.points }) }
+        rules.points = .Some(Points { floor: old.floor, budget: old.max, costs: move costs })
+    }
+    let picks = std.json.decode<f64>(cup.picks) ?? -1.0
+    if picks >= 0.0 {
+        let ids = std.json.decode<Vec<str>>(cup.restricted) ?? []
+        rules.limits.push(Pool { name: "restricted", max: picks.to_i64(), pool: [id_filter(ids)] })
+    }
+    let slots = std.json.decode<Vec<Tier>>(cup.slots) ?? []
+    if !slots.is_empty() && !rules.slots.is_empty() { fail Invalid { reason: "two sets of slots" } }
+    for slot in slots { rules.slots.push(Pool { pool: [id_filter(slot.pokemon)] }) }
+}
+
+pub fn team_rules(cup: Cup) -> Rules fails { Invalid, std.json.Bad } {
+    let rules = std.json.decode<Rules>(cup.rules)?
+    if cup.name == "labyrinth" { rules.unique_types = true }
+    if rules.megas < 0 { fail Invalid { reason: "negative mega limit" } }
+    for limit in rules.limits {
+        if limit.name == "mega" || limit.name == "restricted" { fail Invalid { reason: "reserved limit name" } }
+    }
+    if rules.points is .Some(points) {
+        if points.budget <= 0.0 || points.floor < 0.0 { fail Invalid { reason: "invalid point budget" } }
+        for item in points.costs {
+            if item.points < 0.0 { fail Invalid { reason: "negative cost" } }
+        }
+    }
+    legacy_rules(cup, mut rules)?
+    validate_pools(rules.slots)?
+    validate_pools(rules.factions)?
+    validate_pools(rules.limits)?
+    if rules.points is .Some(points) { validate_pools(points.costs)? }
+    move rules
+}
+
+priv fn belongs(g: Game, index: u64, pool: Pool) -> bool {
+    for f in pool.pool {
+        if hits(g, g.data.pokemon[index], f, 0, true) == 0 { return false }
+    }
+    true
+}
+
+// Try a different slot for its current owner before rejecting a pick.
+priv fn assign(g: Game, index: u64, slots: [Pool], mut owners: Vec<u64>, mut seen: Vec<bool>) -> bool {
+    for i in 0..slots.len() {
+        if seen[i] || !belongs(g, index, slots[i]) { continue }
+        seen[i] = true
+        let old = owners[i]
+        if old == std.u64.MAX || assign(g, old, slots, mut owners, mut seen) {
+            owners[i] = index
+            return true
+        }
+    }
+    false
+}
+
+priv fn cost(g: Game, index: u64, points: Points) -> f64 {
+    for pool in points.costs {
+        if belongs(g, index, pool) { return pool.points }
+    }
+    points.floor
+}
+
+// Include the proposed addition last. Reserve the minimum costs and counts
+// for empty slots, so an incomplete team can still satisfy the rules.
+pub fn violation(g: Game, rules: Rules, ids: [str], size: u64) -> Option<str> fails { Invalid } {
+    if ids.len() > size { return .Some("teamFull") }
+    let team: Vec<u64> = []
+    let dex: Set<i64> = Set.new()
+    let types: Set<str> = Set.new()
+    let megas: i64 = 0
+    for id in ids {
+        let i = g.find(id)?
+        let s = g.data.pokemon[i]
+        if !dex.insert(s.dex()) { return .Some("duplicateSpeciesGroup") }
+        if s.tags.contains("mega") || s.tags.contains("primal") { megas += 1 }
+        if megas > rules.megas { return .Some(if rules.megas == 0 { "limitReached" } else { "secondMega" }) }
+        if rules.unique_types {
+            for t in s.types {
+                if t != "none" && !types.insert(t.clone()) { return .Some("sharedType") }
+            }
+        }
+        team.push(i)
+    }
+    if !rules.factions.is_empty() {
+        let found = for pool in rules.factions {
+            let all = for i in team { if !belongs(g, i, pool) { break false } } else { true }
+            if all { break true }
+        } else { false }
+        if !found { return .Some("factionMismatch") }
+    }
+    if !rules.slots.is_empty() {
+        let owners = Vec.filled(rules.slots.len(), std.u64.MAX)
+        for i in team {
+            let seen = Vec.filled(rules.slots.len(), false)
+            if !assign(g, i, rules.slots, mut owners, mut seen) { return .Some("slotTaken") }
+        }
+    }
+    let empty = size - team.len()
+    if rules.points is .Some(points) {
+        let spent = points.floor * empty.to_f64()
+        for i in team { spent += cost(g, i, points) }
+        if spent - points.budget > 1.7763568394002505e-15 * spent { return .Some("pointLimitExceeded") }
+    }
+    for pool in rules.limits {
+        let count: i64 = 0
+        for i in team { if belongs(g, i, pool) { count += 1 } }
+        if pool.max >= 0 && count > pool.max {
+            return .Some(if pool.name == "restricted" { "restrictedPickLimitReached" } else { "limitReached" })
+        }
+        if count + empty.to_i64() < pool.min { return .Some("limitMinimum") }
+    }
+    .None
+}
+
+test "team picks respect groups, budgets, and overlapping slots" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let cup = std.json.decode<Cup>(r#"{"name":"test","teamRules":{"slots":[{"pool":[{"filterType":"dex","values":[1,151]}]},{"pool":[{"filterType":"type","values":["grass"]}]}],"points":{"budget":5,"floor":1,"costs":[{"points":5,"pool":[{"filterType":"id","values":["blastoise"]}]}]}}}"#)?
+        let rules = team_rules(cup)?
+        assert violation(g, rules, ["venusaur", "charizard"], 2)?.is_none()
+        assert (violation(g, rules, ["venusaur", "venusaur_shadow"], 2)? ?? "") == "duplicateSpeciesGroup"
+        assert (violation(g, rules, ["blastoise"], 2)? ?? "") == "pointLimitExceeded"
+        assert (violation(g, rules, ["charizard", "blastoise"], 2)? ?? "") == "slotTaken"
+    }
+}

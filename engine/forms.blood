@@ -1,0 +1,86 @@
+namespace pvpoke
+
+priv fn form_level(id: str, level: f64, limit: i64) -> f64 {
+    if limit == 1500 {
+        match id {
+            "aegislash_blade" => return (level * 0.5).ceil() + 1.0,
+            "aegislash_shield" => return level * 2.0 + 2.0,
+            "minior_meteor" => return ((47.0 * level / 25.0 + 1.0) * 2.0).floor() / 2.0,
+            "minior_core" => return ((level - 1.0) * 25.0 / 47.0 * 2.0).round() / 2.0,
+            _ => {}
+        }
+    }
+    if limit == 2500 {
+        match id {
+            "aegislash_blade" => return (level * 0.75).ceil(),
+            "aegislash_shield" => return (level / 0.75).round(),
+            "minior_meteor" => return ((73.0 * level / 50.0 + 1.04) * 2.0).floor() / 2.0,
+            "minior_core" => return ((level - 1.04) * 50.0 / 73.0 * 2.0).round() / 2.0,
+            _ => {}
+        }
+    }
+    level
+}
+
+priv fn transform(g: Game, mut p: Fighter, id: str) {
+    let .Some(next) = g.species.lookup(id) else { return }
+    let base = g.data.pokemon[next].base
+    let level = p.stats.level
+    if next != p.original { level = form_level(id, level, p.limit) }
+    level = std.num.min(55.0, level)
+    let decrement = if id == "minior_core" { 0.5 } else { 1.0 }
+    while level >= 1.0 {
+        let stats = stats_at(base, p.stats.ivs, level) ?? return
+        if stats.cp <= p.limit {
+            p.stats.atk = stats.atk
+            p.stats.def = stats.def
+            break
+        }
+        level -= decrement
+    }
+    p.species = next
+    if id.starts_with("morpeko_") {
+        for i in 0..p.count {
+            if g.data.moves[p.charged[i]].id.starts_with("AURA_WHEEL_") {
+                let wheel = if id == "morpeko_hangry" { "AURA_WHEEL_DARK" } else { "AURA_WHEEL_ELECTRIC" }
+                p.charged[i] = g.moves.lookup(wheel) ?? p.charged[i]
+            }
+        }
+    }
+    if id.starts_with("aegislash_") {
+        let fast = g.data.moves[p.fast].id.replace("AEGISLASH_CHARGE_", "")
+        let target = if id == "aegislash_shield" { "AEGISLASH_CHARGE_$fast" } else { fast.clone() }
+        p.fast = g.moves.lookup(target) ?? p.fast
+    }
+}
+
+priv fn after_charge(g: Game, mut a: Side, id: str) {
+    match g.data.pokemon[a.fighter.species].id {
+        "morpeko_full_belly" => transform(g, mut a.fighter, "morpeko_hangry"),
+        "morpeko_hangry" => transform(g, mut a.fighter, "morpeko_full_belly"),
+        "cramorant" => {
+            if id == "SURF" || id == "DIVE" {
+                let form = if a.hp * 2 > a.fighter.stats.hp { "cramorant_gulping" } else { "cramorant_gorging" }
+                transform(g, mut a.fighter, form)
+            }
+        },
+        _ => {}
+    }
+}
+
+priv fn missile(g: Game, mut b: Battle, actor: u64) {
+    let id = match g.data.pokemon[b.sides[actor].fighter.species].id {
+        "cramorant_gulping" => "GULP_MISSILE_ARROKUDA",
+        "cramorant_gorging" => "GULP_MISSILE_PIKACHU",
+        _ => return
+    }
+    let .Some(index) = g.moves.lookup(id) else { return }
+    let other = 1 - actor
+    let hit = damage(g, b.sides[actor], b.sides[other], g.data.moves[index])
+    b.sides[other].hp = std.num.max(0, b.sides[other].hp - hit)
+    apply_effect(mut b.sides, actor, 3, g.data.moves[index])
+    transform(g, mut b.sides[actor].fighter, "cramorant")
+    if b.observe {
+        b.timeline.push(Event { turn: b.turn, actor, move_index: index, damage: hit, shielded: false, energy: b.sides[actor].energy })
+    }
+}

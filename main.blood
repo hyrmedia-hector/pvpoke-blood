@@ -1,0 +1,137 @@
+namespace pvpoke_cli
+
+priv const USAGE: str = "pvpoke-blood (experimental)\n  battle LEFT RIGHT [CP [SHIELDS]]\n  iv SPECIES CP\n  roster CUP CP\n  rank CUP CP SCENARIO [SPECIES ...]\n  counters CUP CP TEAM_IDS\n  check-team CUP CP TEAM_IDS\n  trim FILE\n  team CP LEFT_IDS RIGHT_IDS\nUse comma-separated IDs for each team. With no arguments, run the Great League example.\n"
+
+priv fn number(args: [str], index: u64, fallback: i64) -> i64 fails { pvpoke.Invalid } {
+    if args.len() <= index { return fallback }
+    let n = std.num.parse_i64(args[index]) ?? -1
+    if n < 0 || n > 10000 { fail pvpoke.Invalid { reason: "invalid number ${args[index]}" } }
+    if index != 4 && n != 500 && n != 1500 && n != 2500 && n != 10000 {
+        fail pvpoke.Invalid { reason: "expected CP 500, 1500, 2500 or 10000" }
+    }
+    n
+}
+
+pub fn example(g: pvpoke.Game) -> str fails { pvpoke.Invalid } {
+    let out = "Loaded ${g.data.pokemon.len()} species and ${g.data.moves.len()} moves\n"
+    let a = pvpoke.fighter(g, "venusaur", 1500, 50.0, false)?
+    let d = pvpoke.fighter(g, "charizard", 1500, 50.0, false)?
+    let b = pvpoke.Battle { sides: [pvpoke.side(a, 0, 0), pvpoke.side(d, 0, 0)] }
+    pvpoke.simulate(g, mut b)?
+    if b.winner() is .Some(i) {
+        let w = b.sides[i]
+        out.push("${g.data.pokemon[w.fighter.species].name} won with ${w.hp} HP\n")
+    } else { out.push("Tie\n") }
+    let list = pvpoke.prepare(g, ["venusaur", "charizard"], 1500, 50.0)?
+    let rows = pvpoke.rank(g, list, g.scenario("closers")?, false)?
+    for i in 0..rows.len() { out.push("closers #${i + 1} ${rows[i].name} (${rows[i].rating})\n") }
+    move out
+}
+
+priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { pvpoke.Invalid } {
+    std.sys.Fs.read_text(path) ?? fail pvpoke.Invalid { reason: "cannot read $path as UTF-8" }
+}
+
+priv fn ranked(g: pvpoke.Game, ids: [str], cp: i64, cap: f64) -> Vec<pvpoke.Fighter> needs { std.sys.Fs, std.sys.Env } fails { pvpoke.Invalid } {
+    let previous: Vec<pvpoke.Entry> = []
+    let overrides: Vec<pvpoke.Override> = []
+    if std.sys.Env.var("PVPOKE_RANKINGS") is .Some(path) {
+        previous = pvpoke.rankings(read_text(path)?) ?? fail pvpoke.Invalid { reason: "invalid rankings in $path" }
+    }
+    if std.sys.Env.var("PVPOKE_OVERRIDES") is .Some(path) {
+        overrides = std.json.decode<Vec<pvpoke.Override>>(read_text(path)?) ?? fail pvpoke.Invalid { reason: "invalid overrides in $path" }
+    }
+    pvpoke.prepare_ranked(g, ids, cp, cap, previous, overrides)?
+}
+
+pub fn command(g: pvpoke.Game, args: [str]) -> str needs { std.sys.Fs, std.sys.Env } fails { pvpoke.Invalid } {
+    if args.is_empty() { return example(g)? }
+    if args[0] == "trim" && args.len() == 2 {
+        return pvpoke.trim_rankings(read_text(args[1])?) ?? fail pvpoke.Invalid { reason: "invalid ranking file" }
+    }
+    if (args[0] == "counters" || args[0] == "check-team") && args.len() == 4 {
+        let cp = number(args, 2, 1500)?
+        let cup = g.cup(args[1])?
+        let ids = pvpoke.roster(g, cup, cp)?
+        let team = args[3].split(",")
+        for id in team {
+            if !ids.contains(id) { fail pvpoke.Invalid { reason: "ineligible species $id" } }
+        }
+        if args[0] == "check-team" {
+            let rules = pvpoke.team_rules(cup) ?? fail pvpoke.Invalid { reason: "invalid team rules" }
+            return pvpoke.violation(g, rules, team, cup.size)? ?? "eligible"
+        }
+        return std.json.encode(pvpoke.team_rank(g, ranked(g, ids, cp, cup.cap)?, ranked(g, team, cp, cup.cap)?)?)
+    }
+    if args[0] == "battle" && args.len() >= 3 && args.len() <= 5 {
+        let cp = number(args, 3, 1500)?
+        let shields = number(args, 4, 0)?
+        if shields > 2 { fail pvpoke.Invalid { reason: "expected 0, 1 or 2 shields" } }
+        let a = pvpoke.fighter(g, args[1], cp, 50.0, false)?
+        let d = pvpoke.fighter(g, args[2], cp, 50.0, false)?
+        let b = pvpoke.Battle { sides: [pvpoke.side(a, shields, 0), pvpoke.side(d, shields, 0)], observe: true }
+        pvpoke.simulate(g, mut b)?
+        let out = ""
+        for e in b.timeline {
+            let id = g.data.moves[e.move_index].id
+            out.push("${e.turn} ${args[e.actor + 1]} $id damage=${e.damage} energy=${e.energy} shield=${e.shielded}\n")
+        }
+        for i in 0..2u64 {
+            let score = pvpoke.rating(b.sides[i], b.sides[1 - i])
+            out.push("${args[i + 1]} HP=${b.sides[i].hp} rating=$score\n")
+        }
+        return move out
+    }
+    if args[0] == "iv" && args.len() == 3 {
+        let cp = number(args, 2, 1500)?
+        let s = g.data.pokemon[g.find(args[1])?]
+        let rows = pvpoke.spreads(s, cp, 50.0, pvpoke.iv_floor(s, cp))
+        return std.json.encode(rows.slice(0, std.num.min(rows.len(), 10)))
+    }
+    if (args[0] == "roster" && args.len() == 3) || (args[0] == "rank" && args.len() >= 4) {
+        let cp = number(args, 2, 1500)?
+        let cup = g.cup(args[1])?
+        let ids = pvpoke.roster(g, cup, cp)?
+        if args[0] == "roster" { return std.json.encode(ids) }
+        if args.len() > 4 {
+            let picks: Vec<str> = []
+            for i in 4..args.len() {
+                if !ids.contains(args[i]) || picks.contains(args[i]) { fail pvpoke.Invalid { reason: "ineligible or duplicate species ${args[i]}" } }
+                picks.push(args[i].clone())
+            }
+            ids = move picks
+        }
+        let team = ranked(g, ids, cp, cup.cap)?
+        if args[3] == "overall" { return std.json.encode(pvpoke.pipeline(g, team, cup.name == "custom")?) }
+        return std.json.encode(pvpoke.rank(g, team, g.scenario(args[3])?, cup.name == "custom")?)
+    }
+    if args[0] == "team" && args.len() == 4 {
+        let cp = number(args, 1, 1500)?
+        let left = pvpoke.prepare(g, args[2].split(","), cp, 50.0)?
+        let right = pvpoke.prepare(g, args[3].split(","), cp, 50.0)?
+        let players = [pvpoke.player(left)?, pvpoke.player(right)?]
+        let ai = pvpoke.Archetype { strategies: ["SHIELD", "SWITCH_BASIC"] }
+        return std.json.encode(pvpoke.training(g, mut players, ai)?)
+    }
+    fail pvpoke.Invalid { reason: USAGE }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 1 && args[0] == "--help" { std.sys.Stdio.write_out(USAGE)?; return 0 }
+        let path = std.sys.Env.var("PVPOKE_DATA") ?? "data/gamemaster.json"
+        let g = pvpoke.load(path) catch {
+            pvpoke.Invalid { reason } => { std.sys.Stdio.eprintln(reason); return 1 },
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("invalid UTF-8 in $path"); return 1 },
+            std.json.Bad { .. } => { std.sys.Stdio.eprintln("invalid game master at $path"); return 1 },
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("cannot read $path"); return 1 }
+        }
+        let output = command(g, args) catch {
+            pvpoke.Invalid { reason } => { std.sys.Stdio.eprintln(reason); return 2 }
+        }
+        std.sys.Stdio.write_out(output)?
+        if !output.ends_with("\n") { std.sys.Stdio.write_out("\n")? }
+        0
+    }
+}
