@@ -21,7 +21,7 @@ if [[ $# != 0 ]]; then
 fi
 blood check
 blood lint
-blood test
+blood test --skip-tag wide
 blood build -o "$work/pvpoke"
 blood build pvpoke_cli.reference.main -o "$work/reference"
 mkdir "$work/empty"

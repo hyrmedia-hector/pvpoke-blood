@@ -326,8 +326,7 @@ priv fn fill_duel_row(mut k: Duelist, cell: u64) -> bool {
     let sound = true
     for i in 0..k.count + 1 {
         let s = k.strikes[i]
-        // Keep the order of default_damage. A full charge multiplies by one.
-        let hit = (s.base * ratio * s.eff * s.mega * 0.5 * BONUS).floor().to_i64() + 1
+        let hit = scaled_damage(s.base, ratio, s.eff, 1.0, s.mega)
         if hit < 1 || hit > DUEL_HIT_LIMIT {
             hit = 1
             sound = false

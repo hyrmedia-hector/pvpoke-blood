@@ -199,7 +199,7 @@ priv fn weigh_charged_moves(a: RankedFighter, ratio: f64, types: [f64; 18], mut 
     items.clear()
     for i in 0..a.charged.len() {
         let m = a.charged[i]
-        let damage = ((m.base * ratio * types[m.kind] * m.mega * 0.5 * BONUS).floor().to_i64() + 1).to_f64()
+        let damage = scaled_damage(m.base, ratio, types[m.kind], 1.0, m.mega).to_f64()
         let item = WeightedMove { index: i, damage, dpe: damage / m.energy.to_f64() * m.scale,
             weight: damage * damage / m.cost4 * m.factor }
         items.push(item)
@@ -252,7 +252,7 @@ priv fn append_ranked_usage(a: RankedFighter, d: RankedFighter, yawn: [f64; 2], 
         let sum = 0.0
         let at = out.len()
         for m in a.fast {
-            let hit = (m.base * ratio * types[m.kind] * m.mega * 0.5 * BONUS).floor().to_i64() + 1
+            let hit = scaled_damage(m.base, ratio, types[m.kind], 1.0, m.mega)
             let benefit = (m.count * hit.to_f64() + extra + 1.0) / m.duration - baseline
             let speed = usage_root(mut work.roots, m, hit)
             if exponent != 1.0 { speed = speed.pow(exponent) }
