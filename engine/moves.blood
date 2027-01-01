@@ -166,6 +166,19 @@ priv fn move_pool(g: Game, ids: [str]) -> Vec<u64> {
     move pool
 }
 
+// A pool has only a few moves. Equal IDs keep their order.
+priv fn sort_pool(g: Game, mut pool: Vec<u64>) {
+    for i in 1..pool.len() {
+        let m = pool[i]
+        let j = i
+        while j > 0 && std.text.cmp(g.data.moves[m].id, g.data.moves[pool[j - 1]].id) == .Less {
+            pool[j] = pool[j - 1]
+            j -= 1
+        }
+        pool[j] = m
+    }
+}
+
 priv fn required_move(g: Game, id: str) -> u64 fails { Invalid } {
     g.move_index(id) ?? fail Invalid { reason: "pokemon: move $id not found" }
 }
@@ -201,9 +214,9 @@ priv fn fighter_from_entry(g: Game, index: u64, id: str, cp: i64, cap: f64) -> F
     if p.charged_pool.is_empty() { p.charged_pool.push(required_move(g, "STRUGGLE")?) }
     if can_return(s, cp) { p.charged_pool.push(required_move(g, "RETURN")?) }
     if s.tags.contains("shadow") { p.charged_pool.push(required_move(g, "FRUSTRATION")?) }
-    p.fast_pool.sort_by { a, b => std.text.cmp(g.data.moves[a].id, g.data.moves[b].id) }
-    p.extra_pool.sort_by { a, b => std.text.cmp(g.data.moves[a].id, g.data.moves[b].id) }
-    p.charged_pool.sort_by { a, b => std.text.cmp(g.data.moves[a].id, g.data.moves[b].id) }
+    sort_pool(g, mut p.fast_pool)
+    sort_pool(g, mut p.extra_pool)
+    sort_pool(g, mut p.charged_pool)
     p.initial_pool_sizes = [p.fast_pool.len(), p.charged_pool.len(), p.extra_pool.len()]
     add_form_moves(g, mut p, id)
     refresh_special(g, mut p)

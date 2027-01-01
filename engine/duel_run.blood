@@ -23,7 +23,8 @@ priv fn act_in_duel(mut a: Duelist, mut d: Duelist, mut k: DuelState, actor: u64
         a.ready = k.turn + 1
         return
     }
-    let choice = decide_duel(mut a, mut d, actor == 1, k.turn, mut k.search, mut k.stack, mut k.abandoned)
+    let choice = if k.forms { decide_form_duel(mut a, mut d, actor == 1, mut k) }
+        else { decide_duel(mut a, mut d, actor == 1, k.turn, mut k.search, mut k.stack, mut k.abandoned) }
     let action = 0u64
     if k.record {
         action = if choice == 0 { record_duel_action(mut actions, actor, k.turn, .Fast, 0) }
@@ -227,7 +228,9 @@ priv fn play_duel_turns(mut a: Duelist, mut d: Duelist, mut k: DuelState, mut ac
         if a.wait == 0 { act_in_duel(mut a, mut d, mut k, 0, mut actions) }
         if d.wait == 0 { act_in_duel(mut d, mut a, mut k, 1, mut actions) }
         if a.charge != 0 || d.charge != 0 {
-            if d.faster {
+            if k.forms {
+                land_form_charges(mut a, mut d, mut k)
+            } else if d.faster {
                 land_charged_move(mut d, mut a, mut k, mut actions)
                 land_charged_move(mut a, mut d, mut k, mut actions)
             } else {

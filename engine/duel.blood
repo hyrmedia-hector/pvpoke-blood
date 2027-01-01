@@ -1,8 +1,9 @@
 namespace pvpoke
 
 // A duel plays the common battle on a compact copy of both sides: no observer,
-// form change, shared slot, policy or random decision. It gives the same state
-// as the turn loop, which plays all other battles. duel_start and fill_duel_profile name the limits.
+// shared slot, policy or random decision. It gives the same state as the turn loop,
+// which plays all other battles. duel_start and fill_duel_profile name the limits.
+// Only the team ranker plays forms that change. See duel_forms.blood.
 priv const DUEL_HIT_LIMIT: i64 = 1000000
 priv const NEVER: i64 = std.i64.MAX
 
@@ -94,6 +95,9 @@ priv struct Duelist {
     attacks: [f64; 9] = [0.0; 9],
     // The defense of the opponent at each stage.
     defenses: [f64; 9] = [0.0; 9],
+    form: DuelForm = DuelForm {},
+    // The hits that selected the move order, if the order came from hits.
+    ordered: Option<[i64; 4]> = .None,
     filled: [u64; 2] = [0, 0],
     rows: [[i64; 4]; 81] = [[0; 4]; 81],
 }
@@ -117,6 +121,8 @@ priv struct DuelState {
     abandoned: bool = false,
     // Keep the actions for a caller that can read them after the battle.
     record: bool = false,
+    // A side has a form that changes. See duel_forms.blood.
+    forms: bool = false,
     search: DuelSearch = DuelSearch {},
     stack: Vec<SurvivalState> = [],
 }
@@ -227,10 +233,15 @@ priv fn profile_strike(g: Game, a: Side, m: Move, i: u64, mut k: DuelProfile) ->
 
 // False means that only the turn loop can play this side.
 priv fn fill_duel_profile(g: Game, s: Side, mut k: DuelProfile) -> bool {
+    s.fighter.special & ~(MEGA | MELMETAL | CRESSELIA) == 0 && fill_profile(g, s, mut k)
+}
+
+// The caller must know the rules for the form of this side.
+priv fn fill_profile(g: Game, s: Side, mut k: DuelProfile) -> bool {
     let p = s.fighter
     let fast = g.data.moves[p.fast]
     let form = g.data.pokemon[p.species]
-    if p.special_form != p.species || p.special & ~(MEGA | MELMETAL | CRESSELIA) != 0 || p.count > 3 || !current_types(form) ||
+    if p.special_form != p.species || p.count > 3 || !current_types(form) ||
         !valid_power(p.stats.atk) || !valid_power(p.stats.def) || p.stats.hp <= 0 ||
         fast.charged || fast.has_buffs() || !within(fast.gain, 1, 100) || !within(fast.turns, 1, 20) ||
         fast.cooldown != fast.turns * 500 { return false }

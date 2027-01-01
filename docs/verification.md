@@ -30,7 +30,7 @@ The [Great League input](../tests/battle-input.json) contains the first 80 speci
 
 The [training tests](../training_tests.blood) replay [144 teams](../tests/training.json) across four AI levels. They check HP, shields, switches, faint order, turns, time, and random draws. The [engine tests](../engine/training_tests.blood) cover six more battles. The ranking runs include 75,257,285 battles.
 
-Most battles run as a [duel](../engine/duel.blood), which is a compact form of the turn loop. The turn loop runs all other battles. The [duel tests](../engine/duel_tests.blood) play varied battles both ways and compare the full state, the actions, and the move queue. The [ranked duel tests](../engine/duel_rank_tests.blood) also compare the move order, ratings, and move usage.
+Most battles run as a [duel](../engine/duel.blood), which is a compact form of the turn loop. The turn loop runs all other battles. The [duel tests](../engine/duel_tests.blood) play varied battles both ways and compare the full state, the actions, and the move queue. The [ranked duel tests](../engine/duel_rank_tests.blood) also compare the move order, ratings, and move usage. The team ranker also plays Mimikyu and Cramorant as [duels with forms](../engine/duel_forms.blood). The [team duel tests](../engine/teamrank_duel_tests.blood) compare each result, both fighters, and the recommended moves with the full battle.
 
 ## Known difference
 

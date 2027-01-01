@@ -1,0 +1,289 @@
+namespace pvpoke
+
+// The team ranker plays the same few team members against a long list. Prepare
+// each fighter one time and play the pair as a duel. rate_pair plays all
+// other pairs in the full battle.
+
+// The fields that a prepared side reads and the ranker can change between two
+// battles of the same fighter.
+@derive(std.Eq)
+priv struct DuelInputs {
+    species: u64,
+    original: u64,
+    special: u8,
+    special_form: u64,
+    form_source: Option<u64>,
+    fast: u64,
+    charged: [u64; 3],
+    count: u64,
+    slot_positions: [u64; 3],
+    slot_len: u64,
+    marks: u64,
+    extras: u64,
+    atk: f64,
+    def: f64,
+    max_hp: i64,
+    shadow_type: ShadowType,
+    mega_level: i64,
+    start_hp: Option<i64>,
+    start_energy: i64,
+    start_cooldown: i64,
+    start_stat_buffs: [i64; 2],
+    bait_shields: i64,
+    optimize_move_timing: bool,
+    play: Option<Play>,
+}
+
+priv fn duel_inputs(p: Fighter) -> DuelInputs {
+    DuelInputs {
+        species: p.species, original: p.original, special: p.special, special_form: p.special_form,
+        form_source: p.form_source, fast: p.fast, charged: p.charged, count: p.count,
+        slot_positions: p.slot_positions, slot_len: p.slot_len, marks: p.marked.len(), extras: p.extra_pool.len(),
+        atk: p.stats.atk, def: p.stats.def, max_hp: p.stats.hp, shadow_type: p.shadow_type, mega_level: p.mega_level,
+        start_hp: p.start_hp, start_energy: p.start_energy, start_cooldown: p.start_cooldown,
+        start_stat_buffs: p.start_stat_buffs, bait_shields: p.bait_shields,
+        optimize_move_timing: p.optimize_move_timing, play: p.play,
+    }
+}
+
+// One fighter at the start of its battles.
+priv struct TeamSide {
+    inputs: Option<DuelInputs> = .None,
+    ready: bool = false,
+    profile: DuelProfile = DuelProfile {},
+    form: DuelForm = DuelForm {},
+    native: [i64; 2] = [0, 0],
+    hp: i64 = 0,
+    energy: i64 = 0,
+    cooldown: i64 = 0,
+    attack: i64 = 0,
+    defense: i64 = 0,
+    // The selection that the recommended moves leave unchanged.
+    settled: Option<MoveChoice> = .None,
+    overall: f64 = 0.0,
+}
+
+// The selection and the sizes of the pools. The ranker can only add to a pool.
+@derive(std.Eq)
+priv struct MoveChoice {
+    fast: u64,
+    fast_selected: bool,
+    charged: [u64; 3],
+    count: u64,
+    slot_positions: [u64; 3],
+    slot_len: u64,
+    pools: [u64; 5],
+}
+
+priv fn move_choice(p: Fighter) -> MoveChoice {
+    MoveChoice { fast: p.fast, fast_selected: p.fast_selected, charged: p.charged, count: p.count,
+        slot_positions: p.slot_positions, slot_len: p.slot_len,
+        pools: [p.fast_pool.len(), p.charged_pool.len(), p.extra_pool.len(), p.custom_moves.len(), p.marked.len()] }
+}
+
+// See select_recommended_against. The recommended moves of a team member do
+// not depend on the candidate, except for a fighter without a ranking entry or
+// with marked moves. Skip a selection that had no effect on the same choice.
+priv fn select_for_candidate(g: Game, mut pk: Vec<Fighter>, member: u64, candidate: u64, rows: [Entry], index: Map<str, u64>, mut k: TeamSide) fails { Invalid } {
+    let before = move_choice(pk[member])
+    if k.settled is .Some(last) && last == before {
+        pk[member].pre_auto_best = .None
+        pk[member].pre_auto_fastest = .None
+        pk[member].overall = k.overall
+        return
+    }
+    let .Some(row) = index.lookup(pk[member].species_id(g)) else {
+        let opponent = pk[candidate].clone()
+        auto_select_moves(g, mut pk[member], 2, .Some(opponent))?
+        return
+    }
+    select_entry_moves(g, mut pk[member], rows[row])?
+    if marks_moves(g, pk[member]) {
+        let opponent = pk[candidate].clone()
+        mark_moves(g, mut pk[member], .Some(opponent))
+    } else if pk[member].marked.is_empty() && move_choice(pk[member]) == before {
+        k.settled = .Some(move before)
+        k.overall = rows[row].score
+    }
+}
+
+priv struct TeamDuel {
+    duel: Duel = Duel {},
+    work: Side = vacant_side(),
+    row: TeamSide = TeamSide {},
+    team: Vec<TeamSide> = [],
+}
+
+// Prepare the fighter again only if a field changed. The side stays not ready
+// if the start of a battle can change the fighter or its marks.
+priv fn prepare_team_side(g: Game, mut p: Fighter, mut s: Side, mut k: TeamSide) {
+    let inputs = duel_inputs(p)
+    if k.inputs is .Some(last) && last == inputs { return }
+    k.inputs = .Some(move inputs)
+    k.ready = false
+    let native = g.data.pokemon[p.species].native_stat_buffs
+    if p.species != p.original || !p.fast_selected || p.count > CHARGED_SLOTS || p.slot_count() != p.count || !p.marked.is_empty() ||
+        marks_moves(g, p) || !small_buffs(native) || g.data.settings.max_buff_stages != 4 { return }
+    for i in 0..p.count { if p.slot_positions[i] != i { return } }
+    let .Some(form) = duel_form(g, p) else { return }
+    k.form = move form
+    k.native = [native[0], native[1]]
+    // Lend the fighter to the side.
+    std.mem.swap(mut p, mut s.fighter)
+    restart_team_side(g, mut s, k.native)
+    k.ready = duel_start(s) && fill_profile(g, s, mut k.profile)
+    std.mem.swap(mut p, mut s.fighter)
+    k.hp = s.hp
+    k.energy = s.energy
+    k.cooldown = s.cooldown
+    k.attack = s.attack
+    k.defense = s.defense
+}
+
+priv fn restart_team_side(g: Game, mut s: Side, native: [i64; 2]) {
+    let p = s.fighter
+    s.hp = p.start_hp ?? p.stats.hp
+    s.energy = std.num.min(p.start_energy, 100)
+    s.cooldown = p.start_cooldown
+    s.attack = clamp_stage(p.start_stat_buffs[0] + native[0])
+    s.defense = clamp_stage(p.start_stat_buffs[1] + native[1])
+    s.bait_shields = p.bait_shields
+    s.optimize_move_timing = p.optimize_move_timing
+    s.play = p.play
+    // The profile reads only these values of a reset. The fighter has no marked moves.
+    for i in 0..p.count {
+        let m = g.data.moves[p.charged[i]]
+        s.active.marked[i] = false
+        s.active.debuff[i] = debuffs(m)
+        s.active.boost[i] = boosts(m)
+        s.active.attack_debuff[i] = m.self_attack_debuffing
+        s.active.defense_debuff[i] = m.self_defense_debuffing
+    }
+}
+
+priv fn load_team_duel(mut duel: Duel, a: TeamSide, d: TeamSide) {
+    load_duelist(mut duel.left, a.profile, d.profile)
+    load_duelist(mut duel.right, d.profile, a.profile)
+    duel.left.form = a.form.clone()
+    duel.right.form = d.form.clone()
+    duel.state.priority = a.profile.atk != d.profile.atk || (a.form.cramorant && d.form.cramorant)
+    duel.state.forms = a.form.shape != .Plain || d.form.shape != .Plain
+    duel.state.record = false
+    duel.state.rng = .None
+    duel.state.abandoned = false
+    duel.left.ordered = .None
+    duel.right.ordered = .None
+    clear_duel_plans(mut duel.state.search)
+}
+
+// Select the move order and the base damage against a stage of the opponent's Defense.
+priv fn order_team_side(mut k: Duelist, attack: i64, defense: i64, mut search: DuelSearch, mut abandoned: bool) {
+    k.hits = duel_hits(mut k, attack, defense, mut abandoned)
+    order_by_hits(mut k, mut search)
+}
+
+priv fn start_team_side(mut k: Duelist, s: TeamSide, shields: i64, defense: i64, mut state: DuelState) {
+    order_team_side(mut k, s.attack, defense, mut state.search, mut state.abandoned)
+    k.hp = s.hp
+    k.energy = s.energy
+    k.shields = shields
+    k.attack = s.attack
+    k.defense = s.defense
+    k.form.shape = s.form.shape
+    k.fast_damage = k.hits[0]
+    k.charged_damage = [k.hits[1], k.hits[2], k.hits[3]]
+    start_duel_turns(mut k, s.cooldown)
+}
+
+// The left side selects its moves before the right side goes back to its start
+// stages, so it reads the last Defense stage of the right side.
+priv fn play_team_duel(mut duel: Duel, a: TeamSide, d: TeamSide, shields: [i64; 2], defense: i64) -> bool {
+    start_team_side(mut duel.left, a, shields[0], defense, mut duel.state)
+    start_team_side(mut duel.right, d, shields[1], a.defense, mut duel.state)
+    let unused: Vec<Action> = []
+    run_duel(mut duel, mut unused)
+    !duel.state.abandoned
+}
+
+// See team_match_rating.
+priv fn duel_match_rating(a: Duelist, d: Duelist) -> i64 {
+    let health = a.hp.to_f64() / a.max_hp.to_f64()
+    let loss = (d.max_hp - d.hp).to_f64() / d.max_hp.to_f64()
+    ((health + loss) * 500.0).floor().to_i64()
+}
+
+priv struct PairResult {
+    value: i64,
+    back: i64,
+    energy: i64,
+    hp: i64,
+    time: i64,
+    matrix: Option<MatrixPoints> = .None,
+}
+
+priv fn store_auto_moves(k: Duelist, mut p: Fighter) {
+    if k.count == 0 { return }
+    p.pre_auto_best = .Some(p.charged[k.best])
+    p.pre_auto_fastest = .Some(p.charged[k.fastest])
+}
+
+// None leaves both fighters as they were. The full battle must play the pair.
+priv fn duel_pair(
+    r: TeamRanker, g: Game, mut pk: Vec<Fighter>, member: u64, opponent: u64, mut w: TeamDuel, n: u64,
+    previous_defense: i64, ctx: TeamContext,
+) -> Option<PairResult> {
+    let shields = [r.overrides[1].shields, r.overrides[0].shields]
+    if r.keep_timeline || !within(shields[0], 0, 100) || !within(shields[1], 0, 100) { return .None }
+    prepare_team_side(g, mut pk[opponent], mut w.work, mut w.team[n])
+    if !w.team[n].ready { return .None }
+    prepare_team_side(g, mut pk[member], mut w.work, mut w.row)
+    let x = w.row
+    let y = w.team[n]
+    if !x.ready || !can_duel(x.profile, y.profile) { return .None }
+    load_team_duel(mut w.duel, x, y)
+    let stage = clamp_stage(previous_defense + y.native[1])
+    let zero: i64 = 0
+    let other: i64 = 0
+    if r.shield_mode == .Average {
+        if !play_team_duel(mut w.duel, x, y, [0, 0], stage) { return .None }
+        zero = duel_match_rating(w.duel.left, w.duel.right)
+        other = duel_match_rating(w.duel.right, w.duel.left)
+        stage = w.duel.right.defense
+        shields = [1, 1]
+    }
+    if !play_team_duel(mut w.duel, x, y, shields, stage) { return .None }
+    let value = duel_match_rating(w.duel.left, w.duel.right)
+    let back = duel_match_rating(w.duel.right, w.duel.left)
+    if r.shield_mode == .Average {
+        value = average_shield_rating(zero, value)
+        back = ((other + back).to_f64() / 2.0).floor().to_i64()
+    }
+    let result = PairResult { value, back, energy: w.duel.right.energy, hp: w.duel.right.hp, time: w.duel.state.time }
+    // See reset_team_pair. A matrix row resets the pair two times.
+    stage = if ctx == .Matrix { y.defense } else { w.duel.right.defense }
+    order_team_side(mut w.duel.left, x.attack, stage, mut w.duel.state.search, mut w.duel.state.abandoned)
+    order_team_side(mut w.duel.right, y.attack, x.defense, mut w.duel.state.search, mut w.duel.state.abandoned)
+    if w.duel.state.abandoned { return .None }
+    if ctx == .Matrix { result.matrix = .Some(duel_matrix(w.duel.left, w.duel.right, x, y)) }
+    store_auto_moves(w.duel.left, mut pk[member])
+    store_auto_moves(w.duel.right, mut pk[opponent])
+    .Some(move result)
+}
+
+// See matrix_damage_by_stats. Its order of multiplications is different from a duel hit.
+priv fn duel_matrix_hit(k: Duelist, a: TeamSide, d: TeamSide, i: u64) -> i64 {
+    let s = k.strikes[i]
+    let ratio = k.attacks[(a.attack + 4).to_u64()] / k.defenses[(d.defense + 4).to_u64()]
+    (s.base * ratio * s.mega * s.eff * 0.5 * BONUS).floor().to_i64() + 1
+}
+
+priv fn duel_matrix(left: Duelist, right: Duelist, a: TeamSide, d: TeamSide) -> MatrixPoints {
+    MatrixPoints {
+        breakpoint: duel_matrix_hit(left, a, d, 0), bulkpoint: duel_matrix_hit(right, d, a, 0),
+        breakpoint_cm1: if left.count > 0 { .Some(duel_matrix_hit(left, a, d, 1)) } else { .None },
+        breakpoint_cm2: if left.count > 1 { .Some(duel_matrix_hit(left, a, d, 2)) } else { .None },
+        bulkpoint_cm1: if right.count > 0 { .Some(duel_matrix_hit(right, d, a, 1)) } else { .None },
+        bulkpoint_cm2: if right.count > 1 { .Some(duel_matrix_hit(right, d, a, 2)) } else { .None },
+        atk_differential: a.profile.atk - d.profile.atk,
+    }
+}
