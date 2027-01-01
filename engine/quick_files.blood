@@ -1,0 +1,70 @@
+namespace pvpoke
+
+impl QuickItem for MoveId {
+    fn read(text: str, mut at: u64) -> MoveId fails { QuickStop } {
+        let m = MoveId { id: "" }
+        let seen = 0u64
+        let more = quick_open(text, mut at, '{', '}')?
+        while more {
+            match quick_key(text, mut at)? {
+                "moveId" => { quick_once(mut seen, 0)?; m.id = quick_string(text, mut at)? },
+                "uses" => {
+                    quick_once(mut seen, 1)?
+                    if quick_byte(text, at) == 'n' { quick_literal(text, mut at, "null")? }
+                    else { m.uses = .Some(quick_float(text, mut at)?) }
+                },
+                _ => quick_skip(text, mut at, 0)?,
+            }
+            more = quick_next(text, mut at, '}')?
+        }
+        if seen & 1 == 0 { fail QuickStop {} }
+        move m
+    }
+}
+
+priv fn quick_usage(text: str, mut at: u64) -> MoveLists fails { QuickStop } {
+    let moves = MoveLists {}
+    let seen = 0u64
+    let more = quick_open(text, mut at, '{', '}')?
+    while more {
+        match quick_key(text, mut at)? {
+            "fastMoves" => { quick_once(mut seen, 0)?; moves.fast = quick_list(text, mut at, 0)? },
+            "chargedMoves" => { quick_once(mut seen, 1)?; moves.charged = quick_list(text, mut at, 0)? },
+            "extraChargedMoves" => { quick_once(mut seen, 2)?; moves.extra = quick_list(text, mut at, 0)? },
+            _ => quick_skip(text, mut at, 0)?,
+        }
+        more = quick_next(text, mut at, '}')?
+    }
+    move moves
+}
+
+impl QuickItem for Entry {
+    fn read(text: str, mut at: u64) -> Entry fails { QuickStop } {
+        let entry = Entry { id: "" }
+        let seen = 0u64
+        let more = quick_open(text, mut at, '{', '}')?
+        while more {
+            match quick_key(text, mut at)? {
+                "speciesId" => { quick_once(mut seen, 0)?; entry.id = quick_string(text, mut at)? },
+                "speciesName" => { quick_once(mut seen, 1)?; entry.name = quick_string(text, mut at)? },
+                "score" => { quick_once(mut seen, 2)?; entry.score = quick_float(text, mut at)? },
+                "scores" => { quick_once(mut seen, 3)?; entry.scores = quick_floats(text, mut at)? },
+                // The full reader accepts a move ID in a list of its own.
+                "moveset" => { quick_once(mut seen, 4)?; entry.moveset = quick_strings(text, mut at)? },
+                "moves" => { quick_once(mut seen, 5)?; entry.moves = quick_usage(text, mut at)? },
+                _ => quick_skip(text, mut at, 0)?,
+            }
+            more = quick_next(text, mut at, '}')?
+        }
+        if seen & 1 == 0 { fail QuickStop {} }
+        move entry
+    }
+}
+
+priv fn quick_rankings(source: [u8]) -> Vec<Entry> from {} fails { QuickStop } {
+    let text = std.text.from_utf8_slice(source) ?? fail QuickStop {}
+    let at = quick_start(text)
+    let entries: Vec<Entry> = quick_list(text, mut at, 0)?
+    quick_finish(text, at)?
+    move entries
+}

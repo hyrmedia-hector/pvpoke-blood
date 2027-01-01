@@ -1,0 +1,226 @@
+namespace pvpoke
+
+// The stats of the spreads that share a defense IV and an HP IV.
+@derive(Copy)
+priv struct IvRow { def: f64, hp: f64, def_root: f64, hp_root: f64 }
+
+@inline
+priv fn IvRow.scale(r: IvRow, atk: f64) -> f64 { atk * r.def_root * r.hp_root }
+
+// Use the same operations as measured_stats and Stats.stat, for one stat only.
+@inline
+priv fn IvRow.stat(r: IvRow, stat: IvStat, atk: f64, level: f64, m: f64) -> f64 {
+    match stat {
+        .Overall => (r.hp * m).floor() * (atk * m) * (r.def * m),
+        .Level => level,
+        .Atk => atk * m,
+        .Def => r.def * m,
+        .Hp => (r.hp * m).floor(),
+        .Cp => (r.scale(atk) * (m * m) / 10.0).floor(),
+    }
+}
+
+// The highest possible value in a row. Each stat increases with the IVs and
+// the level, so the highest attack at the highest level is a bound.
+@inline
+priv fn IvRow.maximum(r: IvRow, stat: IvStat, atk: f64, level: f64, m: f64, limit: i64) -> f64 {
+    let value = r.stat(stat, atk, level, m)
+    if stat == .Cp { return std.num.min(value, limit.to_f64()) }
+    if stat != .Overall { return value }
+    // If a spread fits, scale * m * m is less than 10 * (limit + 1). The
+    // product is at most that value times the two roots and m. The constant
+    // also covers the rounding errors.
+    std.num.min(value, 10.000001 * (limit + 1).to_f64() * r.def_root * r.hp_root * m)
+}
+
+// The level search depends only on the scale of a spread, and a lower scale
+// never stops at a lower level. Step 0 means that no level fits. Step s stops
+// at level index first + s - 2, so step 1 is the half level before the first.
+priv struct LevelSteps {
+    first: u64,
+    start: u64,
+    // A scale below edges[s] goes past step s.
+    edges: [f64; 111],
+    mults: [f64; 111],
+}
+
+@inline
+priv fn LevelSteps.level(s: LevelSteps, step: u64) -> f64 { (s.first + step).to_f64() / 2.0 }
+
+// The lowest scale with this CP or more at a level. The CP must be positive.
+priv fn lowest_scale(index: u64, cp: i64) -> f64 {
+    let m = CPMS[index]
+    let bits = (cp.to_f64() * 10.0 / (m * m)).to_bits()
+    while spread_cp(std.f64.from_bits(bits), index) >= cp { bits -= 1 }
+    while spread_cp(std.f64.from_bits(bits), index) < cp { bits += 1 }
+    std.f64.from_bits(bits)
+}
+
+// Find the edges between the steps of the highest and the lowest scale.
+priv fn level_steps(first: u64, last: u64, limit: i64, highest: f64, lowest: f64) -> LevelSteps {
+    let start = if fit_level(highest, first, last, limit) is .Some(fit) { fit.index + 2 - first } else { 0u64 }
+    let steps = LevelSteps { first, start, edges: [0.0; 111], mults: [0.0; 111] }
+    let before = if first > 0 { first - 1 } else { 0 }
+    let step = start
+    loop {
+        let index = if step < 2 { before } else { first + step - 2 }
+        steps.mults[step] = CPMS[index]
+        if step >= 2 && index == last { break }
+        let edge = match step {
+            0 => lowest_scale(before, limit + 1),
+            1 => lowest_scale(first, limit + 1),
+            // The search stops at the first exact match or before the first excess.
+            _ => std.num.min(lowest_scale(index, limit), lowest_scale(index + 1, limit + 1)),
+        }
+        steps.edges[step] = edge
+        if lowest >= edge { break }
+        step += 1
+    }
+    steps
+}
+
+// The highest key comes first. The place holds the traversal index and the step.
+@derive(Copy)
+priv struct Spread { key: f64, place: u64 }
+
+// Insert a tie after the earlier spreads.
+priv fn keep_spread(mut keys: Vec<Spread>, count: u64, spread: Spread) {
+    let pos = keys.len()
+    if pos < count { keys.push(spread) } else { pos -= 1 }
+    while pos > 0 && spread.key > keys[pos - 1].key {
+        keys[pos] = keys[pos - 1]
+        pos -= 1
+    }
+    keys[pos] = spread
+}
+
+// The keys fill a narrow range. Put them in evenly spaced groups, which are in
+// order, and then move each key only within its group. Ties keep their order.
+priv fn sort_spreads(move keys: Vec<Spread>) -> Vec<Spread> {
+    let high = -std.f64.INFINITY
+    let low = std.f64.INFINITY
+    let last = std.f64.INFINITY
+    let sorted = true
+    for k in keys {
+        if k.key > last { sorted = false }
+        last = k.key
+        if last > high { high = last }
+        if last < low { low = last }
+    }
+    if sorted { return move keys }
+    let scale = 4095.0 / (high - low)
+    let ends: [u64; 4097] = [0; 4097]
+    for k in keys { ends[((high - k.key) * scale).to_u64() + 1] += 1 }
+    for i in 1..4097u64 { ends[i] += ends[i - 1] }
+    let out: Vec<Spread> = Vec.filled(keys.len(), keys[0])
+    for k in keys {
+        let group = ((high - k.key) * scale).to_u64()
+        out[ends[group]] = k
+        ends[group] += 1
+    }
+    for i in 1..out.len() {
+        let k = out[i]
+        let pos = i
+        while pos > 0 && k.key > out[pos - 1].key {
+            out[pos] = out[pos - 1]
+            pos -= 1
+        }
+        if pos != i { out[pos] = k }
+    }
+    move out
+}
+
+// For these values, no scale or stat decreases when an IV or the level increases.
+priv fn is_regular(b: Base, limit: i64) -> bool {
+    limit >= 1 && b.atk >= 1.0 && b.atk <= 10000.0 && b.def >= 1.0 && b.def <= 10000.0 && b.hp >= 1.0 && b.hp <= 10000.0
+}
+
+// Give the same spreads as rank_any for regular values. Skip a row of attack
+// IVs when none of its keys can come before the last key of a full list.
+priv fn rank_regular(b: Base, n: u64, first: u64, last: u64, max_cp: i64, sort: IvStat, order: IvOrder,
+                     count: u64, filters: [IvFilter]) -> Vec<Stats> {
+    // Regular base stats give a CP far below this value.
+    let limit = std.num.min(max_cp, 1000000000)
+    // Entry i is for IV 15 - i.
+    let atks: [f64; 16] = [0.0; 16]
+    let defs: [f64; 16] = [0.0; 16]
+    let hps: [f64; 16] = [0.0; 16]
+    let def_roots: [f64; 16] = [0.0; 16]
+    let hp_roots: [f64; 16] = [0.0; 16]
+    for i in 0..n {
+        let iv = (15 - i).to_f64()
+        atks[i] = b.atk + iv
+        defs[i] = b.def + iv
+        hps[i] = b.hp + iv
+        def_roots[i] = defs[i].sqrt()
+        hp_roots[i] = hps[i].sqrt()
+    }
+    let top = atks[0]
+    let bottom = atks[n - 1]
+    let steps = level_steps(first, last, limit, top * def_roots[0] * hp_roots[0],
+                            bottom * def_roots[n - 1] * hp_roots[n - 1])
+    // Bound the number of key moves per insertion. Sort longer lists once.
+    let small = count <= 32
+    let keys: Vec<Spread> = Vec.with_capacity(if small { std.num.min(count, n * n * n) } else { n * n * n })
+    let sign = if order == .Ascending { -1.0 } else { 1.0 }
+    let best = -std.f64.INFINITY
+    // The steps of the highest and the lowest attack IV in the first row of a plane.
+    let plane_low = steps.start
+    let plane_high = steps.start
+    for h in 0..n {
+        let low = plane_low
+        let high = plane_high
+        for d in 0..n {
+            let row = IvRow { def: defs[d], hp: hps[h], def_root: def_roots[d], hp_root: hp_roots[h] }
+            while row.scale(top) < steps.edges[low] { low += 1 }
+            while row.scale(bottom) < steps.edges[high] { high += 1 }
+            if d == 0 {
+                plane_low = low
+                plane_high = high
+            }
+            if high == 0 { continue }
+            if small && keys.len() == count {
+                let bound = if order == .Ascending { -row.stat(sort, bottom, steps.level(low), steps.mults[low]) }
+                    else { row.maximum(sort, top, steps.level(high), steps.mults[high], limit) }
+                if bound <= keys[count - 1].key { continue }
+            }
+            let step = low
+            for a in 0..n {
+                let atk = atks[a]
+                let scale = row.scale(atk)
+                while scale < steps.edges[step] { step += 1 }
+                if step == 0 { continue }
+                let level = steps.level(step)
+                let m = steps.mults[step]
+                let key = sign * row.stat(sort, atk, level, m)
+                if small && keys.len() == count && key <= keys[count - 1].key { continue }
+                if count == 1 {
+                    // PvPoke updates the best value before it checks the filters.
+                    if key < best { continue }
+                    best = key
+                }
+                let passes = true
+                for f in filters {
+                    if row.stat(f.stat, atk, level, m) < f.minimum { passes = false }
+                }
+                if !passes { continue }
+                let spread = Spread { key, place: h << 15 | d << 11 | a << 7 | step }
+                if small { keep_spread(mut keys, count, spread) } else { keys.push(spread) }
+            }
+        }
+    }
+    if !small {
+        keys = sort_spreads(move keys)
+        keys.truncate(count)
+    }
+    let out: Vec<Stats> = Vec.with_capacity(keys.len())
+    for k in keys {
+        let a = k.place >> 7 & 15
+        let d = k.place >> 11 & 15
+        let h = k.place >> 15
+        let index = first + (k.place & 127) - 2
+        let ivs = Ivs { atk: 15 - a.to_i64(), def: 15 - d.to_i64(), hp: 15 - h.to_i64() }
+        out.push(combination(b, ivs, LevelFit { index, cp: spread_cp(atks[a] * def_roots[d] * hp_roots[h], index) }))
+    }
+    move out
+}
