@@ -118,6 +118,7 @@ priv fn duel_refuses(a: Duelist, d: Duelist, slot: u64) -> bool {
 
 // See shield_decision. The callers check duel_refuses, and they add the answer
 // to "does each bait work?" where it counts.
+@inline(always)
 priv fn duel_protects(mut a: Duelist, d: Duelist, slot: u64, mut abandoned: bool) -> bool {
     let m = a.moves[slot]
     let hit = a.hits[slot + 1]
@@ -222,6 +223,7 @@ priv fn duel_cycles(mut a: Duelist, mut d: Duelist, mut abandoned: bool) -> Opti
     choose_duel_bait(mut a, mut d, { bait, mut x, mut y => duel_cycles_choice(mut x, y, bait, mut abandoned) })
 }
 
+@inline(always)
 priv fn duel_cycles_choice(mut a: Duelist, d: Duelist, bait: bool, mut abandoned: bool) -> Option<i64> {
     let best = a.moves[a.best]
     let lead = a.moves[a.fastest]
@@ -306,6 +308,7 @@ priv fn duel_select(mut a: Duelist, mut d: Duelist, path: u32, mut abandoned: bo
     choose_duel_bait(mut a, mut d, { bait, mut x, mut y => duel_select_choice(mut x, mut y, path, bait, mut abandoned) })
 }
 
+@inline(always)
 priv fn duel_select_choice(mut a: Duelist, mut d: Duelist, path: u32, bait: bool, mut abandoned: bool) -> i64 {
     let first = if path == 0 { a.boosting ?? return 0 } else { (path & 3).to_u64() - 1 }
     if bait && d.shields > 0 && a.count > 1 {

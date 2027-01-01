@@ -130,13 +130,13 @@ priv struct DuelState {
     abandoned: bool = false,
     // Keep the actions for a caller that can read them after the battle.
     record: bool = false,
-    // Keep each value that a caller can read after the battle: the turns to a
-    // knockout of a dropped decision, and ordered. A recorded duel is exact.
+    // Keep the turns to a knockout of a dropped decision. Only a side that leaves the engine needs them.
     exact: bool = false,
     shields: ShieldPolicy = .Ai,
     // The charged move of the second side lands first.
     swapped: bool = false,
-    // The order of the two sides changed the battle. Only an exact duel sets it.
+    // Set ordered when the order of the two sides changes the battle.
+    checks_order: bool = false,
     ordered: bool = false,
     search: DuelSearch = DuelSearch {},
     stack: Vec<SurvivalState> = [],
