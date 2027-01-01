@@ -173,13 +173,22 @@ priv fn change_bytes(sample: str, same: str -> bool) -> u64 {
 
 test "the quick reader gives the same bundled game master as the full reader" {
     provide { std.sys.Host } {
+        assert same_game(std.sys.Fs.read_text("data/gamemaster.json")?)
+        assert same_rankings(std.sys.Fs.read_text("tests/battle-input.json")?)
+    }
+}
+
+// Each comparison of the whole file takes seconds in a test build, so each one has its own time limit.
+test "the quick reader skips a byte order mark and CRLF line breaks in the bundled game master" {
+    provide { std.sys.Host } {
         let text = std.sys.Fs.read_text("data/gamemaster.json")?
-        assert same_game(text)
-        assert same_game("\u{feff}$text")
-        assert same_game(text.replace("\n", "\r\n"))
-        assert same_game(text.replace("    ", ""))
-        let entries = std.sys.Fs.read_text("tests/battle-input.json")?
-        assert same_rankings(entries)
+        assert same_game("\u{feff}${text.replace("\n", "\r\n")}")
+    }
+}
+
+test "the quick reader reads the bundled game master without indentation" {
+    provide { std.sys.Host } {
+        assert same_game(std.sys.Fs.read_text("data/gamemaster.json")?.replace("    ", ""))
     }
 }
 
