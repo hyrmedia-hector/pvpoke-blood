@@ -132,42 +132,13 @@ priv struct IvRank {
     index: u64,
 }
 
-// For a short list, keep only the requested number of spreads. Insert a
-// tie after the earlier spreads. A worse spread requires only one comparison.
-priv fn keep_spread(mut keys: Vec<IvRank>, mut rows: Vec<Stats>, count: u64,
-                    order: IvOrder, value: f64, stats: Stats) {
-    let end = keys.len()
-    if end == count && iv_compare(value, keys[end - 1].value, order) != .Less { return }
-    let pos = end
-    if end == count {
-        pos -= 1
-    } else {
-        rows.push(stats)
-        keys.push(IvRank { value, index: end })
-    }
-    let index = keys[pos].index
-    while pos > 0 && iv_compare(value, keys[pos - 1].value, order) == .Less {
-        keys[pos] = keys[pos - 1]
-        pos -= 1
-    }
-    keys[pos] = IvRank { value, index }
-    rows[index] = stats
-}
-
-priv fn rank_spreads(floor_level: f64, b: Base, limit: i64, cap: f64, floor: i64, sort: IvStat,
-                     order: IvOrder, count: u64, filters: [IvFilter]) -> Vec<Stats> {
-    let end = if cap.is_nan() { 0.0 } else { std.num.min(((cap - 1.0) * 2.0).ceil(), (NUM_CPMS - 1).to_f64()) }
-    let start = if floor_level.is_nan() { 0.0 } else { std.num.clamp((floor_level - 1.0) * 2.0, -1.0, NUM_CPMS.to_f64()) }
-    let first = if limit > 500 { (start.to_i64() + 1).to_u64() } else { 0 }
-    if first.to_f64() > end || count == 0 { return [] }
-    let n = (16 - std.num.clamp(floor, 0, 16)).to_u64()
-    // Bound the number of key moves per insertion. Sort longer lists once.
-    let small = count <= 32
-    let capacity = if small { std.num.min(count, n * n * n) } else { n * n * n }
-    let rows: Vec<Stats> = Vec.with_capacity(capacity)
-    let keys: Vec<IvRank> = Vec.with_capacity(capacity)
+// This rank makes no assumption about the base stats and the CP limit.
+priv fn rank_any(b: Base, floor: i64, first: u64, last: u64, limit: i64, sort: IvStat, order: IvOrder,
+                 count: u64, filters: [IvFilter]) -> Vec<Stats> {
+    let rows: Vec<Stats> = []
+    let keys: Vec<IvRank> = []
     let best: Option<f64> = .None
-    for_each_highest_level(b, floor, first, end.to_u64(), limit) { ivs, found =>
+    for_each_highest_level(b, floor, first, last, limit) { ivs, found =>
         let .Some(fit) = found else { return }
         let stats = combination(b, ivs, fit)
         let value = stats.stat(sort)
@@ -181,20 +152,26 @@ priv fn rank_spreads(floor_level: f64, b: Base, limit: i64, cap: f64, floor: i64
         for f in filters {
             if stats.stat(f.stat) < f.minimum { return }
         }
-        if small {
-            keep_spread(mut keys, mut rows, count, order, value, stats)
-        } else {
-            keys.push(IvRank { value, index: rows.len() })
-            rows.push(stats)
-        }
+        keys.push(IvRank { value, index: rows.len() })
+        rows.push(stats)
     }
-    if !small {
-        keys.sort_by { a, b => iv_compare(a.value, b.value, order) }
-        keys.truncate(count)
-    }
+    keys.sort_by { a, b => iv_compare(a.value, b.value, order) }
+    keys.truncate(count)
     let out: Vec<Stats> = Vec.with_capacity(keys.len())
     for key in keys { out.push(rows[key.index]) }
     move out
+}
+
+priv fn rank_spreads(floor_level: f64, b: Base, limit: i64, cap: f64, floor: i64, sort: IvStat,
+                     order: IvOrder, count: u64, filters: [IvFilter]) -> Vec<Stats> {
+    let end = if cap.is_nan() { 0.0 } else { std.num.min(((cap - 1.0) * 2.0).ceil(), (NUM_CPMS - 1).to_f64()) }
+    let start = if floor_level.is_nan() { 0.0 } else { std.num.clamp((floor_level - 1.0) * 2.0, -1.0, NUM_CPMS.to_f64()) }
+    let first = if limit > 500 { (start.to_i64() + 1).to_u64() } else { 0 }
+    if first.to_f64() > end || count == 0 { return [] }
+    let n = (16 - std.num.clamp(floor, 0, 16)).to_u64()
+    if n == 0 { return [] }
+    if is_regular(b, limit) { return rank_regular(b, n, first, end.to_u64(), limit, sort, order, count, filters) }
+    rank_any(b, floor, first, end.to_u64(), limit, sort, order, count, filters)
 }
 
 pub fn top_spreads(s: Species, limit: i64, cap: f64, minimum: i64, count: u64) -> Vec<Stats> {
