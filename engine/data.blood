@@ -107,7 +107,7 @@ priv fn validate_master(data: Master) -> Map<str, u64> fails { Invalid } {
     for i in 0..data.scenarios.len() {
         if data.scenarios[i].slug.is_empty() { add_problem(mut problems, "rankingScenarios[$i] has no slug") }
     }
-    let moves: Map<str, u64> = Map.new()
+    let moves: Map<str, u64> = Map.with_capacity(data.moves.len())
     for i in 0..data.moves.len() {
         let m = data.moves[i]
         if m.id.is_empty() { add_problem(mut problems, "moves[$i] has no moveId") }
@@ -117,7 +117,7 @@ priv fn validate_master(data: Master) -> Map<str, u64> fails { Invalid } {
         }
         moves.insert(m.id.clone(), i)
     }
-    let ids: Set<str> = Set.new()
+    let ids: Set<str> = Set.with_capacity(data.pokemon.len())
     for i in 0..data.pokemon.len() {
         let s = data.pokemon[i]
         if !valid_species_id(s.id) {
@@ -161,6 +161,18 @@ priv fn check_element(value: str) fails { std.json.Bad } {
 }
 
 pub fn parse_with_rules(source: [u8], rules: SiteRules) -> Game fails { JsonError, Invalid } {
+    let text: Option<str> = try std.text.from_utf8_slice(source)
+    if text is .Some(t) { return parse_text(t, rules)? }
+    full_parse(source, rules)?
+}
+
+priv fn parse_text(text: str, rules: SiteRules) -> Game fails { JsonError, Invalid } {
+    let quick: Option<Game> = try quick_game(text, rules)
+    if move quick is .Some(g) { return move g }
+    full_parse(text, rules)?
+}
+
+priv fn full_parse(source: [u8], rules: SiteRules) -> Game fails { JsonError, Invalid } {
     let text = json_bytes(source, "GameMasterJson")?
     decode_master(text, rules) catch {
         std.json.Bad { at, expected, .. } => fail decoder_error(text, "GameMasterJson", at, expected),
@@ -171,27 +183,40 @@ pub fn parse_with_rules(source: [u8], rules: SiteRules) -> Game fails { JsonErro
 priv fn decode_master(text: str, rules: SiteRules) -> Game fails { std.json.Bad, Invalid } {
     let file = std.json.decode<MasterFile>(text)?
     let data = Master {
-        settings: file.settings ?? Settings {},
-        pokemon: Vec.with_capacity(file.pokemon.len()), moves: Vec.with_capacity(file.moves.len()),
+        settings: file.settings ?? Settings {}, pokemon: Vec.with_capacity(file.pokemon.len()), moves: [],
         cups: move file.cups, scenarios: move file.scenarios, banned: move file.banned, formats: move file.formats,
     }
+    check_master(data)?
+    for entry in move file.pokemon { data.pokemon.push(decode_species(move entry)?) }
+    let entries: Vec<MoveData> = Vec.with_capacity(file.moves.len())
+    for entry in move file.moves { entries.push(decode_move(move entry)?) }
+    if file.settings.is_none() { fail Invalid { reason: "gamemaster: settings missing" } }
+    build_game(move data, move entries, rules)?
+}
+
+priv fn check_master(data: Master) fails { std.json.Bad } {
     check_int(data.settings.max_buff_stages, "maxBuffStages")?
     for scenario in data.scenarios {
         check_pair(scenario.shields, "shields")?
         check_pair(scenario.energy, "energy")?
     }
     for format in data.formats { check_int(format.cp, "cp")? }
-    for entry in move file.pokemon { data.pokemon.push(decode_species(move entry)?) }
-    let entries: Vec<MoveData> = Vec.with_capacity(file.moves.len())
-    for entry in move file.moves {
-        let m = decode_move(move entry)?
-        data.moves.push(build_move_template(m))
-        entries.push(move m)
-    }
-    if file.settings.is_none() { fail Invalid { reason: "gamemaster: settings missing" } }
+}
+
+// A failure here only means that the full reader must give the result.
+priv fn quick_game(text: str, rules: SiteRules) -> Game fails { QuickStop, std.json.Bad, Invalid } {
+    let entries: Vec<MoveData> = []
+    let data = quick_master(text, mut entries)?
+    check_master(data)?
+    build_game(move data, move entries, rules)?
+}
+
+priv fn build_game(move data: Master, move entries: Vec<MoveData>, rules: SiteRules) -> Game fails { Invalid } {
+    data.moves = Vec.with_capacity(entries.len())
+    for m in entries { data.moves.push(build_move_template(m)) }
     let moves = validate_master(data)?
     data.pokemon.sort_by { a, b => std.text.cmp(a.name, b.name) }
-    let species: Map<str, u64> = Map.new()
+    let species: Map<str, u64> = Map.with_capacity(data.pokemon.len())
     for i in 0..data.pokemon.len() { species.insert(data.pokemon[i].id.clone(), i) }
     Game { data: move data, species: move species, moves: move moves, entries: move entries, rules }
 }
@@ -201,7 +226,11 @@ pub fn parse(source: [u8]) -> Game fails { JsonError, Invalid } {
 }
 
 pub fn load_with_rules(path: str, rules: SiteRules) -> Game needs { std.sys.Fs } fails { std.sys.IoError, JsonError, Invalid } {
-    parse_with_rules(std.sys.Fs.read(path)?, rules)?
+    let source = std.sys.Fs.read(path)?
+    if !std.bytes.is_valid_utf8(source) { return full_parse(source, rules)? }
+    // Keep the bytes in place, because a copy of the file costs more than its check.
+    let text = source.into_str() ?? fail JsonError { reason: "invalid unicode code point" }
+    parse_text(text, rules)?
 }
 
 pub fn load(path: str) -> Game needs { std.sys.Fs } fails { std.sys.IoError, JsonError, Invalid } {

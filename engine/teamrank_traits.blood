@@ -16,7 +16,38 @@ pub struct Traits {
     pub cons: Vec<str> = [],
 }
 
-priv fn bulk_trait(mut t: Traits, p: Fighter, cp: i64) -> i64 {
+// The output lists follow this order. All pros come before all cons.
+// The two name tables must use the same order.
+@derive(Copy, Eq, std.BitFlags)
+priv enum Trait {
+    ExtremelyBulky, Bulky, Spammy, Agile, Flexible, Dynamic, FastPressure, ShieldPressure, Defensive, Momentum,
+    GlassCannon, Glassy, LessBulky, Slow, Clumsy, Inflexible, LowFastPressure, LowShieldPressure,
+    Vulnerable, Volatile, Chaotic, Technical, Inconsistent,
+}
+
+priv const PRO_NAMES: [str; 10] = [
+    "Extremely Bulky", "Bulky", "Spammy", "Agile", "Flexible", "Dynamic", "Fast Move Pressure", "Shield Pressure",
+    "Defensive", "Momentum",
+]
+priv const CON_NAMES: [str; 13] = [
+    "Glass Cannon", "Glassy", "Less Bulky", "Slow", "Clumsy", "Inflexible", "Low Fast Move Pressure",
+    "Low Shield Pressure", "Vulnerable", "Volatile", "Chaotic", "Technical", "Inconsistent",
+]
+priv const PRO_BITS: u64 = (1 << PRO_NAMES.len()) - 1
+
+priv fn add(mut t: std.Flags<Trait>, x: Trait) { let _ = t.insert(x) }
+
+priv fn names_of(names: [str], bits: u64) -> Vec<str> {
+    let list: Vec<str> = []
+    for i in 0..names.len() { if bits >> i & 1 != 0 { list.push(names[i].clone()) } }
+    move list
+}
+
+priv fn trait_names(t: std.Flags<Trait>) -> Traits {
+    Traits { pros: names_of(PRO_NAMES, t.bits()), cons: names_of(CON_NAMES, t.bits() >> PRO_NAMES.len()) }
+}
+
+priv fn bulk_trait(mut t: std.Flags<Trait>, p: Fighter, cp: i64) -> i64 {
     let scale: [f64; 4] = match cp {
         500 => [4000.0, 6000.0, 8000.0, 12000.0],
         2500 => [19000.0, 22000.0, 25000.0, 31000.0],
@@ -26,22 +57,22 @@ priv fn bulk_trait(mut t: Traits, p: Fighter, cp: i64) -> i64 {
     let bulk = p.stats.def * p.stats.hp.to_f64() * p.shadow_defense()
     if bulk <= scale[0] {
         let glass = (p.stats.atk * p.shadow_attack()).pow(2.0) > bulk
-        t.cons.push(if glass { "Glass Cannon" } else { "Glassy" })
+        add(mut t, if glass { .GlassCannon } else { .Glassy })
         return -2
     }
-    if bulk <= scale[1] { t.cons.push("Less Bulky"); return -1 }
-    if bulk >= scale[3] { t.pros.push("Extremely Bulky"); return 2 }
-    if bulk >= scale[2] { t.pros.push("Bulky"); return 1 }
+    if bulk <= scale[1] { add(mut t, .LessBulky); return -1 }
+    if bulk >= scale[3] { add(mut t, .ExtremelyBulky); return 2 }
+    if bulk >= scale[2] { add(mut t, .Bulky); return 1 }
     0
 }
 
-priv fn speed_traits(mut t: Traits, fast: Move, cheapest: Move) {
+priv fn speed_traits(mut t: std.Flags<Trait>, fast: Move, cheapest: Move) {
     let cycles = (cheapest.energy.to_f64() * 2.0 / fast.gain.to_f64()).ceil()
     let seconds = cycles * fast.cooldown.to_f64() * 0.001
-    if seconds <= 12.0 { t.pros.push("Spammy") }
-    else if seconds >= 19.0 { t.cons.push("Slow") }
-    if fast.cooldown == 500 { t.pros.push("Agile") }
-    else if fast.cooldown >= 2000 { t.cons.push("Clumsy") }
+    if seconds <= 12.0 { add(mut t, .Spammy) }
+    else if seconds >= 19.0 { add(mut t, .Slow) }
+    if fast.cooldown == 500 { add(mut t, .Agile) }
+    else if fast.cooldown >= 2000 { add(mut t, .Clumsy) }
 }
 
 @derive(Copy)
@@ -52,11 +83,22 @@ priv struct TraitPressure {
     ratio: f64,
 }
 
-priv fn TraitPressure.charged(q: TraitPressure, s: Species, m: Move, eff: f64) -> f64 {
-    let power = m.power.to_f64() * stab(s, m) * q.shadow * eff * q.ratio
-    let speed = (m.energy.to_f64() / q.gain).ceil() * q.turns
-    power * (30.0 / speed)
+// A charged move with the factors that do not depend on the defender.
+@derive(Copy)
+priv struct ChargedPressure {
+    power: f64 = 0.0,
+    ratio: f64 = 0.0,
+    pace: f64 = 0.0,
+    type_id: u64 = NUM_TYPES,
 }
+
+priv fn TraitPressure.charged(q: TraitPressure, m: Move, bonus: f64, type_id: u64) -> ChargedPressure {
+    let speed = (m.energy.to_f64() / q.gain).ceil() * q.turns
+    ChargedPressure { power: m.power.to_f64() * bonus * q.shadow, ratio: q.ratio, pace: 30.0 / speed, type_id }
+}
+
+@inline(always)
+priv fn ChargedPressure.at(c: ChargedPressure, eff: f64) -> f64 { c.power * eff * c.ratio * c.pace }
 
 priv fn one_charged_type(g: Game, p: Fighter) -> bool fails { Invalid } {
     let .Some(second) = p.charged_slot(1) else { return true }
@@ -65,17 +107,17 @@ priv fn one_charged_type(g: Game, p: Fighter) -> bool fails { Invalid } {
     move_type(g, p, g.data.moves[first]) == move_type(g, p, g.data.moves[second])
 }
 
-priv fn coverage_traits(g: Game, mut t: Traits, p: Fighter, q: TraitPressure) fails { Invalid } {
+priv fn coverage_traits(g: Game, mut t: std.Flags<Trait>, p: Fighter, charged: [ChargedPressure; 3]) fails { Invalid } {
     let power = 0.0
     let resisted: u64 = 0
     let super_effective: u64 = 0
-    for defender in TYPE_NAMES {
+    for defender in 0..NUM_TYPES {
         let best = 0.0
         let best_eff = 0.0
         for i in 0..p.count {
-            let index = p.charged[i]
-            let eff = against(move_type(g, p, g.data.moves[index]), defender)
-            best = std.num.max(best, q.charged(g.data.pokemon[p.species], g.data.moves[index], eff))
+            let c = charged[i]
+            let eff = if c.type_id < NUM_TYPES { TYPE_CHART[defender][c.type_id] } else { 1.0 }
+            best = std.num.max(best, c.at(eff))
             best_eff = std.num.max(best_eff, eff)
         }
         power += best
@@ -85,123 +127,153 @@ priv fn coverage_traits(g: Game, mut t: Traits, p: Fighter, q: TraitPressure) fa
     power /= NUM_TYPES.to_f64()
     let one = one_charged_type(g, p)?
     if resisted == 0 && super_effective >= 5 && power >= 200.0 {
-        t.pros.push("Flexible")
-        if one { t.cons.push("Inflexible") }
+        add(mut t, .Flexible)
+        if one { add(mut t, .Inflexible) }
     } else if one || (resisted >= 2 && power <= 240.0 && p.species_id(g) != "mew") {
-        t.cons.push("Inflexible")
+        add(mut t, .Inflexible)
     }
 }
 
-priv fn pressure_traits(g: Game, mut t: Traits, p: Fighter, q: TraitPressure, best: Move) {
-    let s = g.data.pokemon[p.species]
-    let fast = g.data.moves[p.fast]
-    let dpt = fast.power.to_f64() * stab(s, fast) * q.shadow * q.ratio / q.turns
-    if dpt >= 4.0 { t.pros.push("Fast Move Pressure") }
-    else if dpt <= 2.0 { t.cons.push("Low Fast Move Pressure") }
-    let shield = q.charged(s, best, 1.0)
-    if shield >= 210.0 || p.species_id(g) == "aegislash_shield" { t.pros.push("Shield Pressure") }
-    else if shield <= 150.0 { t.cons.push("Low Shield Pressure") }
+priv fn pressure_traits(mut t: std.Flags<Trait>, id: str, dpt: f64, shield: f64) {
+    if dpt >= 4.0 { add(mut t, .FastPressure) }
+    else if dpt <= 2.0 { add(mut t, .LowFastPressure) }
+    if shield >= 210.0 || id == "aegislash_shield" { add(mut t, .ShieldPressure) }
+    else if shield <= 150.0 { add(mut t, .LowShieldPressure) }
 }
 
-priv fn typing_traits(mut t: Traits, s: Species, bulk: i64) {
+priv fn typing_traits(mut t: std.Flags<Trait>, values: [f64; 18], bulk: i64) {
     let resists: u64 = 0
     let weak: u64 = 0
     let volatile = false
-    for element in TYPE_NAMES {
-        let value = effectiveness(element, s.types)
+    for value in values {
         if value < 0.9 { resists += 1 }
         if value > 1.1 { weak += 1 }
         if value > 2.0 { volatile = true }
     }
-    if resists >= 6 && weak < resists && bulk >= 0 { t.pros.push("Defensive") }
-    else if weak >= 5 && weak > resists { t.cons.push("Vulnerable") }
-    if volatile { t.cons.push("Volatile") }
+    if resists >= 6 && weak < resists && bulk >= 0 { add(mut t, .Defensive) }
+    else if weak >= 5 && weak > resists { add(mut t, .Vulnerable) }
+    if volatile { add(mut t, .Volatile) }
 }
 
-priv fn move_traits(g: Game, mut t: Traits, a: Side, driven: bool) {
-    let p = a.fighter
-    let chaotic = false
-    let momentum = false
+priv fn move_traits(g: Game, mut t: std.Flags<Trait>, p: Fighter, debuff: [bool; 3], driven: bool) {
     let technical = p.form_source.is_some()
     for i in 0..(p.count + 1) {
         let index = if i == 0 { p.fast } else { p.charged[i - 1] }
         match g.data.moves[index].id {
-            "OCTAZOOKA" | "LEAF_TORNADO" | "MIRROR_SHOT" | "MUDDY_WATER" | "TRI_ATTACK" => chaotic = true,
-            "POWER_UP_PUNCH" | "FLAME_CHARGE" | "FELL_STINGER" => momentum = true,
+            "OCTAZOOKA" | "LEAF_TORNADO" | "MIRROR_SHOT" | "MUDDY_WATER" | "TRI_ATTACK" => add(mut t, .Chaotic),
+            "POWER_UP_PUNCH" | "FLAME_CHARGE" | "FELL_STINGER" => add(mut t, .Momentum),
             "BUBBLE_BEAM" | "ICY_WIND" | "LUNGE" | "SAND_TOMB" | "ACID_SPRAY" => technical = true,
             _ => {}
         }
-        if i > 0 && a.active.debuff[i - 1] { technical = true }
+        if i > 0 && debuff[i - 1] { technical = true }
     }
-    if chaotic { t.cons.push("Chaotic") }
-    if momentum { t.pros.push("Momentum") }
-    if technical && driven { t.cons.push("Technical") }
+    if technical && driven { add(mut t, .Technical) }
 }
 
 // A duplicate species uses the last entry for traits. Move selection uses the first.
+priv fn score_traits(mut t: std.Flags<Trait>, id: str, entries: [Entry], driven: bool) {
+    let i = entries.len()
+    while i > 0 {
+        i -= 1
+        // The length and the first byte reject almost all other names.
+        if entries[i].id.len() != id.len() { continue }
+        if !id.is_empty() && entries[i].id.byte(0) != id.byte(0) { continue }
+        if entries[i].id != id { continue }
+        let scores = entries[i].scores
+        if driven && ((scores.len() > 2 && scores[2] >= 90.0) || (scores.len() > 3 && scores[3] >= 90.0)) {
+            add(mut t, .Dynamic)
+        }
+        if scores.len() > 5 && scores[5] <= 75.0 { add(mut t, .Inconsistent) }
+        return
+    }
+}
+
 pub fn generate_traits(g: Game, p: Fighter, cp: i64, entries: [Entry]) -> Traits fails { Invalid } {
+    trait_names(trait_flags(g, p, cp, entries)?)
+}
+
+priv fn trait_flags(g: Game, p: Fighter, cp: i64, entries: [Entry]) -> std.Flags<Trait> fails { Invalid } {
     let fast = g.data.moves[team_fast(g, p)?]
     if p.count == 0 { fail Invalid { reason: "teamranker: a required charged move slot is empty" } }
-    let a = side(p, 0, 0)
-    reset_neutral(g, mut a)
-    let fastest = p.pre_auto_fastest ?? p.charged[a.active.fastest]
-    let best = p.pre_auto_best ?? p.charged[a.active.best]
-    let t = Traits {}
-    let bulk = bulk_trait(mut t, p, cp)
-    speed_traits(mut t, fast, g.data.moves[fastest])
+    let s = g.data.pokemon[p.species]
+    let known = current_types(s)
     let defense = match cp { 500 => 75.0, 2500 => 150.0, 10000 => 170.0, _ => 120.0 }
     let pressure = TraitPressure {
         gain: fast.gain.to_f64(), turns: fast.cooldown.to_f64() / 500.0,
         shadow: p.shadow_attack(), ratio: p.stats.atk / defense,
     }
-    coverage_traits(g, mut t, p, pressure)?
-    let driven = fast.gain.to_f64() / fast.cooldown.to_f64() >= 3.0 / 500.0
-    let inconsistent = false
-    let i = entries.len()
-    while i > 0 {
-        i -= 1
-        if entries[i].id != p.species_id(g) { continue }
-        let scores = entries[i].scores
-        if driven && ((scores.len() > 2 && scores[2] >= 90.0) || (scores.len() > 3 && scores[3] >= 90.0)) {
-            t.pros.push("Dynamic")
-        }
-        inconsistent = scores.len() > 5 && scores[5] <= 75.0
-        break
+    let quick = fast.power.to_f64() * stab_with(s, known, fast)
+    let hits: [i64; 3] = [0, 0, 0]
+    let charged = [ChargedPressure {}; 3]
+    for i in 0..p.count {
+        let m = g.data.moves[p.charged[i]]
+        let bonus = stab_with(s, known, m)
+        hits[i] = (m.power.to_f64() * bonus).floor().to_i64()
+        charged[i] = pressure.charged(m, bonus, move_type_id(g, p, m))
     }
-    pressure_traits(g, mut t, p, pressure, g.data.moves[best])
-    typing_traits(mut t, g.data.pokemon[p.species], bulk)
-    move_traits(g, mut t, a, driven)
-    if inconsistent { t.cons.push("Inconsistent") }
-    move t
+    let active = ordered_moves(g, p, Active {}, quick.floor().to_i64(), hits)
+    let t = std.Flags.empty<Trait>()
+    let bulk = bulk_trait(mut t, p, cp)
+    speed_traits(mut t, fast, g.data.moves[p.pre_auto_fastest ?? p.charged[active.fastest]])
+    coverage_traits(g, mut t, p, charged)?
+    let driven = fast.gain.to_f64() / fast.cooldown.to_f64() >= 3.0 / 500.0
+    let id = p.species_id(g)
+    score_traits(mut t, id, entries, driven)
+    let best = if p.pre_auto_best is .Some(index) {
+        let m = g.data.moves[index]
+        pressure.charged(m, stab_with(s, known, m), NUM_TYPES)
+    } else { charged[active.best] }
+    pressure_traits(mut t, id, quick * pressure.shadow * pressure.ratio / pressure.turns, best.at(1.0))
+    typing_traits(mut t, if known { s.type_eff } else { effectiveness_table(s.types) }, bulk)
+    move_traits(g, mut t, p, active.debuff, driven)
+    t
 }
 
 pub struct Similarity {
     pub cp: i64,
     pub rankings: Vec<Entry> = [],
-    cache: Map<u64, Traits> = Map.new(),
+    cache: Map<u64, std.Flags<Trait>> = Map.new(),
 }
 
 pub fn Similarity.traits(s: Similarity, index: u64) -> Option<Traits> {
-    s.cache.lookup(index)
+    let .Some(t) = s.cache.lookup(index) else { return .None }
+    .Some(trait_names(t))
 }
 
-priv fn trait_similarity(a: Traits, b: Traits) -> f64 {
-    let score: f64 = 0.0
-    for x in a.pros {
-        for y in b.pros {
-            if x == y {
-                score += match x { "Bulky" => 250.0, "Extremely Bulky" => 450.0, _ => 100.0 }
-            }
-            if (x == "Bulky" && y == "Extremely Bulky") || (y == "Bulky" && x == "Extremely Bulky") { score += 25.0 }
-        }
-    }
-    for x in a.cons {
-        for y in b.cons {
-            if x == y { score += 50.0 }
-            if (x == "Less Bulky" && y == "Glass Cannon") || (y == "Less Bulky" && x == "Glass Cannon") { score += 25.0 }
+// The score is a sum over all pairs of a trait from each side.
+priv fn trait_similarity(a: std.Flags<Trait>, b: std.Flags<Trait>) -> f64 {
+    let shared = a.intersection(b)
+    let pros = std.BitSet64.from_bits(shared.bits() & PRO_BITS).count_ones()
+    let score = pros * 100 + (shared.count() - pros) * 50
+    if shared.contains(.Bulky) { score += 150 }
+    if shared.contains(.ExtremelyBulky) { score += 350 }
+    score += close_traits(a, b, .Bulky, .ExtremelyBulky) + close_traits(a, b, .LessBulky, .GlassCannon)
+    score.to_f64()
+}
+
+priv fn close_traits(a: std.Flags<Trait>, b: std.Flags<Trait>, x: Trait, y: Trait) -> u64 {
+    let pairs = (if a.contains(x) && b.contains(y) { 1 } else { 0 }) + (if a.contains(y) && b.contains(x) { 1 } else { 0 })
+    pairs * 25
+}
+
+// The caller can supply unknown names and repeat a name. Each one counts separately.
+priv fn supplied_similarity(a: std.Flags<Trait>, b: Traits) -> f64 {
+    named_similarity(a, b.pros, PRO_NAMES, 0) + named_similarity(a, b.cons, CON_NAMES, PRO_NAMES.len())
+}
+
+priv fn named_similarity(a: std.Flags<Trait>, supplied: [str], names: [str], first: u64) -> f64 {
+    let score = 0.0
+    for name in supplied {
+        for i in 0..names.len() {
+            if names[i] == name { score += trait_similarity(a, std.Flags.from_bits_truncate<Trait>(1 << (first + i))) }
         }
     }
     score
+}
+
+priv fn same_without_shadow(a: str, b: str) -> bool {
+    if !a.contains("_shadow") && !b.contains("_shadow") { return a == b }
+    strip_first(a, "_shadow") == strip_first(b, "_shadow")
 }
 
 pub fn Similarity.calculate(
@@ -210,7 +282,7 @@ pub fn Similarity.calculate(
 ) -> f64 fails { Invalid } {
     if index >= list.len() { fail Invalid { reason: "unknown candidate index $index" } }
     let p = list[index]
-    if strip_first(p.species_id(g).to_owned(), "_shadow") == strip_first(own.species_id(g).to_owned(), "_shadow") { return -1.0 }
+    if same_without_shadow(p.species_id(g), own.species_id(g)) { return -1.0 }
     let score: f64 = 0.0
     for element in g.data.pokemon[p.species].types {
         if element != "none" && g.data.pokemon[own.species].types.contains(element) { score += 400.0 }
@@ -221,10 +293,10 @@ pub fn Similarity.calculate(
             if p.charged[i] == own.charged[j] { score += 200.0 }
         }
     }
-    let original = traits ?? generate_traits(g, own, s.cp, s.rankings)?
-    let compared = generate_traits(g, p, s.cp, s.rankings)?
-    score += trait_similarity(compared, original)
-    s.cache.insert(index, move compared)
+    let original = if traits.is_some() { std.Flags.empty<Trait>() } else { trait_flags(g, own, s.cp, s.rankings)? }
+    let compared = trait_flags(g, p, s.cp, s.rankings)?
+    score += if traits is .Some(names) { supplied_similarity(compared, names) } else { trait_similarity(compared, original) }
+    s.cache.insert(index, compared)
     if factor_ranking && p.overall != 0.0 { score *= p.overall.pow(1.5) }
     score
 }

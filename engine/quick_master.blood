@@ -1,0 +1,340 @@
+namespace pvpoke
+
+// A species takes about this many bytes in a file without spaces.
+priv const QUICK_SPECIES_BYTES: u64 = 512
+
+// A repeated field is an error, so only the full reader can handle it.
+@inline(always)
+priv fn quick_once(mut seen: u64, field: u64) fails { QuickStop } {
+    let bit = 1u64 << field
+    if seen & bit != 0 { fail QuickStop {} }
+    seen |= bit
+}
+
+priv fn quick_base(text: str, mut at: u64) -> Base fails { QuickStop } {
+    let base = Base {}
+    let seen = 0u64
+    let more = quick_open(text, mut at, '{', '}')?
+    while more {
+        match quick_key(text, mut at)? {
+            "atk" => { quick_once(mut seen, 0)?; base.atk = quick_float(text, mut at)? },
+            "def" => { quick_once(mut seen, 1)?; base.def = quick_float(text, mut at)? },
+            "hp" => { quick_once(mut seen, 2)?; base.hp = quick_float(text, mut at)? },
+            _ => quick_skip(text, mut at, 0)?,
+        }
+        more = quick_next(text, mut at, '}')?
+    }
+    base
+}
+
+priv fn quick_spreads(text: str, mut at: u64) -> Map<str, Vec<f64>> fails { QuickStop } {
+    let spreads: Map<str, Vec<f64>> = Map.with_capacity(4)
+    let more = quick_open(text, mut at, '{', '}')?
+    while more {
+        let name = quick_string(text, mut at)?
+        quick_colon(text, mut at)?
+        let values: Vec<f64> = Vec.with_capacity(4)
+        quick_take(text, mut at, '[')?
+        for i in 0..4u64 {
+            if i > 0 { quick_take(text, mut at, ',')? }
+            quick_space(text, mut at)
+            let value = quick_float(text, mut at)?
+            values.push(if i == 0 { value } else { iv_value(value) })
+            quick_space(text, mut at)
+        }
+        quick_take(text, mut at, ']')?
+        let count = spreads.len()
+        spreads.insert(move name, move values)
+        if spreads.len() == count { fail QuickStop {} }
+        more = quick_next(text, mut at, '}')?
+    }
+    move spreads
+}
+
+priv fn quick_family(text: str, mut at: u64) -> Family fails { QuickStop } {
+    let family = Family {}
+    let seen = 0u64
+    let more = quick_open(text, mut at, '{', '}')?
+    while more {
+        match quick_key(text, mut at)? {
+            "id" => { quick_once(mut seen, 0)?; family.id = quick_string(text, mut at)? },
+            "parent" => { quick_once(mut seen, 1)?; family.parent = quick_string(text, mut at)?; family.has_parent = true },
+            "evolutions" => { quick_once(mut seen, 2)?; family.evolutions = quick_strings(text, mut at)? },
+            _ => quick_skip(text, mut at, 0)?,
+        }
+        more = quick_next(text, mut at, '}')?
+    }
+    if seen & 1 == 0 { fail QuickStop {} }
+    move family
+}
+
+priv fn quick_form(text: str, mut at: u64) -> FormFile fails { QuickStop } {
+    let form = FormFile {
+        change_type: .Set, trigger: "", effect: .None, move_id: .None,
+        alternative_form_id: .None, default_form_id: .None, amount: .None,
+    }
+    let seen = 0u64
+    let more = quick_open(text, mut at, '{', '}')?
+    while more {
+        match quick_key(text, mut at)? {
+            "type" => {
+                quick_once(mut seen, 0)?
+                form.change_type = match quick_word(text, mut at)? { "set" => .Set, "toggle" => .Toggle, _ => fail QuickStop {} }
+            },
+            "trigger" => { quick_once(mut seen, 1)?; form.trigger = quick_string(text, mut at)? },
+            "effect" => { quick_once(mut seen, 2)?; form.effect = .Some(quick_string(text, mut at)?) },
+            "moveId" => { quick_once(mut seen, 3)?; form.move_id = .Some(quick_string(text, mut at)?) },
+            "moveIDs" => { quick_once(mut seen, 4)?; form.move_ids = quick_strings(text, mut at)? },
+            "alternativeFormId" => { quick_once(mut seen, 5)?; form.alternative_form_id = .Some(quick_string(text, mut at)?) },
+            "defaultFormId" => { quick_once(mut seen, 6)?; form.default_form_id = .Some(quick_string(text, mut at)?) },
+            "resetOnSwitch" => { quick_once(mut seen, 7)?; form.reset_on_switch = quick_bool(text, mut at)? },
+            "amount" => { quick_once(mut seen, 8)?; form.amount = .Some(quick_float(text, mut at)?) },
+            "animationTime" => { quick_once(mut seen, 9)?; form.animation_time = quick_int(text, mut at)? },
+            _ => quick_skip(text, mut at, 0)?,
+        }
+        more = quick_next(text, mut at, '}')?
+    }
+    if seen & 3 != 3 { fail QuickStop {} }
+    move form
+}
+
+// Most names differ in length, so compare the lengths first.
+priv fn quick_type(name: str) -> u64 fails { QuickStop } {
+    for i in 0..NUM_TYPES {
+        if TYPE_NAMES[i].len() == name.len() && TYPE_NAMES[i] == name { return i }
+    }
+    fail QuickStop {}
+}
+
+priv fn quick_types(text: str, mut at: u64, mut s: Species) fails { QuickStop } {
+    s.types = quick_strings(text, mut at)?
+    if s.types.len() != 2 { fail QuickStop {} }
+    for i in 0..2u64 {
+        if s.types[i] == "none" { continue }
+        let id = quick_type(s.types[i])?
+        s.type_ids[i] = id
+        for j in 0..NUM_TYPES { s.type_eff[j] *= TYPE_CHART[id][j] }
+    }
+}
+
+// The full reader reports a cost of true.
+priv fn quick_cost(text: str, mut at: u64, mut s: Species) fails { QuickStop } {
+    if quick_byte(text, at) == 'f' { quick_literal(text, mut at, "false")?; s.cost = "false"; return }
+    let start = at
+    s.third_move_cost = .Some(quick_int(text, mut at)?)
+    s.cost = quick_copy(text, start, at)
+}
+
+impl QuickItem for Species {
+    fn read(text: str, mut at: u64) -> Species fails { QuickStop } {
+        let s = Species { id: "", name: "", types: [] }
+        let seen = 0u64
+        let more = quick_open(text, mut at, '{', '}')?
+        while more {
+            match quick_key(text, mut at)? {
+                "speciesId" => { quick_once(mut seen, 0)?; s.id = quick_string(text, mut at)? },
+                "speciesName" => { quick_once(mut seen, 1)?; s.name = quick_string(text, mut at)? },
+                "types" => { quick_once(mut seen, 2)?; quick_types(text, mut at, mut s)? },
+                "dex" => { quick_once(mut seen, 3)?; s.dex_value = quick_int(text, mut at)? },
+                "baseStats" => { quick_once(mut seen, 4)?; s.base = quick_base(text, mut at)? },
+                "fastMoves" => { quick_once(mut seen, 5)?; s.fast = quick_strings(text, mut at)? },
+                "chargedMoves" => { quick_once(mut seen, 6)?; s.charged = quick_strings(text, mut at)? },
+                "defaultIVs" => { quick_once(mut seen, 7)?; s.defaults = quick_spreads(text, mut at)? },
+                "buddyDistance" => { quick_once(mut seen, 8)?; s.distance = quick_int(text, mut at)? },
+                "thirdMoveCost" => { quick_once(mut seen, 9)?; quick_cost(text, mut at, mut s)? },
+                "released" => { quick_once(mut seen, 10)?; s.released = quick_flag(text, mut at)? },
+                "family" => { quick_once(mut seen, 11)?; s.family = quick_family(text, mut at)?; s.has_family = true },
+                "tags" => { quick_once(mut seen, 12)?; s.tags = quick_strings(text, mut at)? },
+                "level25CP" => { quick_once(mut seen, 13)?; s.level25 = quick_int(text, mut at)?; s.level25_cp = .Some(s.level25) },
+                "eliteMoves" => { quick_once(mut seen, 14)?; s.elite = quick_strings(text, mut at)? },
+                "nicknames" => { quick_once(mut seen, 15)?; s.nicknames = quick_strings(text, mut at)? },
+                "levelFloor" => { quick_once(mut seen, 16)?; s.floor = quick_float(text, mut at)?; s.level_floor = .Some(s.floor) },
+                "levelCap" => { quick_once(mut seen, 17)?; s.level_cap = .Some(quick_float(text, mut at)?) },
+                "extraChargedMoves" => { quick_once(mut seen, 18)?; s.extra = quick_strings(text, mut at)? },
+                "legacyMoves" => { quick_once(mut seen, 19)?; s.legacy = quick_strings(text, mut at)? },
+                "aliasId" => { quick_once(mut seen, 20)?; s.alias_id = .Some(quick_string(text, mut at)?) },
+                "originalFormId" => { quick_once(mut seen, 21)?; s.original_form_id = .Some(quick_string(text, mut at)?) },
+                "formChange" => { quick_once(mut seen, 22)?; s.form_change = .Some(decode_form(quick_form(text, mut at)?) ?? fail QuickStop {}) },
+                "nativeStatBuffs" => { quick_once(mut seen, 23)?; s.native_stat_buffs = quick_pair(text, mut at)? },
+                _ => quick_skip(text, mut at, 0)?,
+            }
+            more = quick_next(text, mut at, '}')?
+        }
+        if seen & 7 != 7 { fail QuickStop {} }
+        move s
+    }
+}
+
+impl QuickItem for MoveData {
+    fn read(text: str, mut at: u64) -> MoveData fails { QuickStop } {
+        let m = MoveFile {
+            move_id: "", element: "", abbreviation: .None, archetype: .None, category: .None,
+            damage_method: .None, buffs: .None, buff_target: .None, buff_apply_chance: .None,
+        }
+        let seen = 0u64
+        let more = quick_open(text, mut at, '{', '}')?
+        while more {
+            match quick_key(text, mut at)? {
+                "moveId" => { quick_once(mut seen, 0)?; m.move_id = quick_string(text, mut at)? },
+                "type" => { quick_once(mut seen, 1)?; m.element = quick_string(text, mut at)? },
+                "name" => { quick_once(mut seen, 2)?; m.name = quick_string(text, mut at)? },
+                "abbreviation" => { quick_once(mut seen, 3)?; m.abbreviation = .Some(quick_string(text, mut at)?) },
+                "archetype" => { quick_once(mut seen, 4)?; m.archetype = .Some(quick_string(text, mut at)?) },
+                "category" => {
+                    quick_once(mut seen, 5)?
+                    m.category = .Some(match quick_word(text, mut at)? { "fast" => .Fast, "charged" => .Charged, _ => fail QuickStop {} })
+                },
+                "damageMethod" => {
+                    quick_once(mut seen, 6)?
+                    m.damage_method = .Some(match quick_word(text, mut at)? { "default" => .Default, "percentMaxHP" => .PercentMaxHp, _ => fail QuickStop {} })
+                },
+                "power" => { quick_once(mut seen, 7)?; m.power = quick_int(text, mut at)? },
+                "energy" => { quick_once(mut seen, 8)?; m.energy = quick_int(text, mut at)? },
+                "energyGain" => { quick_once(mut seen, 9)?; m.energy_gain = quick_int(text, mut at)? },
+                "cooldown" => { quick_once(mut seen, 10)?; m.cooldown = quick_int(text, mut at)? },
+                "turns" => { quick_once(mut seen, 11)?; m.turns = quick_int(text, mut at)? },
+                "buffs" => { quick_once(mut seen, 12)?; m.buffs = .Some(quick_ints(text, mut at)?) },
+                "buffsSelf" => { quick_once(mut seen, 13)?; m.buffs_self = quick_ints(text, mut at)? },
+                "buffsOpponent" => { quick_once(mut seen, 14)?; m.buffs_opponent = quick_ints(text, mut at)? },
+                "buffTarget" => {
+                    quick_once(mut seen, 15)?
+                    m.buff_target = .Some(match quick_word(text, mut at)? { "self" => .User, "opponent" => .Opponent, "both" => .Both, _ => fail QuickStop {} })
+                },
+                "buffApplyChance" => { quick_once(mut seen, 16)?; m.buff_apply_chance = .Some(quick_string(text, mut at)?) },
+                "isMegaMove" => { quick_once(mut seen, 17)?; m.is_mega_move = quick_scalar(text, mut at)? },
+                "unlisted" => { quick_once(mut seen, 18)?; m.unlisted = quick_scalar(text, mut at)? },
+                "tags" => { quick_once(mut seen, 19)?; m.tags = quick_strings(text, mut at)? },
+                _ => quick_skip(text, mut at, 0)?,
+            }
+            more = quick_next(text, mut at, '}')?
+        }
+        if seen & 3 != 3 { fail QuickStop {} }
+        decode_move(move m) ?? fail QuickStop {}
+    }
+}
+
+impl QuickItem for Scenario {
+    fn read(text: str, mut at: u64) -> Scenario fails { QuickStop } {
+        let s = Scenario { slug: "", shields: [], energy: [] }
+        let seen = 0u64
+        let more = quick_open(text, mut at, '{', '}')?
+        while more {
+            match quick_key(text, mut at)? {
+                "slug" => { quick_once(mut seen, 0)?; s.slug = quick_string(text, mut at)? },
+                "shields" => { quick_once(mut seen, 1)?; s.shields = quick_ints(text, mut at)? },
+                "energy" => { quick_once(mut seen, 2)?; s.energy = quick_ints(text, mut at)? },
+                _ => quick_skip(text, mut at, 0)?,
+            }
+            more = quick_next(text, mut at, '}')?
+        }
+        if seen != 7 { fail QuickStop {} }
+        move s
+    }
+}
+
+impl QuickItem for Format {
+    fn read(text: str, mut at: u64) -> Format fails { QuickStop } {
+        let f = Format {}
+        let seen = 0u64
+        let more = quick_open(text, mut at, '{', '}')?
+        while more {
+            match quick_key(text, mut at)? {
+                "title" => { quick_once(mut seen, 0)?; f.title = quick_string(text, mut at)? },
+                "cup" => { quick_once(mut seen, 1)?; f.cup = quick_string(text, mut at)? },
+                "cp" => { quick_once(mut seen, 2)?; f.cp = quick_int(text, mut at)? },
+                "meta" => { quick_once(mut seen, 3)?; f.meta = quick_string(text, mut at)? },
+                _ => quick_skip(text, mut at, 0)?,
+            }
+            more = quick_next(text, mut at, '}')?
+        }
+        move f
+    }
+}
+
+priv fn quick_settings(text: str, mut at: u64) -> Settings fails { QuickStop } {
+    let s = Settings {}
+    let seen = 0u64
+    let more = quick_open(text, mut at, '{', '}')?
+    while more {
+        match quick_key(text, mut at)? {
+            "maxBuffStages" => { quick_once(mut seen, 0)?; s.max_buff_stages = quick_int(text, mut at)? },
+            "buffDivisor" => { quick_once(mut seen, 1)?; s.buff_divisor = quick_float(text, mut at)? },
+            _ => quick_skip(text, mut at, 0)?,
+        }
+        more = quick_next(text, mut at, '}')?
+    }
+    s
+}
+
+impl QuickItem for Filter {
+    fn read(text: str, mut at: u64) -> Filter fails { QuickStop } {
+        let f = FilterFile { kind: "" }
+        let seen = 0u64
+        let more = quick_open(text, mut at, '{', '}')?
+        while more {
+            match quick_key(text, mut at)? {
+                "filterType" => { quick_once(mut seen, 0)?; f.kind = quick_string(text, mut at)? },
+                "values" => { quick_once(mut seen, 1)?; f.values = quick_raw(text, mut at)? },
+                "leagues" => { quick_once(mut seen, 2)?; f.leagues = quick_ints(text, mut at)? },
+                "includeShadows" => { quick_once(mut seen, 3)?; f.shadows = quick_scalar(text, mut at)? },
+                _ => quick_skip(text, mut at, 0)?,
+            }
+            more = quick_next(text, mut at, '}')?
+        }
+        if seen & 1 == 0 { fail QuickStop {} }
+        decode_filter(move f) ?? fail QuickStop {}
+    }
+}
+
+impl QuickItem for Cup {
+    fn read(text: str, mut at: u64) -> Cup fails { QuickStop } {
+        let c = CupFile { ranking_alias: .None, level_cap: .None }
+        let seen = 0u64
+        let more = quick_open(text, mut at, '{', '}')?
+        while more {
+            match quick_key(text, mut at)? {
+                "name" => { quick_once(mut seen, 0)?; c.name = quick_string(text, mut at)? },
+                "rankingAlias" => { quick_once(mut seen, 1)?; c.ranking_alias = .Some(quick_string(text, mut at)?) },
+                "include" => { quick_once(mut seen, 2)?; c.include = quick_list(text, mut at, 0)? },
+                "exclude" => { quick_once(mut seen, 3)?; c.exclude = quick_list(text, mut at, 0)? },
+                "levelCap" => { quick_once(mut seen, 4)?; c.level_cap = .Some(quick_float(text, mut at)?) },
+                "excludeLowPokemon" => { quick_once(mut seen, 5)?; c.exclude_low_pokemon = quick_scalar(text, mut at)? },
+                "filterTargets" => { quick_once(mut seen, 6)?; c.filter_targets = quick_scalar(text, mut at)? },
+                "includeLowStatProduct" => { quick_once(mut seen, 7)?; c.include_low_stat_product = quick_scalar(text, mut at)? },
+                "partySize" => { quick_once(mut seen, 8)?; c.party_size = quick_raw(text, mut at)? },
+                "tierRules" => { quick_once(mut seen, 9)?; c.tier_rules = quick_raw(text, mut at)? },
+                "restrictedPokemon" => { quick_once(mut seen, 10)?; c.restricted_pokemon = quick_raw(text, mut at)? },
+                "restrictedPicks" => { quick_once(mut seen, 11)?; c.restricted_picks = quick_raw(text, mut at)? },
+                "slots" => { quick_once(mut seen, 12)?; c.slots = quick_raw(text, mut at)? },
+                "teamRules" => { quick_once(mut seen, 13)?; c.team_rules = quick_raw(text, mut at)? },
+                _ => quick_skip(text, mut at, 0)?,
+            }
+            more = quick_next(text, mut at, '}')?
+        }
+        decode_cup(move c) ?? fail QuickStop {}
+    }
+}
+
+// Check the file as it is read, but leave the moves without templates.
+priv fn quick_master(text: str, mut entries: Vec<MoveData>) -> Master from {} fails { QuickStop } {
+    let data = Master { pokemon: [], moves: [] }
+    let at = quick_start(text)
+    let seen = 0u64
+    let more = quick_open(text, mut at, '{', '}')?
+    while more {
+        match quick_key(text, mut at)? {
+            "settings" => { quick_once(mut seen, 0)?; data.settings = quick_settings(text, mut at)? },
+            "pokemon" => { quick_once(mut seen, 1)?; data.pokemon = quick_list(text, mut at, text.len() / QUICK_SPECIES_BYTES)? },
+            "moves" => { quick_once(mut seen, 2)?; entries = quick_list(text, mut at, 0)? },
+            "cups" => { quick_once(mut seen, 3)?; data.cups = quick_list(text, mut at, 0)? },
+            "rankingScenarios" => { quick_once(mut seen, 4)?; data.scenarios = quick_list(text, mut at, 0)? },
+            "greatLeagueIneligible" => { quick_once(mut seen, 5)?; data.banned = quick_strings(text, mut at)? },
+            "formats" => { quick_once(mut seen, 6)?; data.formats = quick_list(text, mut at, 0)? },
+            _ => quick_skip(text, mut at, 0)?,
+        }
+        more = quick_next(text, mut at, '}')?
+    }
+    quick_finish(text, at)?
+    if seen & 1 == 0 { fail QuickStop {} }
+    move data
+}
