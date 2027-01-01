@@ -50,7 +50,7 @@ priv fn avoid_debuffing_move<S: ChoiceSide>(a: S, foe_hp: i64, foe_shields: i64,
     let first = initial
     let order = a.active_slots()
     let plan = a.choice_move(first)
-    if plan.debuff && (foe_shields == 0 || bait) {
+    if plan.debuff && (foe_shields == 0 || (bait && foe_shields > 0)) {
         for i in 1..a.move_count() {
             let m = a.choice_move(order[i])
             if (foe_shields == 0 || (a.stored_energy() >= m.cost && plan.debuff)) && m.dpe > plan.dpe && !m.debuff {
