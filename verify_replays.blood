@@ -1,0 +1,110 @@
+namespace pvpoke_cli.verify_replays
+
+// A run does not play a battle again when it knows that the result is the same.
+// Play each battle of the runs alone in the turn loop, and compare both sides
+// at the end. The sides include all values that `rate` can read.
+
+priv fn prepared(g: pvpoke.Game, i: u64, key: u64, cp: i64) -> pvpoke.Side fails { pvpoke.Invalid } {
+    let p = pvpoke.fighter(g, g.data.pokemon[i].id, cp, 50.0, false)?
+    let sets = pvpoke.movesets(g, p)
+    if !sets.is_empty() {
+        let m = sets[key % sets.len()]
+        let ids: Vec<str> = [g.data.moves[m.fast].id.clone()]
+        for c in m.charged { ids.push(g.data.moves[c].id.clone()) }
+        if key % 5 == 0 && ids.len() == 3 { ids.swap(1, 2) }
+        if key % 11 == 0 { ids.truncate(2) }
+        pvpoke.select_moveset(g, mut p, ids)?
+        if key % 2 == 0 && g.data.pokemon[i].has_third_charged_move() && !p.extra_pool.is_empty() {
+            pvpoke.select_extra_move(g, mut p, g.data.moves[p.extra_pool[0]].id)?
+        }
+    }
+    let n = key.to_i64()
+    let health: [f64; 4] = [1.0, 0.5, 0.2, 1.0]
+    pvpoke.set_start_hp_fraction(mut p, health[key / 3 % 4])
+    if key % 3 == 0 { p.start_stat_buffs = [n % 5 - 2, n % 7 - 3] }
+    p.optimize_move_timing = key % 13 != 0
+    if key % 9 > 4 { p.play = .Some(pvpoke.Play { shielded: key % 3, open: key / 3 % 3 }) }
+    let s = pvpoke.side(p, n % 3, 0)
+    s.priority = n / 7 % 4
+    move s
+}
+
+priv fn same_alone(g: pvpoke.Game, battle: pvpoke.Battle, start: [pvpoke.Side], end: [pvpoke.Side]) -> bool {
+    let b = battle.clone()
+    b.slots = [.Some(0), .Some(1)]
+    let pk: Vec<pvpoke.Side> = [start[0].clone(), start[1].clone()]
+    for k in 0..2u64 {
+        pk[k].bait_shields = end[k].bait_shields
+        pk[k].play = end[k].play
+    }
+    let obs = pvpoke.NoObserver {}
+    (try b.simulate_observed(g, mut pk, mut obs)).is_ok() && pk[0] == end[0] && pk[1] == end[1]
+}
+
+// Count the battles of the run with another result than the battle alone.
+priv fn replay_run(g: pvpoke.Game, i: u64, cp: i64, offset: u64, mut battles: u64) -> u64 fails { pvpoke.Invalid } {
+    let n = g.data.pokemon.len()
+    let key = i * 31 + offset * 7919 + 5
+    let keys = [key, key / 2 + 43]
+    let pair = [prepared(g, i, keys[0], cp)?, prepared(g, (i * 53 + 110 + offset * 197) % n, keys[1], cp)?]
+    let b = pvpoke.Battle.new()
+    b.cp = cp
+    if key % 7 < 2 { b.policy = .Some(pvpoke.Policy { shield_mode: if key % 7 == 0 { .Always } else { .Ko } }) }
+    b.rng = .Some(pvpoke.Mulberry32.new(key))
+    if key % 17 == 0 { b.decision_method = .Random }
+    let calls: u64 = 0
+    let starts: Vec<pvpoke.Side> = []
+    let ends: Vec<pvpoke.Side> = []
+    // The limit decides how many movesets run: those of the selected moves, of one side at a time, or all pairs.
+    let limit = if key % 199 == 0 { 20000u64 } else { [0u64, 300, 1500, 0][key / 4 % 4] }
+    let found = pvpoke.alternates(g, b, pair, limit,
+        { a, d =>
+            ends.push(a.clone())
+            ends.push(d.clone())
+            pvpoke.rating(a, d)
+        },
+        { slot, mut s =>
+            // Some callers change a side for only some of the battles.
+            calls += 1
+            s.start_energy = (keys[slot] * (slot + 3) % 60).to_i64()
+            if key % 23 == 0 && calls % 5 == 0 { s.start_energy = 50 }
+            if key % 29 == 0 && calls % 7 == 0 { s.fighter.charged_pool.truncate(1) }
+            // The damage decides the marks of some moves, so an opponent can change them.
+            if key % 4 == 1 { s.fighter.stats.def *= 0.4 + (s.fighter.charged[0] % 9).to_f64() * 0.2 }
+            starts.push(s.clone())
+        })?
+    battles += found.battles
+    if starts.len() != found.battles * 2 || ends.len() != starts.len() { return found.battles }
+    let wrong: u64 = 0
+    for n in 0..found.battles {
+        if !same_alone(g, b, starts[n * 2..n * 2 + 2], ends[n * 2..n * 2 + 2]) { wrong += 1 }
+    }
+    wrong
+}
+
+pub fn main() fails { pvpoke.Invalid, pvpoke.JsonError, std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 3 { fail pvpoke.Invalid { reason: "usage: verify_replays <cp> <offset> <rounds>" } }
+        let cp = std.num.parse_i64(args[0])?
+        let offset = std.num.parse_u64(args[1])?
+        let rounds = std.num.parse_u64(args[2])?
+        let g = pvpoke.load("data/gamemaster.json")?
+        let runs: u64 = 0
+        let battles: u64 = 0
+        let wrong: u64 = 0
+        for round in offset..offset + rounds {
+            for i in 0..g.data.pokemon.len() {
+                // Some species have no level below the CP limit.
+                let .Ok(count) = try replay_run(g, i, cp, round, mut battles) else { continue }
+                runs += 1
+                if count > 0 {
+                    wrong += count
+                    std.sys.Stdio.write_out("${g.data.pokemon[i].id} $cp $round: $count battles differ\n")?
+                }
+            }
+        }
+        std.sys.Stdio.write_out("$runs runs, $battles battles\n")?
+        if wrong > 0 { fail pvpoke.Invalid { reason: "$wrong battles differ from the battle alone" } }
+    }
+}

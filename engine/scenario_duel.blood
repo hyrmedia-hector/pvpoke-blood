@@ -249,6 +249,7 @@ priv fn play_scenario_duel(
     state.priority = pair.uneven
     state.record = false
     state.exact = true
+    state.checks_order = true
     state.rng = .Some(Mulberry32.new(0))
     let unused: Vec<Action> = []
     if first == 0 { run_duel(mut pair.left, mut pair.right, mut state, mut unused) }

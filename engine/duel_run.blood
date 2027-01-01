@@ -21,7 +21,7 @@ priv fn charged_priority(a: Duelist) -> i64 { a.priority + if a.faster { 11 } el
 priv fn act_in_duel(mut a: Duelist, mut d: Duelist, mut k: DuelState, actor: u64, mut actions: Vec<Action>) {
     k.acted[actor] = true
     // Nothing reads a dropped action, and its decision can change only old damage values.
-    if k.drains && !k.record && !k.exact && current_damage(a) && current_damage(d) {
+    if k.drains && !k.exact && current_damage(a) && current_damage(d) {
         a.ready = k.turn + 1
         return
     }
@@ -98,6 +98,16 @@ priv fn refresh_duel_hits(mut a: Duelist, mut d: Duelist, mut abandoned: bool) {
     d.hits = duel_hits(mut d, d.attack, a.defense, mut abandoned)
 }
 
+// See shield_policy.
+@inline(always)
+priv fn uses_shield(mut a: Duelist, d: Duelist, slot: u64, hit: i64, policy: ShieldPolicy, mut abandoned: bool) -> bool {
+    match policy {
+        .Ai => duel_shields(mut a, d, slot, mut abandoned),
+        .Always => true,
+        .Ko => hit >= d.hp,
+    }
+}
+
 priv fn land_charged_move(mut a: Duelist, mut d: Duelist, mut k: DuelState, mut actions: Vec<Action>) {
     if a.charge == 0 { return }
     let chosen = a.charge.to_u64() - 1
@@ -114,7 +124,7 @@ priv fn land_charged_move(mut a: Duelist, mut d: Duelist, mut k: DuelState, mut 
     a.charged_damage[slot] = hit
     a.energy -= a.moves[slot].cost
     if k.priority && k.charges > 0 && !k.shielded { k.time += MINIGAME_MS }
-    let blocked = d.shields > 0 && duel_shields(mut a, d, slot, mut k.abandoned)
+    let blocked = d.shields > 0 && uses_shield(mut a, d, slot, hit, k.shields, mut k.abandoned)
     if blocked || d.trigger == .Disguise {
         if blocked { d.shields -= 1 }
         k.shielded = true
@@ -235,11 +245,11 @@ priv fn play_duel_turns(mut a: Duelist, mut d: Duelist, mut k: DuelState, mut ac
         d.wait = d.ready - k.turn
         k.acted = [false, false]
         // The second decision reads the damage values that the first one can update.
-        if k.exact && a.wait == 0 && d.wait == 0 && !(current_damage(a) && current_damage(d)) { k.ordered = true }
+        if k.checks_order && a.wait == 0 && d.wait == 0 && !(current_damage(a) && current_damage(d)) { k.ordered = true }
         if a.wait == 0 { act_in_duel(mut a, mut d, mut k, 0, mut actions) }
         if d.wait == 0 { act_in_duel(mut d, mut a, mut k, 1, mut actions) }
         if a.charge != 0 || d.charge != 0 {
-            if k.exact && a.charge != 0 && d.charge != 0 && charged_priority(a) == charged_priority(d) { k.ordered = true }
+            if k.checks_order && a.charge != 0 && d.charge != 0 && charged_priority(a) == charged_priority(d) { k.ordered = true }
             if k.swapped {
                 land_charged_move(mut d, mut a, mut k, mut actions)
                 land_charged_move(mut a, mut d, mut k, mut actions)

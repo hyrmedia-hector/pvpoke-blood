@@ -1,7 +1,7 @@
 namespace pvpoke
 
 // A duel plays the common battle on a compact copy of both sides: no observer,
-// form change, shared slot, policy or random decision. It gives the same state
+// form change, shared slot, override or random decision. It gives the same state
 // as the turn loop, which plays all other battles. duel_start and fill_duel_profile name the limits.
 // Only the training AI and the team ranker play forms that change. See duel_forms.blood.
 priv const DUEL_HIT_LIMIT: i64 = 1000000
@@ -91,6 +91,7 @@ priv struct Duelist {
     bait: i64 = 1,
     timing: bool = true,
     play: Option<Play> = .None,
+    asked: u8 = ASKED_ALL,
     positions: [u64; 3] = [0, 1, 2],
 
     strikes: [DuelStrike; 4] = [DuelStrike {}; 4],
@@ -131,9 +132,11 @@ priv struct DuelState {
     record: bool = false,
     // Keep the turns to a knockout of a dropped decision. Only a side that leaves the engine needs them.
     exact: bool = false,
+    shields: ShieldPolicy = .Ai,
     // The charged move of the second side lands first.
     swapped: bool = false,
-    // The order of the two sides changed the battle. Only an exact duel sets it.
+    // Set ordered when the order of the two sides changes the battle.
+    checks_order: bool = false,
     ordered: bool = false,
     search: DuelSearch = DuelSearch {},
     stack: Vec<SurvivalState> = [],
@@ -325,15 +328,16 @@ priv fn active_order(a: Active) -> MoveOrder {
     MoveOrder { slots: a.order, fastest: a.fastest, best: a.best, dpe: a.dpe }
 }
 
-priv fn start_duelist(mut k: Duelist, s: Side) {
+priv fn start_duelist(mut k: Duelist, s: DuelSide) {
     k.hp = s.hp
     k.energy = s.energy
     k.shields = s.shields
     k.attack = s.attack
     k.defense = s.defense
-    k.fast_damage = s.active.fast_damage
-    k.charged_damage = s.active.charged_damage
+    k.fast_damage = s.fast_damage
+    k.charged_damage = s.charged_damage
     k.turns_to_ko = s.turns_to_ko
+    k.asked = s.asked
     k.priority = s.priority
     start_duel_turns(mut k, s.cooldown)
 }
@@ -376,28 +380,72 @@ priv fn duel_hits(mut k: Duelist, attack: i64, defense: i64, mut abandoned: bool
 
 priv fn clamp_stage(n: i64) -> i64 { std.num.clamp(n, -4, 4) }
 
-priv fn store_duelist(k: Duelist, state: DuelState, actor: u64, mut s: Side) {
-    s.hp = k.hp
-    s.energy = k.energy
-    s.shields = k.shields
-    s.attack = k.attack
-    s.defense = k.defense
-    s.cooldown = if state.drains { 0 } else { (k.ready - state.turn) * 500 }
-    s.active.fast_damage = k.fast_damage
-    s.active.charged_damage = k.charged_damage
-    s.turns_to_ko = k.turns_to_ko
-    s.turn = state.turn
+// The values of a side that a duel reads and changes.
+priv struct DuelSide {
+    hp: i64 = 0,
+    energy: i64 = 0,
+    shields: i64 = 0,
+    attack: i64 = 0,
+    defense: i64 = 0,
+    cooldown: i64 = 0,
+    fast_damage: i64 = 0,
+    charged_damage: [i64; 3] = [0; 3],
+    turns_to_ko: f64 = 0.0,
+    // A battle does not change this value, so the end of a duel does not have it.
+    priority: i64 = 0,
+    turn: i64 = 0,
+    queued: i64 = 0,
+    count: u64 = 0,
+    meters: [f64; 3] = [0.0; 3],
+    acted: bool = false,
+    fainted: bool = false,
+    asked: u8 = 0,
+}
+
+@inline(always)
+priv fn duel_side(s: Side) -> DuelSide {
+    DuelSide {
+        hp: s.hp, energy: s.energy, shields: s.shields, attack: s.attack, defense: s.defense, cooldown: s.cooldown,
+        fast_damage: s.active.fast_damage, charged_damage: s.active.charged_damage, turns_to_ko: s.turns_to_ko, asked: s.asked,
+        priority: s.priority,
+    }
+}
+
+@inline(always)
+priv fn duel_end(k: Duelist, state: DuelState, actor: u64) -> DuelSide {
+    DuelSide {
+        hp: k.hp, energy: k.energy, shields: k.shields, attack: k.attack, defense: k.defense,
+        cooldown: if state.drains { 0 } else { (k.ready - state.turn) * 500 },
+        fast_damage: k.fast_damage, charged_damage: k.charged_damage, turns_to_ko: k.turns_to_ko,
+        turn: state.turn, queued: k.queued, count: k.count, meters: k.meters,
+        acted: state.acted[actor], fainted: k.fainted, asked: k.asked,
+    }
+}
+
+@inline(always)
+priv fn store_duelist(end: DuelSide, mut s: Side) {
+    s.hp = end.hp
+    s.energy = end.energy
+    s.shields = end.shields
+    s.attack = end.attack
+    s.defense = end.defense
+    s.cooldown = end.cooldown
+    s.active.fast_damage = end.fast_damage
+    s.active.charged_damage = end.charged_damage
+    s.turns_to_ko = end.turns_to_ko
+    s.asked = end.asked
+    s.turn = end.turn
     s.charged_moves_only = false
-    s.has_acted = state.acted[actor]
-    s.fainted_by_charged = k.fainted
-    s.queued_fast_moves = k.queued
-    for i in 0..k.count { s.meters[i + 1] = k.meters[i] }
+    s.has_acted = end.acted
+    s.fainted_by_charged = end.fainted
+    s.queued_fast_moves = end.queued
+    for i in 0..end.count { s.meters[i + 1] = end.meters[i] }
 }
 
 priv fn store_duel(mut b: Battle, duel: Duel) {
     let k = duel.state
-    store_duelist(duel.left, k, 0, mut b.sides[0])
-    store_duelist(duel.right, k, 1, mut b.sides[1])
+    store_duelist(duel_end(duel.left, k, 0), mut b.sides[0])
+    store_duelist(duel_end(duel.right, k, 1), mut b.sides[1])
     b.turn = k.turn
     b.turns = k.turn + 1
     b.last_processed_turn = k.turn
@@ -421,8 +469,9 @@ priv fn store_duel(mut b: Battle, duel: Duel) {
 }
 
 priv fn allows_duel(g: Game, b: Battle, record: bool) -> bool {
-    if !b.damage_table.bound || b.observe || b.real_time || b.decision_method != .Default || b.policy.is_some() ||
+    if !b.damage_table.bound || b.observe || b.real_time || b.decision_method != .Default ||
         !b.players.is_empty() || g.data.settings.max_buff_stages != 4 { return false }
+    if b.policy is .Some(policy) && !policy.overrides.is_empty() { return false }
     // The turn loop adds base damage to the public table if the start left it out.
     if record && (b.damage_table.base_hits(g, 0, b.sides[0], b.sides[1]).is_none() ||
         b.damage_table.base_hits(g, 1, b.sides[1], b.sides[0]).is_none()) { return false }
@@ -432,36 +481,44 @@ priv fn allows_duel(g: Game, b: Battle, record: bool) -> bool {
 priv fn prepare_duel(g: Game, mut duel: Duel, a: Side, d: Side) -> bool {
     if !fill_duel_profile(g, a, 0, mut duel.profiles[0]) || !fill_duel_profile(g, d, 0, mut duel.profiles[1]) ||
         !can_duel(duel.profiles[0], duel.profiles[1]) { return false }
-    load_duelist(mut duel.left, duel.profiles[0], duel.profiles[1])
-    load_duelist(mut duel.right, duel.profiles[1], duel.profiles[0])
-    load_duel_order(mut duel.left, active_order(a.active))
-    load_duel_order(mut duel.right, active_order(d.active))
-    start_duelist(mut duel.left, a)
-    start_duelist(mut duel.right, d)
-    clear_duel_plans(mut duel.state.search)
+    load_started(mut duel.left, duel.profiles[0], duel.profiles[1], a)
+    load_started(mut duel.right, duel.profiles[1], duel.profiles[0], d)
     true
 }
 
+priv fn load_started(mut k: Duelist, own: DuelProfile, other: DuelProfile, s: Side) {
+    load_duelist(mut k, own, other)
+    load_duel_order(mut k, active_order(s.active))
+    start_duelist(mut k, duel_side(s))
+}
+
+priv fn start_duel_state(mut k: DuelState, b: Battle, mode: PlayMode) {
+    clear_duel_plans(mut k.search)
+    k.record = mode == .Duel
+    k.exact = mode != .PrivateDuel
+    k.priority = b.use_priority
+    k.rng = b.rng
+    k.shields = if b.policy is .Some(policy) { policy.shield_mode } else { .Ai }
+}
+
 // Play a started battle to its end. False leaves the start as it was.
-priv fn play_duel(g: Game, mut b: Battle, record: bool) -> bool {
-    if !allows_duel(g, b, record) { return false }
-    if b.duels.is_empty() { b.duels.push(Duel {}) }
-    if !prepare_duel(g, mut b.duels[0], b.sides[0], b.sides[1]) { return false }
-    if record {
+priv fn play_duel(g: Game, mut b: Battle, mode: PlayMode) -> bool {
+    if !allows_duel(g, b, mode == .Duel) { return false }
+    let duels = std.mem.take(mut b.duels)
+    defer { b.duels = move duels }
+    if duels.is_empty() { duels.push(Duel {}) }
+    if !prepare_duel(g, mut duels[0], b.sides[0], b.sides[1]) { return false }
+    start_duel_state(mut duels[0].state, b, mode)
+    if mode == .Duel {
         b.actions.reserve(1024)
         b.queued.reserve(16)
         b.turn_actions.reserve(16)
     }
-    b.duels[0].state.record = record
-    b.duels[0].state.priority = b.use_priority
-    b.duels[0].state.rng = b.rng
-    run_duel(mut b.duels[0].left, mut b.duels[0].right, mut b.duels[0].state, mut b.actions)
-    if b.duels[0].state.abandoned {
+    run_duel(mut duels[0].left, mut duels[0].right, mut duels[0].state, mut b.actions)
+    if duels[0].state.abandoned {
         b.actions.clear()
         return false
     }
-    let duels = std.mem.take(mut b.duels)
     store_duel(mut b, duels[0])
-    b.duels = move duels
     true
 }

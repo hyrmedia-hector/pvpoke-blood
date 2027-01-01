@@ -1,0 +1,103 @@
+namespace pvpoke
+
+// Copy and compare a side without its derived functions.
+
+// Both sides must have the same fighter.
+priv fn copy_state(mut dest: Side, source: Side) {
+    dest.hp = source.hp
+    dest.energy = source.energy
+    dest.shields = source.shields
+    dest.attack = source.attack
+    dest.defense = source.defense
+    dest.cooldown = source.cooldown
+    dest.decision_damages = source.decision_damages
+    dest.starting_hp = source.starting_hp
+    dest.start_form = source.start_form
+    dest.start_energy = source.start_energy
+    dest.starting_shields = source.starting_shields
+    dest.start_attack = source.start_attack
+    dest.start_defense = source.start_defense
+    dest.start_cooldown = source.start_cooldown
+    dest.shields_used = source.shields_used
+    dest.index = source.index
+    dest.priority = source.priority
+    dest.farm_energy = source.farm_energy
+    dest.optimize_move_timing = source.optimize_move_timing
+    dest.bait_shields = source.bait_shields
+    dest.play = source.play
+    dest.real_time = source.real_time
+    dest.queued_fast_moves = source.queued_fast_moves
+    dest.turn = source.turn
+    dest.turns_to_ko = source.turns_to_ko
+    dest.charged_moves_only = source.charged_moves_only
+    dest.has_acted = source.has_acted
+    dest.fainted_by_charged = source.fainted_by_charged
+    dest.meters = source.meters
+    dest.asked = source.asked
+    dest.active = source.active.clone()
+}
+
+// The comparisons below give the result of `==`, except that a number must have
+// the same bits. They collect the differences first, because a run does one
+// after each call of prepare and branches cost more than the other fields. A
+// test fails when a struct gets a field that is not here.
+
+@inline(always)
+priv fn flip(x: bool, y: bool) -> u8 { (if x { 1u8 } else { 0u8 }) ^ (if y { 1u8 } else { 0u8 }) }
+
+@inline(always)
+priv fn flip_bits(x: f64, y: f64) -> u64 { x.to_bits() ^ y.to_bits() }
+
+@inline(always)
+priv fn same_pool(x: Vec<u64>, y: Vec<u64>) -> bool {
+    if x.len() != y.len() { return false }
+    for i in 0..x.len() { if x[i] != y[i] { return false } }
+    true
+}
+
+// This does not compare the fighters. The start of a battle replaces all active
+// moves, but `fastest` stays when a fighter has no charged move.
+@inline(always)
+priv fn same_start(x: Side, y: Side) -> bool {
+    let whole = (x.hp ^ y.hp) | (x.energy ^ y.energy) | (x.shields ^ y.shields) | (x.attack ^ y.attack) |
+        (x.defense ^ y.defense) | (x.cooldown ^ y.cooldown) | (x.starting_hp ^ y.starting_hp) |
+        (x.start_energy ^ y.start_energy) | (x.starting_shields ^ y.starting_shields) |
+        (x.start_attack ^ y.start_attack) | (x.start_defense ^ y.start_defense) |
+        (x.start_cooldown ^ y.start_cooldown) | (x.shields_used ^ y.shields_used) | (x.priority ^ y.priority) |
+        (x.bait_shields ^ y.bait_shields) | (x.queued_fast_moves ^ y.queued_fast_moves) | (x.turn ^ y.turn) |
+        (x.decision_damages[0] ^ y.decision_damages[0]) | (x.decision_damages[1] ^ y.decision_damages[1]) |
+        (x.decision_damages[2] ^ y.decision_damages[2]) | (x.decision_damages[3] ^ y.decision_damages[3])
+    let parts = (x.index ^ y.index) | (x.active.fastest ^ y.active.fastest) | flip_bits(x.turns_to_ko, y.turns_to_ko) | flip_bits(x.meters[0], y.meters[0]) |
+        flip_bits(x.meters[1], y.meters[1]) | flip_bits(x.meters[2], y.meters[2]) | flip_bits(x.meters[3], y.meters[3])
+    let flags = flip(x.farm_energy, y.farm_energy) | flip(x.optimize_move_timing, y.optimize_move_timing) |
+        flip(x.real_time, y.real_time) | flip(x.charged_moves_only, y.charged_moves_only) |
+        flip(x.has_acted, y.has_acted) | flip(x.fainted_by_charged, y.fainted_by_charged) | (x.asked ^ y.asked)
+    whole.cast_unsigned() | parts | flags.to_u64() == 0 && x.start_form == y.start_form && x.play == y.play
+}
+
+priv fn same_fighter(x: Fighter, y: Fighter) -> bool {
+    let parts = (x.species ^ y.species) | (x.original ^ y.original) | (x.special_form ^ y.special_form) |
+        (x.fast ^ y.fast) | (x.count ^ y.count) | (x.slot_len ^ y.slot_len) |
+        flip_bits(x.cap, y.cap) | flip_bits(x.base_level_cap, y.base_level_cap) | flip_bits(x.base_level_floor, y.base_level_floor) |
+        flip_bits(x.weight, y.weight) | flip_bits(x.overall, y.overall) |
+        flip_bits(x.stats.level, y.stats.level) | flip_bits(x.stats.atk, y.stats.atk) | flip_bits(x.stats.def, y.stats.def)
+    for i in 0..3u64 {
+        parts |= (x.charged[i] ^ y.charged[i]) | (x.slot_positions[i] ^ y.slot_positions[i]) |
+            (x.initial_pool_sizes[i] ^ y.initial_pool_sizes[i])
+    }
+    let whole = (x.limit ^ y.limit) | (x.mega_level ^ y.mega_level) | (x.start_energy ^ y.start_energy) |
+        (x.start_cooldown ^ y.start_cooldown) | (x.start_stat_buffs[0] ^ y.start_stat_buffs[0]) |
+        (x.start_stat_buffs[1] ^ y.start_stat_buffs[1]) | (x.bait_shields ^ y.bait_shields) |
+        (x.stats.cp ^ y.stats.cp) | (x.stats.hp ^ y.stats.hp) | (x.stats.ivs.atk ^ y.stats.ivs.atk) |
+        (x.stats.ivs.def ^ y.stats.ivs.def) | (x.stats.ivs.hp ^ y.stats.ivs.hp)
+    let flags = flip(x.fast_selected, y.fast_selected) | flip(x.shadow_eligible, y.shadow_eligible) |
+        flip(x.auto_level, y.auto_level) | flip(x.custom, y.custom) | flip(x.optimize_move_timing, y.optimize_move_timing) |
+        (x.special ^ y.special)
+    whole.cast_unsigned() | parts | flags.to_u64() == 0 && x.shadow_type == y.shadow_type &&
+        x.form_source == y.form_source && x.start_hp == y.start_hp && x.play == y.play &&
+        x.pre_auto_best == y.pre_auto_best && x.pre_auto_fastest == y.pre_auto_fastest &&
+        same_pool(x.fast_pool, y.fast_pool) && same_pool(x.charged_pool, y.charged_pool) &&
+        same_pool(x.extra_pool, y.extra_pool) && same_pool(x.form_moves, y.form_moves) &&
+        same_pool(x.forms, y.forms) && same_pool(x.custom_moves, y.custom_moves) && same_pool(x.marked, y.marked) &&
+        x.name == y.name && x.lookup_alias == y.lookup_alias
+}

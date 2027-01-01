@@ -47,14 +47,14 @@ priv fn put_back(mut s: Side, kept: Carried) {
 }
 
 // Compare the values that change most first. The caller checks the bait mode.
-priv fn same_start(x: Side, y: Side) -> bool {
+priv fn same_side(x: Side, y: Side) -> bool {
     x.hp == y.hp && x.energy == y.energy && x.shields == y.shields && x.cooldown == y.cooldown && x == y
 }
 
 priv fn find_loop_result(results: [LoopResult], sides: [Side; 2], bait: i64) -> Option<u64> {
     for n in 0..results.len() {
         let r = results[n]
-        if (r.bait == bait || !r.asked) && same_start(r.start[0], sides[0]) && same_start(r.start[1], sides[1]) { return .Some(n) }
+        if (r.bait == bait || !r.asked) && same_side(r.start[0], sides[0]) && same_side(r.start[1], sides[1]) { return .Some(n) }
     }
     .None
 }

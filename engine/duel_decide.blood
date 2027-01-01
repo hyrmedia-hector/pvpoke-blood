@@ -109,11 +109,19 @@ priv fn duel_waits(mut a: Duelist, mut d: Duelist, life: DuelLife) -> bool {
     wait && a.hp > incoming * ((own + 1) / opp)
 }
 
-// See shield_decision.
+// See shield_decision. In these cases no shield is predicted, also when each bait works.
+@inline(always)
+priv fn duel_refuses(a: Duelist, d: Duelist, slot: u64) -> bool {
+    let hit = a.hits[slot + 1]
+    saves_shield(a, d, hit) || (a.moves[slot].dive && hit > d.hp && is_gulper(a))
+}
+
+// See shield_decision. The callers check duel_refuses, and they add the answer
+// to "does each bait work?" where it counts.
+@inline(always)
 priv fn duel_protects(mut a: Duelist, d: Duelist, slot: u64, mut abandoned: bool) -> bool {
     let m = a.moves[slot]
     let hit = a.hits[slot + 1]
-    if saves_shield(a, d, hit) || (m.dive && hit > d.hp && is_gulper(a)) { return false }
     let fast = a.hits[0]
     if m.shield[0] != 0 || m.shield[1] != 0 {
         fast = duel_hits(mut a, clamp_stage(a.attack + m.shield[0]), clamp_stage(d.defense + m.shield[1]), mut abandoned)[0]
@@ -121,7 +129,7 @@ priv fn duel_protects(mut a: Duelist, d: Duelist, slot: u64, mut abandoned: bool
     let quick = fast.to_f64()
     let cycle_hit = shield_cycle_hit(m.cost, a.energy, a.gain, quick, d.shields)
     let hp = d.hp.to_f64()
-    if a.bait == 2 || (d.hp - hit).to_f64() <= cycle_hit { return true }
+    if (d.hp - hit).to_f64() <= cycle_hit { return true }
     let per_turn = quick / a.turns.to_f64()
     for i in 0..a.count {
         if threatens(a.hits[i + 1].to_f64(), hp, per_turn, cycle_hit) { return true }
@@ -131,7 +139,13 @@ priv fn duel_protects(mut a: Duelist, d: Duelist, slot: u64, mut abandoned: bool
 
 priv fn duel_predicts(mut a: Duelist, d: Duelist, slot: u64, mut abandoned: bool) -> bool {
     a.charged_damage[slot] = a.hits[slot + 1]
-    duel_protects(mut a, d, slot, mut abandoned)
+    !duel_refuses(a, d, slot) && (duel_protects(mut a, d, slot, mut abandoned) || always_baits(mut a))
+}
+
+@inline(always)
+priv fn always_baits(mut a: Duelist) -> bool {
+    a.asked |= ASKED_ALWAYS
+    a.bait == 2
 }
 
 // See reserve_before_debuff.
@@ -148,8 +162,10 @@ priv fn duel_reserves(a: Duelist, d: Duelist) -> bool {
 
 // See should_shield_cached. The attacker has already paid for the move.
 priv fn duel_shields(mut a: Duelist, d: Duelist, slot: u64, mut abandoned: bool) -> bool {
-    if duel_protects(mut a, d, slot, mut abandoned) { return true }
-    !a.moves[slot].improves && !duel_reserves(a, d) && !saves_shield(a, d, a.hits[slot + 1])
+    let refuses = duel_refuses(a, d, slot)
+    if !refuses && duel_protects(mut a, d, slot, mut abandoned) { return true }
+    if !a.moves[slot].improves && !duel_reserves(a, d) && !saves_shield(a, d, a.hits[slot + 1]) { return true }
+    !refuses && always_baits(mut a)
 }
 
 priv fn duel_strongest(a: Duelist) -> i64 {
@@ -169,7 +185,8 @@ priv fn duel_strongest(a: Duelist) -> i64 {
     best
 }
 
-priv fn duel_play(a: Duelist, d: Duelist) -> Option<u64> {
+priv fn duel_play(mut a: Duelist, d: Duelist) -> Option<u64> {
+    a.asked |= ASKED_PLAY
     let .Some(play) = a.play else { return .None }
     if d.shields == 0 {
         for i in 0..a.count {
@@ -177,6 +194,7 @@ priv fn duel_play(a: Duelist, d: Duelist) -> Option<u64> {
             if a.energy >= a.moves[slot].cost && a.hits[slot + 1] >= d.hp { return .Some(slot) }
         }
     }
+    a.asked |= if d.shields > 0 { ASKED_SHIELDED } else { ASKED_OPEN }
     let wanted = if d.shields > 0 { play.shielded } else { play.open }
     for i in 0..a.count {
         if a.positions[i] == wanted && a.energy >= a.moves[i].cost { return .Some(i) }
@@ -184,8 +202,29 @@ priv fn duel_play(a: Duelist, d: Duelist) -> Option<u64> {
     .None
 }
 
-// See many_cycles_move.
-priv fn duel_cycles(mut a: Duelist, d: Duelist, mut abandoned: bool) -> Option<i64> {
+// See choose_bait.
+@cold
+priv fn choose_duel_bait<T: std.Eq>(mut a: Duelist, mut d: Duelist, choose: |bool, mut Duelist, mut Duelist| -> T) -> T {
+    let own = a.charged_damage
+    let opponent = d.charged_damage
+    let other = choose(a.bait == 0, mut a, mut d)
+    let other_own = a.charged_damage
+    let other_opponent = d.charged_damage
+    a.charged_damage = own
+    d.charged_damage = opponent
+    let choice = choose(a.bait != 0, mut a, mut d)
+    if choice != other || a.charged_damage != other_own || d.charged_damage != other_opponent { a.asked |= ASKED_BAIT }
+    move choice
+}
+
+// See many_cycles_move. Only an opponent with shields can take a bait.
+priv fn duel_cycles(mut a: Duelist, mut d: Duelist, mut abandoned: bool) -> Option<i64> {
+    if a.asked & ASKED_BAIT != 0 || d.shields == 0 { return duel_cycles_choice(mut a, d, a.bait != 0, mut abandoned) }
+    choose_duel_bait(mut a, mut d, { bait, mut x, mut y => duel_cycles_choice(mut x, y, bait, mut abandoned) })
+}
+
+@inline(always)
+priv fn duel_cycles_choice(mut a: Duelist, d: Duelist, bait: bool, mut abandoned: bool) -> Option<i64> {
     let best = a.moves[a.best]
     let lead = a.moves[a.fastest]
     let hit = a.hits[a.best + 1].to_f64()
@@ -210,7 +249,7 @@ priv fn duel_cycles(mut a: Duelist, d: Duelist, mut abandoned: bool) -> Option<i
             let slot = a.order[i]
             let m = a.moves[slot]
             if best.debuff && !m.debuff && a.moves[selected].dpe / m.dpe < 2.0 { selected = slot }
-            if a.bait != 0 && d.shields > 0 && !a.moves[first].debuff && duel_predicts(mut a, d, slot, mut abandoned) {
+            if bait && d.shields > 0 && !a.moves[first].debuff && duel_predicts(mut a, d, slot, mut abandoned) {
                 selected = first
             }
         }
@@ -265,8 +304,13 @@ priv fn duel_stacks(mut a: Duelist, d: Duelist, first: u64, bait: bool, mut aban
 
 // See select_from_plan. The path replaces the plan.
 priv fn duel_select(mut a: Duelist, mut d: Duelist, path: u32, mut abandoned: bool) -> i64 {
+    if a.asked & ASKED_BAIT != 0 { return duel_select_choice(mut a, mut d, path, a.bait != 0, mut abandoned) }
+    choose_duel_bait(mut a, mut d, { bait, mut x, mut y => duel_select_choice(mut x, mut y, path, bait, mut abandoned) })
+}
+
+@inline(always)
+priv fn duel_select_choice(mut a: Duelist, mut d: Duelist, path: u32, bait: bool, mut abandoned: bool) -> i64 {
     let first = if path == 0 { a.boosting ?? return 0 } else { (path & 3).to_u64() - 1 }
-    let bait = a.bait != 0
     if bait && d.shields > 0 && a.count > 1 {
         if saves_energy_to_bait(a, first) { return 0 }
         first = duel_skips_bait(mut a, d, first, mut abandoned)
@@ -301,27 +345,30 @@ priv fn decide_duel(mut a: Duelist, mut d: Duelist, second: bool, turn: i64, mut
     if a.energy < a.cheapest || !a.can_choose { return 0 }
     let life = duel_life(a, d, mut stack)
     if life.limited && (life.turns < a.turns || (life.turns == a.turns && (d.faster || a.hp <= d.fast_damage))) {
-        if duel_play(a, d) is .Some(slot) { return slot.to_i64() + 1 }
+        if duel_play(mut a, d) is .Some(slot) { return slot.to_i64() + 1 }
         return duel_strongest(a)
     }
     if d.shields == 0 && d.hp > a.fast_damage {
         for i in 0..a.count {
             let slot = a.order[i]
-            if (i == 0 || (i == 1 && a.bait == 0)) && !a.moves[slot].debuff && a.energy >= a.moves[slot].cost && d.hp <= a.hits[slot + 1] {
-                return slot.to_i64() + 1
+            let asks = i == 1 && a.asked & ASKED_BAIT == 0
+            if (i == 0 || asks || (i == 1 && a.bait == 0)) && !a.moves[slot].debuff && a.energy >= a.moves[slot].cost && d.hp <= a.hits[slot + 1] {
+                if asks { a.asked |= ASKED_BAIT }
+                if i == 0 || a.bait == 0 { return slot.to_i64() + 1 }
             }
         }
     }
     if d.trigger == .Disguise && d.shields == 0 && !a.moves[a.fastest].debuff { return a.fastest.to_i64() + 1 }
     if a.timing && duel_waits(mut a, mut d, life) { return 0 }
+    a.asked |= ASKED_PLAY
     if a.play.is_some() {
-        if duel_play(a, d) is .Some(slot) { return slot.to_i64() + 1 }
+        if duel_play(mut a, d) is .Some(slot) { return slot.to_i64() + 1 }
         return 0
     }
     if a.trigger == .Gulp {
         if duel_gulps(a, d) is .Some(slot) { return slot.to_i64() + 1 }
     }
-    if duel_cycles(mut a, d, mut abandoned) is .Some(choice) { return choice }
+    if duel_cycles(mut a, mut d, mut abandoned) is .Some(choice) { return choice }
     if !find_duel_plan(mut a, d, second, mut search, mut abandoned) { return 0 }
     a.turns_to_ko = turn.to_f64() + search.best.to_f64()
     duel_select(mut a, mut d, search.path, mut abandoned)

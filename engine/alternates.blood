@@ -116,29 +116,71 @@ priv fn same_answers(asked: u8, x: AlternateChoice, y: AlternateChoice) -> bool 
     (asked & ASKED_SHIELDED == 0 || p.shielded == q.shielded) && (asked & ASKED_OPEN == 0 || p.open == q.open)
 }
 
-// A finished battle. The sides have their state at the end.
+// A finished battle.
 priv struct AlternateBattle {
-    sides: [Side; 2],
     choices: [AlternateChoice; 2],
-    winner: Option<u64>,
+    asked: [u8; 2] = [0, 0],
+    winner: Option<u64> = .None,
+    // The turn loop keeps both sides at the end. A duel keeps only what it changed.
+    looped: bool = false,
+    sides: Vec<Side> = [],
+    ends: [DuelSide; 2] = [DuelSide {}, DuelSide {}],
 }
+
+// One moveset of a slot. Several pairs can use it.
+priv struct AlternateEntry {
+    moveset: u64 = std.u64.MAX,
+    // The side before and after prepare belongs to this moveset.
+    known: bool = false,
+    side: Side,
+    fresh: Side,
+    ready: Side,
+    // Prepare did not change the fighter, so the ready side does not have it.
+    steady: bool = false,
+    // Prepare changed at most the start energy.
+    light: bool = false,
+    // The profile belongs to the ready side.
+    profiled: bool = false,
+    profile: DuelProfile = DuelProfile {},
+}
+
+// The most movesets of slot 1 that stay in memory for the next moveset of slot 0. The others use the spare entry.
+priv const KEPT_ENTRIES: u64 = 256
 
 priv struct AlternateRunner {
     battle: Battle,
     pk: Vec<Side>,
     battles: u64 = 0,
-    // The state of each side before and after prepare, and the number of slots
-    // from slot 0 where these belong to the current movesets.
-    known: u64 = 0,
-    fresh: [Side; 2],
-    ready: [Side; 2],
-    // Prepare did not change the fighter and the active moves.
-    steady: [bool; 2] = [false, false],
-    // The ready sides at the first turn.
-    started: [Side; 2],
+    // The entry of slot 0, the selected moveset of slot 1, a spare entry, and then the other movesets of slot 1.
+    entries: Vec<AlternateEntry> = [],
+    at: [u64; 2] = [0, 1],
+    // The reset of a slot reads only its own side, so it is the same for each pair.
+    kept: [bool; 2],
+    // The entry whose fighter each side of the battle has.
+    holds: [Option<u64>; 2] = [.None, .None],
+    // The battle has the start of the pair. The start of a duel is also here.
+    at_start: bool = false,
+    duels: bool = false,
+    starts: [DuelSide; 2] = [DuelSide {}, DuelSide {}],
+    // The duel whose end is on the sides of the battle.
+    shows: Option<u64> = .None,
     // The battles that started from the ready sides. The other entries are spare buffers.
     played: Vec<AlternateBattle> = [],
     count: u64 = 0,
+}
+
+// Go to the next pair of movesets.
+priv fn select_pair(mut r: AlternateRunner, movesets: [u64; 2], entry: u64) {
+    r.at = [0, entry]
+    r.count = 0
+    while r.entries.len() <= entry {
+        r.entries.push(AlternateEntry { side: vacant_side(), fresh: vacant_side(), ready: vacant_side() })
+    }
+    for slot in 0..2u64 {
+        let at = r.at[slot]
+        if !r.kept[slot] || r.entries[at].moveset != movesets[slot] { r.entries[at].known = false }
+        r.entries[at].moveset = movesets[slot]
+    }
 }
 
 // Start from a copy of both sides and an empty battle. A battle can change the
@@ -147,79 +189,191 @@ priv struct AlternateRunner {
 priv fn prepare_alternate(
     g: Game, mut r: AlternateRunner, a: Side, d: Side, prepare: |u64, mut Side| -> () fails E,
 ) fails { Invalid, E } {
-    let known = r.known
-    let first = known == 0
-    if first {
-        copy_side(mut r.pk[0], a)
-        copy_side(mut r.pk[1], d)
-    }
     for slot in 0..2u64 {
-        if slot >= known {
-            if !first { copy_side(mut r.pk[slot], d) }
-            for later in slot..2 { r.battle.slots[later] = .None }
-            reset_new_pokemon(g, mut r.battle, mut r.pk, slot, slot)?
-            copy_side(mut r.fresh[slot], r.pk[slot])
-        } else if r.steady[slot] { copy_state(mut r.pk[slot], r.fresh[slot]) }
-        else { copy_side(mut r.pk[slot], r.fresh[slot]) }
-        prepare(slot, mut r.pk[slot])?
-        if slot >= known || r.pk[slot] != r.ready[slot] {
-            // The reset of slot 1 can read the prepared slot 0.
-            known = std.num.min(known, slot)
-            r.count = 0
-            copy_side(mut r.ready[slot], r.pk[slot])
-            r.steady[slot] = r.fresh[slot].fighter == r.ready[slot].fighter && r.fresh[slot].active == r.ready[slot].active
-        }
+        let at = r.at[slot]
+        let known = r.entries[at].known
+        if !known { reset_alternate(g, mut r, a, d, slot)? }
+        else { restore_fresh(mut r.entries[at]) }
+        prepare(slot, mut r.entries[at].side)?
+        if known && is_ready(r.entries[at]) { continue }
+        r.count = 0
+        keep_ready(mut r.entries[at])
+        if r.holds[slot] == .Some(at) { r.holds[slot] = .None }
+        // The reset of slot 1 can read the prepared slot 0.
+        if slot == 0 && !r.kept[1] { r.entries[r.at[1]].known = false }
     }
-    r.known = 2
+}
+
+// The side is equal to the ready side here, except in its active moves.
+priv fn restore_fresh(mut e: AlternateEntry) {
+    if e.light {
+        e.side.start_energy = e.fresh.start_energy
+        e.side.active = e.fresh.active.clone()
+    } else if e.steady { copy_state(mut e.side, e.fresh) }
+    else { copy_side(mut e.side, e.fresh) }
+}
+
+priv fn ready_fighter(e: AlternateEntry) -> view Fighter { if e.steady { e.fresh.fighter } else { e.ready.fighter } }
+
+priv fn is_ready(e: AlternateEntry) -> bool {
+    same_start(e.side, e.ready) && same_fighter(e.side.fighter, ready_fighter(e))
+}
+
+priv fn keep_ready(mut e: AlternateEntry) {
+    e.steady = same_fighter(e.side.fighter, e.fresh.fighter)
+    if e.steady { copy_state(mut e.ready, e.side) } else { copy_side(mut e.ready, e.side) }
+    let energy = e.fresh.start_energy
+    e.fresh.start_energy = e.ready.start_energy
+    e.light = e.steady && same_start(e.fresh, e.ready)
+    e.fresh.start_energy = energy
+    e.known = true
+    e.profiled = false
+}
+
+priv fn reset_alternate(g: Game, mut r: AlternateRunner, a: Side, d: Side, slot: u64) fails { Invalid } {
+    let at = r.at[slot]
+    if slot == 0 { copy_side(mut r.entries[at].side, a) } else { copy_side(mut r.entries[at].side, d) }
+    // A venue of the battle can make the reset of slot 0 read slot 1.
+    if slot == 0 && !r.kept[0] { copy_side(mut r.entries[r.at[1]].side, d) }
+    for k in 0..2u64 { std.mem.swap(mut r.pk[k], mut r.entries[r.at[k]].side) }
+    defer { for k in 0..2u64 { std.mem.swap(mut r.pk[k], mut r.entries[r.at[k]].side) } }
+    for later in slot..2 { r.battle.slots[later] = .None }
+    reset_new_pokemon(g, mut r.battle, mut r.pk, slot, slot)?
+    r.battle.slots = [.Some(0), .Some(1)]
+    copy_side(mut r.entries[at].fresh, r.pk[slot])
 }
 
 // Find a battle that is the same with these choices.
 priv fn known_battle(r: AlternateRunner, choices: [AlternateChoice; 2]) -> Option<u64> {
     for i in 0..r.count {
         let b = r.played[i]
-        if same_answers(b.sides[0].asked, b.choices[0], choices[0]) &&
-            same_answers(b.sides[1].asked, b.choices[1], choices[1]) { return .Some(i) }
+        if same_answers(b.asked[0], b.choices[0], choices[0]) &&
+            same_answers(b.asked[1], b.choices[1], choices[1]) { return .Some(i) }
     }
     .None
 }
 
-// The start of a battle does not depend on the choices. The damage table has
-// values of this pair only, so it stays for the next battle.
+// The start of a battle does not depend on the choices.
 priv fn start_alternate(g: Game, mut r: AlternateRunner) fails { Invalid } {
-    if r.count > 0 {
-        for slot in 0..2u64 { copy_side(mut r.battle.sides[slot], r.started[slot]) }
-        clear_progress(mut r.battle)
-        return
+    for slot in 0..2u64 {
+        let at = r.at[slot]
+        let e = r.entries[at]
+        if r.holds[slot] != .Some(at) || !same_pool(r.battle.sides[slot].fighter.marked, ready_fighter(e).marked) {
+            copy_fighter(mut r.battle.sides[slot].fighter, ready_fighter(e))
+        }
+        copy_state(mut r.battle.sides[slot], e.ready)
     }
-    for slot in 0..2u64 { copy_side(mut r.battle.sides[slot], r.ready[slot]) }
+    r.holds = [.None, .None]
     begin_pair(g, mut r.battle)?
-    for slot in 0..2u64 { copy_side(mut r.started[slot], r.battle.sides[slot]) }
+    for slot in 0..2u64 {
+        let s = r.battle.sides[slot]
+        // Without a form, a duel changes only the marks of a fighter.
+        if s.start_form.is_none() && current_form_change(g, s.fighter).is_none() { r.holds[slot] = .Some(r.at[slot]) }
+    }
+    r.at_start = true
+    r.shows = .None
+}
+
+// The duels of a pair share their start, their damage and their plans.
+priv fn start_duels(g: Game, mut r: AlternateRunner) {
+    let duels = std.mem.take(mut r.battle.duels)
+    defer { r.battle.duels = move duels }
+    if duels.is_empty() { duels.push(Duel {}) }
+    bind_damage_pair(g, mut r.battle.damage_table, r.battle.sides, false)
+    r.duels = allows_duel(g, r.battle, false) && profile_alternate(g, mut r, 0) && profile_alternate(g, mut r, 1)
+    r.battle.damage_table.bound = false
+    if !r.duels { return }
+    let own = r.entries[r.at[0]].profile
+    let other = r.entries[r.at[1]].profile
+    r.duels = can_duel(own, other)
+    if !r.duels { return }
+    start_duel_state(mut duels[0].state, r.battle, .ExactDuel)
+    load_started(mut duels[0].left, own, other, r.battle.sides[0])
+    load_started(mut duels[0].right, other, own, r.battle.sides[1])
+    r.starts = [duel_side(r.battle.sides[0]), duel_side(r.battle.sides[1])]
+}
+
+// The opponent can change only the marks in the profile of a side.
+priv fn profile_alternate(g: Game, mut r: AlternateRunner, slot: u64) -> bool {
+    let at = r.at[slot]
+    if !r.entries[at].profiled || !same_marks(r.entries[at].profile, r.battle.sides[slot].active) {
+        r.entries[at].profiled = fill_duel_profile(g, r.battle.sides[slot], 0, mut r.entries[at].profile)
+    }
+    r.entries[at].profiled
+}
+
+priv fn same_marks(k: DuelProfile, active: Active) -> bool {
+    for i in 0..k.count { if k.moves[i].marked != active.marked[i] || k.moves[i].debuff != active.debuff[i] { return false } }
+    true
+}
+
+priv fn choose_duelist(mut k: Duelist, start: DuelSide, choice: AlternateChoice) {
+    start_duelist(mut k, start)
+    k.bait = choice.bait
+    k.play = choice.play
+    k.asked = 0
+}
+
+// False means that the turn loop must play this battle.
+priv fn duel_alternate(mut r: AlternateRunner, index: u64, choices: [AlternateChoice; 2]) -> bool {
+    let duels = std.mem.take(mut r.battle.duels)
+    defer { r.battle.duels = move duels }
+    choose_duelist(mut duels[0].left, r.starts[0], choices[0])
+    choose_duelist(mut duels[0].right, r.starts[1], choices[1])
+    duels[0].state.rng = r.battle.rng
+    run_duel(mut duels[0].left, mut duels[0].right, mut duels[0].state, mut r.battle.actions)
+    if duels[0].state.abandoned { return false }
+    let ends = [duel_end(duels[0].left, duels[0].state, 0), duel_end(duels[0].right, duels[0].state, 1)]
+    r.played[index].looped = false
+    r.played[index].asked = [ends[0].asked, ends[1].asked]
+    r.played[index].ends = move ends
+    show_duel(mut r, index)
+    r.played[index].winner = better_side(r.battle.sides[0], r.battle.sides[1])
+    true
+}
+
+priv fn show_duel(mut r: AlternateRunner, index: u64) {
+    if r.shows == .Some(index) { return }
+    for slot in 0..2u64 { store_duelist(r.played[index].ends[slot], mut r.battle.sides[slot]) }
+    r.shows = .Some(index)
+    r.at_start = false
+}
+
+priv fn loop_alternate(g: Game, mut r: AlternateRunner, index: u64, choices: [AlternateChoice; 2]) fails { Invalid } {
+    if !r.at_start { start_alternate(g, mut r)? }
+    r.at_start = false
+    choose_sides(mut r.battle.sides, choices)
+    for slot in 0..2u64 { r.battle.sides[slot].asked = 0 }
+    let rng = r.battle.rng
+    let obs = NoObserver {}
+    play_started(g, mut r.battle, mut obs, .Loop)?
+    r.battle.rng = rng
+    while r.played[index].sides.len() < 2 { r.played[index].sides.push(vacant_side()) }
+    r.holds = [.None, .None]
+    for slot in 0..2u64 {
+        std.mem.swap(mut r.battle.sides[slot], mut r.played[index].sides[slot])
+        r.played[index].asked[slot] = r.played[index].sides[slot].asked
+    }
+    r.played[index].looped = true
+    r.played[index].winner = r.battle.result.slot
+    // Duels of this pair need its sides in the battle.
+    if r.duels { start_alternate(g, mut r)? }
 }
 
 // Play from the ready sides and keep the battle as the next entry.
 priv fn play_ready(g: Game, mut r: AlternateRunner, choices: [AlternateChoice; 2]) -> u64 fails { Invalid } {
     let index = r.count
-    if index == r.played.len() {
-        r.played.push(AlternateBattle { sides: [vacant_side(), vacant_side()], choices, winner: .None })
-    }
-    let rng = r.battle.rng
-    let obs = NoObserver {}
+    if index == r.played.len() { r.played.push(AlternateBattle { choices }) }
     try {
-        start_alternate(g, mut r)?
-        for slot in 0..2u64 {
-            r.battle.sides[slot].bait_shields = choices[slot].bait
-            r.battle.sides[slot].play = choices[slot].play
-            r.battle.sides[slot].asked = 0
+        if index == 0 {
+            start_alternate(g, mut r)?
+            start_duels(g, mut r)
         }
-        // A duel does not record its questions.
-        play_started(g, mut r.battle, mut obs, .Loop)?
+        if !r.duels || !duel_alternate(mut r, index, choices) { loop_alternate(g, mut r, index, choices)? }
     } catch {
         Invalid { reason, problems } => fail battle_error(move reason, move problems),
     }
-    for slot in 0..2u64 { std.mem.swap(mut r.battle.sides[slot], mut r.played[index].sides[slot]) }
-    r.battle.rng = rng
     r.played[index].choices = choices
-    r.played[index].winner = r.battle.result.slot
     r.count += 1
     index
 }
@@ -235,12 +389,23 @@ priv fn play_alternate(
     ]
     let index = known_battle(r, choices) ?? play_ready(g, mut r, choices)?
     r.battles += 1
-    for slot in 0..2u64 {
-        r.played[index].sides[slot].bait_shields = choices[slot].bait
-        r.played[index].sides[slot].play = choices[slot].play
+    let winner = r.played[index].winner
+    if r.played[index].looped {
+        choose_sides(mut r.played[index].sides, choices)
+        let b = r.played[index]
+        return Outcome { rating: rate(b.sides[0], b.sides[1]), winner }
     }
-    let b = r.played[index]
-    Outcome { rating: rate(b.sides[0], b.sides[1]), winner: b.winner }
+    show_duel(mut r, index)
+    choose_sides(mut r.battle.sides, choices)
+    Outcome { rating: rate(r.battle.sides[0], r.battle.sides[1]), winner }
+}
+
+priv fn choose_sides(mut sides: [Side], choices: [AlternateChoice; 2]) {
+    for slot in 0..2u64 {
+        sides[slot].bait_shields = choices[slot].bait
+        sides[slot].play = choices[slot].play
+        sides[slot].asked = ASKED_ALL
+    }
 }
 
 // The sort keys put the best result for the slot first.
@@ -254,10 +419,11 @@ priv fn charged_of(p: Fighter, play: Play) -> Option<[u64; 2]> {
     .Some([shielded, open])
 }
 
-// Play all plays of one slot against the selected play of the other.
+// Play all plays of one slot against the selected play of the other. Only the
+// selected movesets keep the rows.
 priv fn alternate_plays(
     g: Game, mut r: AlternateRunner, a: Side, d: Side, slot: u64, fighter: Fighter, baits: [u64; 2], known: Outcome,
-    rate: |Side, Side| -> i64, prepare: |u64, mut Side| -> () fails E,
+    keep: bool, mut t: AlternateTally, rate: |Side, Side| -> i64, prepare: |u64, mut Side| -> () fails E,
 ) -> Vec<PlayRow> fails { Invalid, E } {
     let rows: Vec<PlayRow> = []
     let shields = if slot == 0 { d.starting_shields } else { a.starting_shields }
@@ -267,6 +433,8 @@ priv fn alternate_plays(
         both[slot] = play
         let selected = play == own[slot]
         let outcome = if selected { known } else { play_alternate(g, mut r, a, d, baits, both, rate, prepare)? }
+        t.include(outcome.rating)
+        if !keep { continue }
         let moves: Option<[u64; 2]> = if play is .Some(p) { charged_of(fighter, p) } else { .None }
         rows.push(PlayRow { moves, selected, outcome })
     }
@@ -280,11 +448,11 @@ priv fn alternate_plays(
 
 priv fn alternate_rows(builds: SetSides, tallies: [AlternateTally], slot: u64, winner: Option<u64>, all: bool, crossed: bool) -> Vec<AlternateRow> {
     let rows: Vec<AlternateRow> = []
-    for i in 0..builds.sides.len() {
+    for i in 0..builds.sets.len() {
         let t = tallies[i]
         let selected = i == builds.selected
         rows.push(AlternateRow {
-            moveset: selected_set(builds.sides[i].fighter), selected,
+            moveset: Moveset { fast: builds.sets[i].fast, charged: builds.sets[i].charged.clone() }, selected,
             outcome: t.outcome, lowest: t.lowest, highest: t.highest,
             beats: if all && (crossed || selected) { .Some(t.beats) } else { .None },
         })
@@ -332,29 +500,28 @@ pub fn alternates(
         std.num.clamp(pair[1].bait_shields, 0, modes).to_u64(),
     ]
     let tallies = [
-        Vec.filled(builds[0].sides.len(), AlternateTally {}),
-        Vec.filled(builds[1].sides.len(), AlternateTally {}),
+        Vec.filled(builds[0].sets.len(), AlternateTally {}),
+        Vec.filled(builds[1].sets.len(), AlternateTally {}),
     ]
     let chosen: [[Outcome; 3]; 3] = [[Outcome {}; 3]; 3]
     let ways: [Vec<PlayRow>; 2] = [[], []]
+    let live = battle.venues.scenario_slots(0).is_none() && battle.venues.scenario_slots(1).is_none()
     let r = AlternateRunner {
-        battle: battle.clone(), pk: [pair[0].clone(), pair[1].clone()],
-        fresh: [vacant_side(), vacant_side()], ready: [vacant_side(), vacant_side()],
-        started: [vacant_side(), vacant_side()],
+        battle: battle.clone(), pk: [vacant_side(), vacant_side()], kept: [live, live && pair[1].index == 0],
     }
     r.battle.clear_pokemon()
 
-    // A venue of the battle can make the reset of slot 0 read slot 1.
-    let kept: u64 = if r.battle.venues.scenario_slots(0).is_some() { 0 } else { 1 }
-    for i in 0..builds[0].sides.len() {
-        r.known = 0
-        for j in 0..builds[1].sides.len() {
+    for i in 0..builds[0].sets.len() {
+        select_set(mut builds[0], i)
+        for j in 0..builds[1].sets.len() {
             let first = i == builds[0].selected
             let second = j == builds[1].selected
             if !plan.crossed && !first && !second { continue }
-            let a = builds[0].sides[i]
-            let d = builds[1].sides[j]
-            r.known = std.num.min(r.known, kept)
+            select_set(mut builds[1], j)
+            let a = set_side(builds[0], i)
+            let d = set_side(builds[1], j)
+            let entry = if second { 1 } else if plan.crossed && j < KEPT_ENTRIES { j + 3 } else { 2u64 }
+            select_pair(mut r, [i, j], entry)
             let played: [[Outcome; 3]; 3] = [[Outcome {}; 3]; 3]
             for x in 0..BAIT_MODES {
                 for y in 0..BAIT_MODES {
@@ -366,16 +533,16 @@ pub fn alternates(
             if outcome.winner == .Some(1) { tallies[1][j].beats += 1 }
             if !first && !second { continue }
 
-            let plays = [
-                alternate_plays(g, mut r, a, d, 0, a.fighter, baits, outcome, rate, prepare)?,
-                alternate_plays(g, mut r, a, d, 1, d.fighter, baits, outcome, rate, prepare)?,
-            ]
             let t = AlternateTally { outcome, lowest: outcome.rating, highest: outcome.rating }
             for row in played { for o in row { t.include(o.rating) } }
-            for k in 0..2u64 { for row in plays[k] { t.include(row.outcome.rating) } }
+            let keep = first && second
+            let plays = [
+                alternate_plays(g, mut r, a, d, 0, a.fighter, baits, outcome, keep, mut t, rate, prepare)?,
+                alternate_plays(g, mut r, a, d, 1, d.fighter, baits, outcome, keep, mut t, rate, prepare)?,
+            ]
             if second { tallies[0][i] = AlternateTally { beats: tallies[0][i].beats, ..t } }
             if first { tallies[1][j] = AlternateTally { beats: tallies[1][j].beats, ..t } }
-            if first && second {
+            if keep {
                 chosen = played
                 ways = move plays
             }
@@ -385,7 +552,7 @@ pub fn alternates(
     let winner = chosen[baits[0]][baits[1]].winner
     let sides = [AlternateSide {}, AlternateSide {}]
     for k in 0..2u64 {
-        let all = builds[1 - k].sides.len() == counts[1 - k]
+        let all = builds[1 - k].sets.len() == counts[1 - k]
         sides[k] = AlternateSide {
             rows: alternate_rows(builds[k], tallies[k], k, winner, all, plan.crossed),
             plays: std.mem.take(mut ways[k]),
