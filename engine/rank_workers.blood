@@ -12,6 +12,8 @@ priv struct RankShape {
     // The fighters that can rank through a duel.
     duels: Vec<Option<RankedFighter>> = [],
     yawn: [f64; 2] = [0.0, 0.0],
+    order: Vec<u64> = [],
+    whole: bool = true,
 }
 
 priv fn rank_shape(g: Game, team: [Fighter], targets: [u64]) -> RankShape fails { Invalid } {
@@ -41,9 +43,15 @@ priv fn rank_shape(g: Game, team: [Fighter], targets: [u64]) -> RankShape fails 
         shape.positions[t] = j
         shape.cols.push(shape.ids[t].clone())
         shape.weights.push(team[t].weight)
+        if !whole_weight(team[t].weight) { shape.whole = false }
     }
+    shape.order = name_order(shape.ids)
     move shape
 }
+
+// With these weights each share and each total is a whole number below 2^53.
+// The additions are then exact, and their order cannot change the totals.
+priv fn whole_weight(weight: f64) -> bool { weight >= 0.0 && weight <= 1000000.0 && weight.floor() == weight }
 
 // PvPoke sorts an underscore before any other byte, including a digit.
 priv fn species_after(a: str, b: str) -> bool {
@@ -55,9 +63,25 @@ priv fn species_after(a: str, b: str) -> bool {
     a.len() > b.len()
 }
 
+// Every cell compares two species. Compare their positions in the sorted
+// list. Equal names share one position.
+priv fn name_order(ids: [str]) -> Vec<u64> {
+    let sorted = rank_indices(ids.len())
+    sorted.sort_by { a, b =>
+        if species_after(ids[b], ids[a]) { .Less } else if species_after(ids[a], ids[b]) { .Greater } else { .Equal }
+    }
+    let order: Vec<u64> = Vec.filled(ids.len(), 0)
+    for k in 1..sorted.len() {
+        let step: u64 = if species_after(ids[sorted[k]], ids[sorted[k - 1]]) { 1 } else { 0 }
+        order[sorted[k]] = order[sorted[k - 1]] + step
+    }
+    move order
+}
+
+@inline
 priv fn mirrored(shape: RankShape, symmetric: bool, i: u64, t: u64) -> bool {
     symmetric && t < i && shape.positions[i] < shape.cols.len() && shape.positions[t] < shape.cols.len() &&
-        species_after(shape.ids[i], shape.ids[t])
+        shape.order[i] > shape.order[t]
 }
 
 // Each position records the last real battle that can change a row's
@@ -90,9 +114,10 @@ priv struct RankSnapshot { index: u64, readout: RankReadout }
 priv struct RankName { index: u64, name: str }
 priv struct PlayedRow {
     error: Option<Invalid> = .None,
-    cells: Vec<Cell> = [],
+    cells: RankCells = RankCells {},
+    totals: Vec<f64> = [],
     mine: Vec<f64> = [],
-    theirs: Vec<f64> = [],
+    theirs: Vec<u8> = [],
     names: Vec<RankName> = [],
     snapshots: Vec<RankSnapshot> = [],
 }
@@ -125,31 +150,34 @@ priv struct RankCache {
     attack: i64 = 0,
     defense: i64 = 0,
     valid: bool = false,
-    values: Vec<f64> = [],
+    aligned: Vec<f64> = [],
     scratch: UsageScratch = UsageScratch {},
 }
 
-priv fn record_uses(g: Game, shape: RankShape, i: u64, t: u64, a: Side, d: Side, allow_cache: bool,
-                    mut cache: RankCache, mut values: Vec<f64>) fails { Invalid } {
+priv fn load_uses(g: Game, shape: RankShape, i: u64, t: u64, a: Side, d: Side, allow_cache: bool,
+                  mut cache: RankCache) fails { Invalid } {
     let can_cache = allow_cache && i != t && shape.reusable[i] && shape.no_form[t]
-    if can_cache && cache.valid && cache.attack == a.attack && cache.defense == d.defense {
-        values.append_copy(cache.values)
-        return
-    }
-    let at = values.len()
+    if can_cache && cache.valid && cache.attack == a.attack && cache.defense == d.defense { return }
+    cache.aligned.clear()
     if shape.unique[i] {
-        aligned_usage_into(g, a, d, d.fighter.weight, mut cache.scratch, mut values)?
+        aligned_usage_into(g, a, d, d.fighter.weight, mut cache.scratch, mut cache.aligned)?
     } else {
         battle_usage_into(g, a, d, d.fighter.weight, mut cache.scratch)?
-        align_uses(g, a.fighter, d.fighter, cache.scratch.usage, mut values)?
+        align_uses(g, a.fighter, d.fighter, cache.scratch.usage, mut cache.aligned)?
     }
-    if can_cache {
-        cache.valid = true
-        cache.attack = a.attack
-        cache.defense = d.defense
-        cache.values.clear()
-        for k in at..values.len() { cache.values.push(values[k]) }
-    }
+    cache.valid = can_cache
+    cache.attack = a.attack
+    cache.defense = d.defense
+}
+
+// Add the shares of the row to its totals, or keep them for the ordered sum.
+priv fn add_mine(shape: RankShape, aligned: [f64], at: u64, mut out: PlayedRow) {
+    if shape.whole { add_usage(mut out.totals, aligned, at); return }
+    for k in at..at + out.totals.len() { out.mine.push(aligned[k]) }
+}
+
+priv fn add_theirs(aligned: [f64], weight: f64, mut out: PlayedRow) {
+    for share in aligned { out.theirs.push(pack_use(share, weight)) }
 }
 
 // The full battle accepts all fighters. It uses the two sides of the battle.
@@ -166,19 +194,21 @@ priv fn play_full_cell(g: Game, shape: RankShape, plan: RankPlan,
                 Invalid { reason, problems } => fail Invalid { reason: "ranker: battle: $reason", problems },
             }
         }
-        out.cells.push(Cell { rating: 500, adjusted: 500.0, opponent: 500, op_adjusted: 500.0 })
+        store_cell(mut out.cells, Cell { rating: 500, adjusted: 500.0, opponent: 500, op_adjusted: 500.0 })
     } else {
         play_scenario(g, mut b, sc, i == t, cached) catch {
             Invalid { reason, .. } => fail Invalid { reason: "ranker: $reason" },
         }
-        out.cells.push(rank_ratings(b, sc))
+        store_cell(mut out.cells, rank_ratings(b, sc))
     }
     let row = b.sides[0]
     let target = b.sides[1]
     let reads_target = plan.before[t] == pos || (i != t && plan.last[t] == pos)
-    record_uses(g, shape, i, t, row, target, cacheable && plan.last[i] != pos, mut mine, mut out.mine)?
+    load_uses(g, shape, i, t, row, target, cacheable && plan.last[i] != pos, mut mine)?
+    add_mine(shape, mine.aligned, 0, mut out)
     if mirrored(shape, plan.symmetric, t, i) {
-        record_uses(g, shape, t, i, target, row, cacheable && !reads_target, mut theirs, mut out.theirs)?
+        load_uses(g, shape, t, i, target, row, cacheable && !reads_target, mut theirs)?
+        add_theirs(theirs.aligned, row.fighter.weight, mut out)
     } else if t == i || reads_target {
         discard_usage(g, target, row, mut theirs.scratch)?
     }
@@ -192,7 +222,6 @@ priv fn record_rank_cell(shape: RankShape, plan: RankPlan, i: u64, j: u64, t: u6
 }
 
 priv struct RankLine {
-    cells: Vec<Cell> = [],
     totals: Vec<f64> = [],
     reused: Vec<f64> = [],
     rating: i64 = 0,
@@ -203,6 +232,7 @@ priv struct RankLine {
 
 priv struct RankBoard {
     lines: Vec<RankLine> = [],
+    cells: RankCells = RankCells {},
     error: Option<Invalid> = .None,
 }
 
@@ -210,8 +240,9 @@ priv fn pool_count(p: Fighter) -> u64 {
     p.fast_pool.len() + p.charged_pool.len() + p.extra_pool.len()
 }
 
-priv fn new_board(team: [Fighter]) -> RankBoard {
-    let board = RankBoard {}
+priv fn new_board(team: [Fighter], count: u64) -> RankBoard {
+    let board = RankBoard { lines: Vec.with_capacity(team.len()),
+        cells: RankCells { codes: Vec.with_capacity(team.len() * count) } }
     for p in team {
         let line = RankLine {}
         for k in 0..pool_count(p) { line.totals.push(0.0) }
@@ -225,10 +256,10 @@ priv fn add_usage(mut totals: Vec<f64>, aligned: [f64], offset: u64) {
 }
 
 // Consume real and reversed cells in target order. The order of floating
-// point additions is observable in the usage totals.
+// point additions is observable in the usage totals unless all weights are
+// whole. Only the ordered sum has to keep the shares of a later row.
 priv fn commit_rank_row(shape: RankShape, plan: RankPlan, targets: [u64], i: u64, move played: PlayedRow,
                         mut board: RankBoard) {
-    board.lines[i].cells = Vec.with_capacity(targets.len())
     let sum = 0.0
     let cell: u64 = 0
     let read: u64 = 0
@@ -237,44 +268,44 @@ priv fn commit_rank_row(shape: RankShape, plan: RankPlan, targets: [u64], i: u64
     let width = board.lines[i].totals.len()
     for t in targets {
         if mirrored(shape, plan.symmetric, i, t) {
-            let m = board.lines[t].cells[shape.positions[i]]
+            let m = read_cell(board.cells, t * targets.len() + shape.positions[i])
             let reversed = Cell { rating: m.opponent, adjusted: m.op_adjusted, opponent: m.rating, op_adjusted: m.adjusted }
             sum += reversed.adjusted
-            board.lines[i].cells.push(reversed)
-            add_usage(mut board.lines[i].totals, mine, read)
-            read += width
+            store_cell(mut board.cells, reversed)
+            if !shape.whole {
+                add_usage(mut board.lines[i].totals, mine, read)
+                read += width
+            }
         } else {
-            sum += played.cells[cell].adjusted
-            board.lines[i].cells.push(played.cells[cell])
-            add_usage(mut board.lines[i].totals, played.mine, cell * width)
+            let c = read_cell(played.cells, cell)
+            sum += c.adjusted
+            store_cell(mut board.cells, c)
+            if !shape.whole { add_usage(mut board.lines[i].totals, played.mine, cell * width) }
             cell += 1
             if mirrored(shape, plan.symmetric, t, i) {
                 let count = board.lines[t].totals.len()
-                for k in 0..count { board.lines[t].reused.push(played.theirs[opposite + k]) }
+                let weight = shape.weights[shape.positions[i]]
+                for k in 0..count {
+                    let share = unpack_use(played.theirs[opposite + k], weight)
+                    if shape.whole { board.lines[t].totals[k] += share } else { board.lines[t].reused.push(share) }
+                }
                 opposite += count
             }
         }
     }
+    if shape.whole { add_usage(mut board.lines[i].totals, played.totals, 0) }
     board.lines[i].rating = (sum / board.lines.len().to_f64()).floor().to_i64()
     for name in move played.names { board.lines[name.index].start = .Some(move name.name) }
     for s in move played.snapshots { board.lines[s.index].last = .Some(move s.readout) }
 }
 
-// One worker owns the list, action queues, damage table and temporary move usage.
-// Move two sides into the battle once per pair. Only a self-match needs a second
-// copy of the same side.
+// One worker owns two sides, the action queues, the damage table and temporary
+// move usage. Load the target once per pair and keep its buffers.
 priv struct RankWorker {
-    sides: Vec<Side>,
-    battle: Battle,
+    battle: Battle = Battle.new(),
     mine: RankCache = RankCache {},
     theirs: RankCache = RankCache {},
     ranked: RankDuel = RankDuel {},
-}
-
-priv fn rank_worker(team: [Fighter]) -> RankWorker {
-    let sides: Vec<Side> = Vec.with_capacity(team.len())
-    for p in team { sides.push(side(p, 0, 0)) }
-    RankWorker { sides: move sides, battle: Battle.new() }
 }
 
 priv fn row_buffers(targets: [u64], shape: RankShape, symmetric: bool, i: u64) -> PlayedRow {
@@ -286,7 +317,9 @@ priv fn row_buffers(targets: [u64], shape: RankShape, symmetric: bool, i: u64) -
             else if mirrored(shape, true, t, i) { opposite += shape.pools[t] }
         }
     }
-    PlayedRow { cells: Vec.with_capacity(count), mine: Vec.with_capacity(count * shape.pools[i]),
+    let width = shape.pools[i]
+    PlayedRow { cells: RankCells { codes: Vec.with_capacity(count) }, totals: Vec.filled(width, 0.0),
+                mine: Vec.with_capacity(if shape.whole { 0 } else { count * width }),
                 theirs: Vec.with_capacity(opposite) }
 }
 
@@ -297,7 +330,7 @@ priv fn play_rank_job(g: Game, team: [Fighter], targets: [u64], shape: RankShape
     let active = plans.len()
     worker.battle.cp = team[i].limit
     worker.battle.level_cap = team[i].cap
-    std.mem.swap(mut worker.sides[i], mut worker.battle.sides[0])
+    prepare_side(mut worker.battle.sides[0], team[i], 0, 0)
     for j in 0..targets.len() {
         if active == 0 { break }
         let t = targets[j]
@@ -316,7 +349,7 @@ priv fn play_rank_job(g: Game, team: [Fighter], targets: [u64], shape: RankShape
             if duels && play_rank_duel(mut worker.ranked, shape, i, t, scenarios[k]) {
                 record_rank_duel(mut worker.ranked, shape, i, t, scenarios[k], mirrored(shape, plans[k].symmetric, t, i), mut outputs[k])
                 if loaded { record_rank_cell(shape, plans[k], i, j, t, worker.battle.sides[0].fighter, worker.battle.sides[1].fighter, mut outputs[k]) }
-                else { record_rank_cell(shape, plans[k], i, j, t, worker.battle.sides[0].fighter, worker.sides[t].fighter, mut outputs[k]) }
+                else { record_rank_cell(shape, plans[k], i, j, t, worker.battle.sides[0].fighter, team[t], mut outputs[k]) }
                 continue
             }
             if !loaded {
@@ -325,7 +358,7 @@ priv fn play_rank_job(g: Game, team: [Fighter], targets: [u64], shape: RankShape
                     let copy = std.mem.replace(mut worker.battle.sides[1], vacant_side())
                     copy_side(mut copy, worker.battle.sides[0])
                     worker.battle.sides[1] = move copy
-                } else { std.mem.swap(mut worker.sides[t], mut worker.battle.sides[1]) }
+                } else { prepare_side(mut worker.battle.sides[1], team[t], 0, 0) }
                 loaded = true
             }
             play_full_cell(g, shape, plans[k], i, j, t, scenarios[k], auto, plans.len() > 1,
@@ -342,9 +375,7 @@ priv fn play_rank_job(g: Game, team: [Fighter], targets: [u64], shape: RankShape
                 cached = [shape.reusable[i] && shape.no_form[t], shape.reusable[t] && shape.no_form[i]]
             }
         }
-        if loaded && i != t { std.mem.swap(mut worker.sides[t], mut worker.battle.sides[1]) }
     }
-    std.mem.swap(mut worker.sides[i], mut worker.battle.sides[0])
     move outputs
 }
 
@@ -360,7 +391,7 @@ priv fn commit_outputs(shape: RankShape, plans: [RankPlan], targets: [u64], scen
             boards[k].error = .Some(e.clone())
             continue
         }
-        played += out.cells.len()
+        played += out.cells.codes.len()
         commit_rank_row(shape, plans[k], targets, i, move out, mut boards[k])
         progress(scenarios[k].slug, i + 1, shape.ids.len())
     }
@@ -382,7 +413,7 @@ priv fn rank_with_observer<O: ?Discard + RunObserver + std.Shareable>(obs: O, g:
     let boards: Vec<RankBoard> = []
     for sc in scenarios {
         plans.push(rank_plan(shape, targets, sc)?)
-        boards.push(new_board(team))
+        boards.push(new_board(team, targets.len()))
         if auto { break }
     }
     if n == 0 { fail Invalid { reason: "ranker: empty pokemon list" } }
@@ -398,7 +429,7 @@ priv fn rank_with_observer<O: ?Discard + RunObserver + std.Shareable>(obs: O, g:
     if workers <= 1 || std.tasks.Tasks.width() <= 1 {
         // A fork can execute inline on a single-thread executor. Run locally
         // and preserve the dispatch and receive checks of an observed pool.
-        let worker = rank_worker(team)
+        let worker = RankWorker {}
         let next = 0u64
         let window = std.num.min(n, workers)
         for i in 0..n {

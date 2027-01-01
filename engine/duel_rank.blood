@@ -327,25 +327,18 @@ priv fn append_ranked_usage(a: RankedFighter, d: RankedFighter, yawn: [f64; 2], 
     for item in work.items { out[at + item.index] = usage_share(item.weight, sum, d.weight) }
 }
 
-priv fn copy_uses(values: [f64], at: u64, width: u64, mut out: Vec<f64>) {
-    for i in at..at + width { out.push(values[i]) }
-}
-
 // The stages of a side and its opponent after the battle decide its move usage.
-priv fn record_duel_uses(a: RankedFighter, d: RankedFighter, yawn: [f64; 2], attack: i64, defense: i64,
-                         mut uses: DuelUses, mut work: UsageWork, mut out: Vec<f64>) {
-    let width = a.fast.len() + a.charged.len()
+// Return the position of the shares in the values.
+priv fn duel_uses(a: RankedFighter, d: RankedFighter, yawn: [f64; 2], attack: i64, defense: i64,
+                  mut uses: DuelUses, mut work: UsageWork) -> u64 {
     let key = attack * 16 + defense
     for k in 0..uses.stages.len() {
-        if uses.stages[k] == key {
-            copy_uses(uses.values, k * width, width, mut out)
-            return
-        }
+        if uses.stages[k] == key { return k * (a.fast.len() + a.charged.len()) }
     }
     let at = uses.values.len()
     append_ranked_usage(a, d, yawn, attack, defense, mut work, mut uses.values)
     uses.stages.push(key)
-    copy_uses(uses.values, at, width, mut out)
+    at
 }
 
 priv fn duel_cell(duel: Duel, sc: Scenario) -> Cell {
@@ -355,9 +348,11 @@ priv fn duel_cell(duel: Duel, sc: Scenario) -> Cell {
 priv fn record_rank_duel(mut r: RankDuel, shape: RankShape, i: u64, t: u64, sc: Scenario, reused: bool, mut out: PlayedRow) {
     let .Some(a) = shape.duels[i] else { return }
     let .Some(d) = shape.duels[t] else { return }
-    out.cells.push(duel_cell(r.duel, sc))
-    record_duel_uses(a, d, shape.yawn, r.duel.left.attack, r.duel.right.defense, mut r.mine, mut r.usage, mut out.mine)
+    store_cell(mut out.cells, duel_cell(r.duel, sc))
+    let at = duel_uses(a, d, shape.yawn, r.duel.left.attack, r.duel.right.defense, mut r.mine, mut r.usage)
+    add_mine(shape, r.mine.values, at, mut out)
     if reused {
-        record_duel_uses(d, a, shape.yawn, r.duel.right.attack, r.duel.left.defense, mut r.theirs, mut r.usage, mut out.theirs)
+        let start = duel_uses(d, a, shape.yawn, r.duel.right.attack, r.duel.left.defense, mut r.theirs, mut r.usage)
+        add_theirs(r.theirs.values[start..start + d.fast.len() + d.charged.len()], a.weight, mut out)
     }
 }
