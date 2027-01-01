@@ -231,3 +231,101 @@ test "rows that change the winner come first" {
         }
     }
 }
+
+// Play one battle of a run alone, from the prepared sides to the full state at the end.
+priv fn replay(g: Game, battle: Battle, start: [Side], end: [Side]) -> bool fails { Invalid } {
+    let b = battle.clone()
+    let pk: Vec<Side> = [start[0].clone(), start[1].clone()]
+    b.slots = [.Some(0), .Some(1)]
+    for k in 0..2u64 {
+        pk[k].bait_shields = end[k].bait_shields
+        pk[k].play = end[k].play
+    }
+    b.simulate(g, mut pk)?
+    for k in 0..2u64 {
+        // Only a run clears the questions before a battle.
+        pk[k].asked = end[k].asked
+        if pk[k] != end[k] { return false }
+    }
+    true
+}
+
+// Each battle calls prepare for both slots and then rate. The prepared and the
+// final sides must be the ones of that battle alone, also when a run knows the result.
+priv fn replays_run(g: Game, b: Battle, pair: [Side; 2], limit: u64, prepare: |u64, mut Side| -> ()) -> bool fails { Invalid } {
+    let starts: Vec<Side> = []
+    let ends: Vec<Side> = []
+    let found = alternates(g, b, pair, limit,
+        { a, d =>
+            ends.push(a.clone())
+            ends.push(d.clone())
+            rating(a, d)
+        },
+        { slot, mut s =>
+            prepare(slot, mut s)
+            starts.push(s.clone())
+        })?
+    if starts.len() != found.battles * 2 || ends.len() != starts.len() { return false }
+    for i in 0..found.battles {
+        if !replay(g, b, starts[i * 2..i * 2 + 2], ends[i * 2..i * 2 + 2])? { return false }
+    }
+    true
+}
+
+test "a reused battle has the state of the battle alone" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let species = g.data.pokemon.len()
+        let forms: Vec<str> = ["aegislash_shield", "cramorant", "mimikyu", "morpeko_full_belly", "minior_meteor", "clefable_mega"]
+        for n in 0..90u64 {
+            let first = if n < forms.len() * 3 { forms[n % forms.len()].clone() } else { g.data.pokemon[n * 97 % species].id.clone() }
+            let pair = best_pair(g, [first, g.data.pokemon[(n * 389 + 7) % species].id.clone()]) catch {
+                Invalid { .. } => continue,
+            }
+            for k in 0..2u64 {
+                pair[k].set_shields((n / (k * 2 + 1) % 3).to_i64())
+                if n % 4 == k + 1 { pair[k].play = .Some(Play { shielded: n % 2, open: n / 2 % 2 }) }
+            }
+            let b = Battle.new()
+            b.rng = .Some(Mulberry32.new(n))
+            if n % 7 == 0 { b.decision_method = .Random }
+            if n % 5 < 2 { b.policy = .Some(Policy { shield_mode: if n % 5 == 0 { .Always } else { .Ko } }) }
+            assert replays_run(g, b, pair, if n % 9 == 0 { 400 } else { 0 }, { slot, mut s => s.start_energy = (n * (slot + 3) % 50).to_i64() })?
+        }
+    }
+}
+
+test "a run sees a prediction that only changes a stored value or the other side" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        // Ludicolo asks if the baits of Simisage work. The bait mode of Frillish
+        // changes only a stored value.
+        let first = best_pair(g, ["ludicolo", "simisage"])?
+        select_moveset(g, mut first[0].fighter, ["ASTONISH", "LEAF_STORM", "WEATHER_BALL_WATER"])?
+        select_moveset(g, mut first[1].fighter, ["BITE", "CRUNCH"])?
+        first[0].set_shields(0)
+        first[1].play = .Some(Play { shielded: 1, open: 1 })
+        let second = best_pair(g, ["frillish", "regidrago"])?
+        select_moveset(g, mut second[0].fighter, ["BUBBLE", "NIGHT_SHADE", "OMINOUS_WIND"])?
+        select_moveset(g, mut second[1].fighter, ["BITE", "BREAKING_SWIPE", "HYPER_BEAM"])?
+        second[1].start_hp(0.2)
+        for s in mut second { s.set_shields(2) }
+        assert replays_run(g, Battle.new(), first, 0, { slot, mut s => s.start_energy = if slot == 0 { 36 } else { 48 } })?
+        assert replays_run(g, Battle.new(), second, 0, { slot, mut s => s.start_energy = if slot == 0 { 54 } else { 32 } })?
+    }
+}
+
+test "a run keeps the changes of a prepare with its own state" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let pair = best_pair(g, ["azumarill", "medicham"])?
+        let calls: u64 = 0
+        assert replays_run(g, Battle.new(), pair, 0, { _, mut s =>
+            calls += 1
+            // Change the start values of one slot for some of the battles, and then the moves.
+            if calls % 5 == 0 { s.start_energy = (calls % 40).to_i64() }
+            if calls % 11 == 0 { s.fighter.fast = s.fighter.fast_pool[calls % s.fighter.fast_pool.len()] }
+        })?
+        assert calls > 2 * BAIT_MODES * BAIT_MODES
+    }
+}
