@@ -54,6 +54,32 @@ The game master, ranking, group, and override readers remove one leading UTF-8 b
 
 Use `pvpoke.JsonError` in place of `std.json.Bad` in the failure list of a caller. Keep `pvpoke.Invalid` for game data validation errors.
 
+## See what can change a matchup
+
+Call `alternates` to play one matchup with each moveset of both fighters, each bait mode, and each play of the charged moves. A moveset is a fast move with two charged moves of the pools, or with the only charged move.
+
+```blood
+namespace example
+
+pub fn compare(g: pvpoke.Game) -> pvpoke.Alternates fails { pvpoke.Invalid } {
+    let a = pvpoke.fighter(g, "azumarill", 1500, 50.0, true)?
+    let b = pvpoke.fighter(g, "medicham", 1500, 50.0, true)?
+    pvpoke.alternates(g, pvpoke.Battle.new(), [pvpoke.side(a, 1, 0), pvpoke.side(b, 1, 0)], 10000,
+        { p, opponent => pvpoke.rating(p, opponent) }, { _, mut _ => })?
+}
+```
+
+1. Prepare two sides with their selected moves, bait mode, `play`, shields, and start values. Do not play a battle with them first.
+2. Create a `Battle` with the league, the `policy`, and the random source.
+3. Pass the limit for the number of battles and a rating formula. Use `rating` for the rating of a battle or `team_match_rating` for the rating of a matrix. Use the last argument to set a start value that depends on the moves.
+4. Read `baits` for the selected moves with each bait mode. Read `sides` for the movesets and the plays of each fighter. Moves are indices into `g.data.moves`.
+
+A `Play` names the charged slot to use while the opponent has shields, and the slot to use after that. The battle logic does not always select the move that wins. The `plays` of a side show the result of each other choice. Set `play` on a fighter or a side to use a play in your own battle.
+
+Each rating is the rating of slot 0. The movesets that change the winner come first. Read the `winner` of a result, because ratings are rounded down and a tie can have a rating of 499. When all combinations are more than the limit, the moves of one side change at a time. A row has `beats` only when it met every moveset of the other side. A fighter with too many movesets, such as Smeargle, keeps its selected moves. Its `movesets` count is then larger than its number of rows.
+
+Call `movesets` to list the movesets without a battle.
+
 ## Reuse a list
 
 Create a `Vec<pvpoke.Side>` and a `pvpoke.Battle.new()`. Call `b.set_new_pokemon(g, mut list, index, slot)?` once for each slot. Set the start values on the list entries. Call `b.simulate(g, mut list)?` to play the pair and write the results to the list. If both slots have the same index, only player 1 acts. Use `b.clear_pokemon()` before you replace the list.

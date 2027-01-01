@@ -1,0 +1,90 @@
+namespace pvpoke_cli.verify_alternates
+
+priv fn prepared(g: pvpoke.Game, i: u64, key: u64, cp: i64) -> pvpoke.Side fails { pvpoke.Invalid } {
+    let p = pvpoke.fighter(g, g.data.pokemon[i].id, cp, 50.0, false)?
+    let sets = pvpoke.movesets(g, p)
+    if !sets.is_empty() {
+        let m = sets[key % sets.len()]
+        let ids: Vec<str> = [g.data.moves[m.fast].id.clone()]
+        for c in m.charged { ids.push(g.data.moves[c].id.clone()) }
+        if key % 4 == 0 && ids.len() == 3 { ids.swap(1, 2) }
+        if key % 4 == 1 && g.data.pokemon[i].id != "aegislash_shield" { ids.truncate(2) }
+        pvpoke.select_moveset(g, mut p, ids)?
+        if key % 2 == 0 && g.data.pokemon[i].has_third_charged_move() && !p.extra_pool.is_empty() {
+            pvpoke.select_extra_move(g, mut p, g.data.moves[p.extra_pool[0]].id)?
+        }
+    }
+    let n = key.to_i64()
+    let health: [f64; 4] = [1.0, 0.5, 0.01, 1.0]
+    pvpoke.set_start_hp_fraction(mut p, health[key / 3 % 4])
+    p.start_stat_buffs = [n % 5 - 2, n % 7 - 3]
+    p.bait_shields = n / 2 % 3
+    if key % 8 > 3 { p.play = .Some(pvpoke.Play { shielded: key % 3, open: key / 3 % 3 }) }
+    pvpoke.side(p, n % 3, 0)
+}
+
+priv fn show(o: pvpoke.Outcome) -> str {
+    if o.winner is .Some(w) { "${o.rating}/$w" } else { "${o.rating}/-" }
+}
+
+priv fn case_line(g: pvpoke.Game, i: u64, cp: i64, offset: u64) -> str fails { pvpoke.Invalid } {
+    let n = g.data.pokemon.len()
+    let key = i * 31 + offset * 17
+    let j = (i * 53 + 110 + offset * 197) % n
+    while key % 3 == 2 {
+        let count = pvpoke.movesets(g, pvpoke.new_fighter(g, g.data.pokemon[j].id, cp, 50.0)?).len()
+        if count >= 1 && count <= 6 { break }
+        j = (j + 1) % n
+    }
+    let keys = [key, key / 2 + 43]
+    let pair = [prepared(g, i, keys[0], cp)?, prepared(g, j, keys[1], cp)?]
+    let b = pvpoke.Battle.new()
+    b.cp = cp
+    if key % 5 < 2 {
+        b.policy = .Some(pvpoke.Policy { shield_mode: if key % 5 == 0 { .Always } else { .Ko } })
+    }
+    b.rng = .Some(pvpoke.Mulberry32.new(key))
+    if key % 7 == 0 { b.decision_method = .Random }
+    let limits: [u64; 3] = [0, 300, 1500]
+    let found = pvpoke.alternates(g, b, pair, limits[key % 3],
+        { a, d => if key % 2 == 0 { pvpoke.rating(a, d) } else { pvpoke.team_match_rating(a, d) } },
+        { slot, mut s =>
+            let fast = g.data.moves[s.fighter.fast]
+            let count = (keys[slot] % 4 * 3).to_i64() * 500 / fast.cooldown
+            s.start_energy = std.num.min(100, count * fast.gain)
+        })?
+    let line = "${g.data.pokemon[j].id} ${found.battles}"
+    for row in found.baits { for o in row { line.push(" ${show(o)}") } }
+    for s in found.sides {
+        line.push(" | ${s.movesets}")
+        for p in s.plays {
+            let moves = if p.moves is .Some(m) { "${g.data.moves[m[0]].id}>${g.data.moves[m[1]].id}" } else { "-" }
+            line.push(" $moves:${p.selected}:${show(p.outcome)}")
+        }
+        for r in s.rows {
+            let ids: Vec<str> = []
+            for m in r.moveset.charged { ids.push(g.data.moves[m].id.clone()) }
+            let moves = std.text.join(ids, "+")
+            let beats = if r.beats is .Some(count) { "$count" } else { "-" }
+            line.push(" ${g.data.moves[r.moveset.fast].id}+$moves:${r.selected}:${show(r.outcome)}:${r.lowest}:${r.highest}:$beats")
+        }
+    }
+    move line
+}
+
+// Print the full result of one alternates run for each species.
+pub fn main() fails { pvpoke.Invalid, pvpoke.JsonError, std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 2 { fail pvpoke.Invalid { reason: "usage: verify_alternates <cp> <offset>" } }
+        let cp = std.num.parse_i64(args[0])?
+        let offset = std.num.parse_u64(args[1])?
+        let g = pvpoke.load("data/gamemaster.json")?
+        for i in 0..g.data.pokemon.len() {
+            let line = case_line(g, i, cp, offset) catch {
+                pvpoke.Invalid { reason, .. } => "error: $reason",
+            }
+            std.sys.Stdio.write_out("${g.data.pokemon[i].id} $line\n")?
+        }
+    }
+}

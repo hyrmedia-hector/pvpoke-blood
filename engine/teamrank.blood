@@ -147,7 +147,7 @@ pub fn cmp_f64(a: f64, b: f64) -> Ordering {
 }
 
 // Team Builder adds the shares before scaling. One floor can differ from the battle rating.
-priv fn team_match_rating(a: Side, d: Side) -> i64 {
+pub fn team_match_rating(a: Side, d: Side) -> i64 {
     let health = a.hp.to_f64() / a.fighter.stats.hp.to_f64()
     let loss = (d.fighter.stats.hp - d.hp).to_f64() / d.fighter.stats.hp.to_f64()
     ((health + loss) * 500.0).floor().to_i64()

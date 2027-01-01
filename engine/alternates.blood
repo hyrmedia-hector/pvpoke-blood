@@ -1,0 +1,272 @@
+namespace pvpoke
+
+// The alternate results of one matchup. This module adds no battle rule. Each
+// result is the one of Battle.simulate for that moveset, bait mode and play.
+// The level, the start values, the shields and the policy do not change.
+
+/// The bait modes of Side.bait_shields: 0 is off, 1 is selective and 2 is
+/// always. Mode 2 also makes the opponent shield, so it shows the result when
+/// each bait works.
+pub const BAIT_MODES: u64 = 3
+
+@derive(Copy, Eq, Show)
+pub struct Outcome {
+    /// The rating of slot 0.
+    pub rating: i64 = 0,
+    /// None is a tie. Ratings are rounded down, so 499 and 500 do not tell the winner.
+    pub winner: Option<u64> = .None,
+}
+
+/// One moveset of a side. Each rating is the one of slot 0, also in the rows of slot 1.
+@derive(Eq)
+pub struct AlternateRow {
+    pub moveset: Moveset,
+    /// The moveset that the side had before the run.
+    pub selected: bool,
+    /// Against the selected moveset of the other side, at the selected bait modes.
+    pub outcome: Outcome,
+    /// The range of the ratings over all bait modes and all plays of both
+    /// sides, against the selected moveset of the other side.
+    pub lowest: i64,
+    pub highest: i64,
+    /// The movesets of the other side that this one beats at the selected bait
+    /// modes. None when it did not play all of them.
+    pub beats: Option<u64> = .None,
+}
+
+/// The result of one way to use the selected charged moves.
+@derive(Copy, Eq)
+pub struct PlayRow {
+    /// The move indices to use while the other side has shields and after
+    /// that. None is the choice of the battle logic.
+    pub moves: Option<[u64; 2]> = .None,
+    /// The play that the side had before the run.
+    pub selected: bool,
+    pub outcome: Outcome,
+}
+
+@derive(Eq)
+pub struct AlternateSide {
+    /// First the movesets that change the winner. In each part the best one for this side is first.
+    pub rows: Vec<AlternateRow> = [],
+    /// First the choice of the battle logic, then the best play for this side.
+    /// Plays that are the same battle are not here.
+    pub plays: Vec<PlayRow> = [],
+    /// The number of possible movesets, with the selected one. With more
+    /// movesets than rows, only the selected one ran.
+    pub movesets: u64 = 0,
+}
+
+@derive(Eq)
+pub struct Alternates {
+    /// The results with the selected movesets, by the bait mode of slot 0 and then of slot 1.
+    pub baits: [[Outcome; 3]; 3],
+    pub sides: [AlternateSide; 2],
+    /// The number of battles of the run.
+    pub battles: u64,
+}
+
+// Which movesets a run plays. Crossed means each one of slot 0 with each one of slot 1.
+@derive(Copy)
+priv struct AlternatePlan { varies: [bool; 2], crossed: bool }
+
+// Plays is the most battles for the plays of one pair of movesets.
+priv fn alternate_plan(movesets: [u64; 2], plays: u64, limit: u64) -> AlternatePlan {
+    let varies = [true, true]
+    while true {
+        let a = if varies[0] { movesets[0] } else { 1u64 }
+        let b = if varies[1] { movesets[1] } else { 1u64 }
+        // Only the pairs with a selected moveset play the plays.
+        let lines = a + b - 1
+        let baits = BAIT_MODES * BAIT_MODES
+        let crossed = lines == 1 || a * b * baits + lines * plays <= limit
+        if crossed || lines * (baits + plays) <= limit { return AlternatePlan { varies, crossed } }
+        if b > a { varies[1] = false } else { varies[0] = false }
+    }
+    AlternatePlan { varies: [false, false], crossed: true }
+}
+
+@derive(Copy)
+priv struct AlternateTally {
+    outcome: Outcome = Outcome {},
+    lowest: i64 = 0,
+    highest: i64 = 0,
+    beats: u64 = 0,
+}
+
+priv fn AlternateTally.include(mut t: AlternateTally, rating: i64) {
+    t.lowest = std.num.min(t.lowest, rating)
+    t.highest = std.num.max(t.highest, rating)
+}
+
+priv struct AlternateRunner {
+    battle: Battle,
+    pk: Vec<Side>,
+    battles: u64 = 0,
+}
+
+// Start from a copy of both sides and an empty battle. A battle can change the
+// form and the moves of a side for the next one.
+priv fn play_alternate(
+    g: Game, mut r: AlternateRunner, a: Side, d: Side, baits: [u64; 2], plays: [Option<Play>; 2],
+    rate: |Side, Side| -> i64, prepare: |u64, mut Side| -> () fails E,
+) -> Outcome fails { Invalid, E } {
+    let rng = r.battle.rng
+    copy_side(mut r.pk[0], a)
+    copy_side(mut r.pk[1], d)
+    r.battle.clear_pokemon()
+    for slot in 0..2u64 {
+        r.battle.set_new_pokemon(g, mut r.pk, slot, slot)?
+        prepare(slot, mut r.pk[slot])?
+        r.pk[slot].bait_shields = baits[slot].to_i64()
+        r.pk[slot].play = plays[slot]
+    }
+    r.battle.simulate(g, mut r.pk)?
+    r.battle.rng = rng
+    r.battles += 1
+    Outcome { rating: rate(r.pk[0], r.pk[1]), winner: r.battle.result.slot }
+}
+
+// The sort keys put the best result for the slot first.
+priv fn by_outcome(slot: u64, a: Outcome, b: Outcome) -> Ordering {
+    if slot == 0 { b.rating.cmp(a.rating) } else { a.rating.cmp(b.rating) }
+}
+
+priv fn charged_of(p: Fighter, play: Play) -> Option<[u64; 2]> {
+    let .Some(shielded) = p.charged_slot(play.shielded) else { return .None }
+    let .Some(open) = p.charged_slot(play.open) else { return .None }
+    .Some([shielded, open])
+}
+
+// Play all plays of one slot against the selected play of the other.
+priv fn alternate_plays(
+    g: Game, mut r: AlternateRunner, a: Side, d: Side, slot: u64, baits: [u64; 2], known: Outcome,
+    rate: |Side, Side| -> i64, prepare: |u64, mut Side| -> () fails E,
+) -> Vec<PlayRow> fails { Invalid, E } {
+    let rows: Vec<PlayRow> = []
+    let fighter = if slot == 0 { a.fighter } else { d.fighter }
+    let shields = if slot == 0 { d.starting_shields } else { a.starting_shields }
+    let own = [a.play, d.play]
+    for play in side_plays(fighter, shields) {
+        let both = own
+        both[slot] = play
+        let selected = play == own[slot]
+        let outcome = if selected { known } else { play_alternate(g, mut r, a, d, baits, both, rate, prepare)? }
+        let moves: Option<[u64; 2]> = if play is .Some(p) { charged_of(fighter, p) } else { .None }
+        rows.push(PlayRow { moves, selected, outcome })
+    }
+    rows.sort_by { x, y =>
+        if x.moves.is_none() != y.moves.is_none() {
+            if x.moves.is_none() { Ordering.Less } else { Ordering.Greater }
+        } else { by_outcome(slot, x.outcome, y.outcome) }
+    }
+    move rows
+}
+
+priv fn alternate_rows(builds: SetSides, tallies: [AlternateTally], slot: u64, winner: Option<u64>, all: bool, crossed: bool) -> Vec<AlternateRow> {
+    let rows: Vec<AlternateRow> = []
+    for i in 0..builds.sides.len() {
+        let t = tallies[i]
+        let selected = i == builds.selected
+        rows.push(AlternateRow {
+            moveset: selected_set(builds.sides[i].fighter), selected,
+            outcome: t.outcome, lowest: t.lowest, highest: t.highest,
+            beats: if all && (crossed || selected) { .Some(t.beats) } else { .None },
+        })
+    }
+    rows.sort_by { x, y =>
+        let same = [x.outcome.winner == winner, y.outcome.winner == winner]
+        if same[0] != same[1] {
+            if same[1] { Ordering.Less } else { Ordering.Greater }
+        } else { by_outcome(slot, x.outcome, y.outcome) }
+    }
+    move rows
+}
+
+/// Play the pair with the movesets, the bait modes and the plays of both sides
+/// in at most `limit` battles. The bait modes and the plays of the selected
+/// movesets always run.
+///
+/// The pair has the selected moves, bait modes, plays, start values and
+/// shields. The battle has the league, the policy and the random source.
+/// `rate` gives the rating of the first side after a battle: `rating` for the
+/// one of Battle, or `team_match_rating` for the one of a matrix. Some of these
+/// differ by 1. `prepare` gets the slot and the side before each battle, for a
+/// start value that depends on the moves.
+///
+/// Above the limit, the moves of one side change at a time. A side with too
+/// many movesets for that keeps its moves. The other movesets of a side with a
+/// selected play use the choice of the battle logic.
+pub fn alternates(
+    g: Game, battle: Battle, pair: [Side; 2], limit: u64,
+    rate: |Side, Side| -> i64, prepare: |u64, mut Side| -> () fails E,
+) -> Alternates fails { Invalid, E } {
+    let own = [pair[0].clone(), pair[1].clone()]
+    let most: u64 = 0
+    for k in 0..2u64 {
+        let shields = pair[1 - k].starting_shields
+        own[k].play = effective_play(pair[k].play, shields)
+        most += most_plays(g, pair[k].fighter, shields)
+    }
+    let counts = [count_sets(g, pair[0].fighter), count_sets(g, pair[1].fighter)]
+    let plan = alternate_plan(counts, most, limit)
+    let builds = [set_sides(g, own[0], plan.varies[0]), set_sides(g, own[1], plan.varies[1])]
+    let modes = (BAIT_MODES - 1).to_i64()
+    let baits = [
+        std.num.clamp(pair[0].bait_shields, 0, modes).to_u64(),
+        std.num.clamp(pair[1].bait_shields, 0, modes).to_u64(),
+    ]
+    let tallies = [
+        Vec.filled(builds[0].sides.len(), AlternateTally {}),
+        Vec.filled(builds[1].sides.len(), AlternateTally {}),
+    ]
+    let chosen: [[Outcome; 3]; 3] = [[Outcome {}; 3]; 3]
+    let ways: [Vec<PlayRow>; 2] = [[], []]
+    let r = AlternateRunner { battle: battle.clone(), pk: [pair[0].clone(), pair[1].clone()] }
+
+    for i in 0..builds[0].sides.len() {
+        for j in 0..builds[1].sides.len() {
+            let first = i == builds[0].selected
+            let second = j == builds[1].selected
+            if !plan.crossed && !first && !second { continue }
+            let a = builds[0].sides[i]
+            let d = builds[1].sides[j]
+            let played: [[Outcome; 3]; 3] = [[Outcome {}; 3]; 3]
+            for x in 0..BAIT_MODES {
+                for y in 0..BAIT_MODES {
+                    played[x][y] = play_alternate(g, mut r, a, d, [x, y], [a.play, d.play], rate, prepare)?
+                }
+            }
+            let outcome = played[baits[0]][baits[1]]
+            if outcome.winner == .Some(0) { tallies[0][i].beats += 1 }
+            if outcome.winner == .Some(1) { tallies[1][j].beats += 1 }
+            if !first && !second { continue }
+
+            let plays = [
+                alternate_plays(g, mut r, a, d, 0, baits, outcome, rate, prepare)?,
+                alternate_plays(g, mut r, a, d, 1, baits, outcome, rate, prepare)?,
+            ]
+            let t = AlternateTally { outcome, lowest: outcome.rating, highest: outcome.rating }
+            for row in played { for o in row { t.include(o.rating) } }
+            for k in 0..2u64 { for row in plays[k] { t.include(row.outcome.rating) } }
+            if second { tallies[0][i] = AlternateTally { beats: tallies[0][i].beats, ..t } }
+            if first { tallies[1][j] = AlternateTally { beats: tallies[1][j].beats, ..t } }
+            if first && second {
+                chosen = played
+                ways = move plays
+            }
+        }
+    }
+
+    let winner = chosen[baits[0]][baits[1]].winner
+    let sides = [AlternateSide {}, AlternateSide {}]
+    for k in 0..2u64 {
+        let all = builds[1 - k].sides.len() == counts[1 - k]
+        sides[k] = AlternateSide {
+            rows: alternate_rows(builds[k], tallies[k], k, winner, all, plan.crossed),
+            plays: std.mem.take(mut ways[k]),
+            movesets: counts[k],
+        }
+    }
+    Alternates { baits: chosen, sides: move sides, battles: r.battles }
+}

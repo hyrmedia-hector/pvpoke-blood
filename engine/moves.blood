@@ -48,6 +48,7 @@ pub struct Fighter {
     pub start_stat_buffs: [i64; 2] = [0, 0],
     pub bait_shields: i64 = 1,
     pub optimize_move_timing: bool = true,
+    pub play: Option<Play> = .None,
     pub pre_auto_best: Option<u64> = .None,
     pub pre_auto_fastest: Option<u64> = .None,
 }

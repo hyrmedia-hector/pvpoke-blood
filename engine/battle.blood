@@ -23,6 +23,8 @@ pub struct Side {
     pub farm_energy: bool = false,
     pub optimize_move_timing: bool = true,
     pub bait_shields: i64 = 1,
+    /// The charged moves to use. None keeps the choice of the battle logic.
+    pub play: Option<Play> = .None,
     pub real_time: bool = false,
     pub queued_fast_moves: i64 = 0,
     pub turn: i64 = 0,
@@ -46,7 +48,7 @@ priv fn side_from_fighter(move p: Fighter, shields: i64, energy: i64) -> Side {
         attack: p.start_stat_buffs[0], defense: p.start_stat_buffs[1],
         start_attack: p.start_stat_buffs[0], start_defense: p.start_stat_buffs[1],
         cooldown: p.start_cooldown, start_cooldown: p.start_cooldown,
-        bait_shields: p.bait_shields, optimize_move_timing: p.optimize_move_timing, fighter: move p,
+        bait_shields: p.bait_shields, optimize_move_timing: p.optimize_move_timing, play: p.play, fighter: move p,
     }
 }
 

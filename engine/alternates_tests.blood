@@ -1,0 +1,233 @@
+namespace pvpoke
+
+// The pair has the best moves of each species and one shield on each side.
+priv fn best_pair(g: Game, ids: [str; 2]) -> [Side; 2] fails { Invalid } {
+    [side(fighter(g, ids[0], 1500, 50.0, true)?, 1, 0), side(fighter(g, ids[1], 1500, 50.0, true)?, 1, 0)]
+}
+
+priv fn results(g: Game, pair: [Side; 2], limit: u64) -> Alternates fails { Invalid } {
+    alternates(g, Battle.new(), pair, limit, { a, d => rating(a, d) }, { _, mut _ => })?
+}
+
+priv fn battle_alone(g: Game, pair: [Side; 2]) -> Outcome fails { Invalid } {
+    let pk: Vec<Side> = [pair[0].clone(), pair[1].clone()]
+    let b = Battle.new()
+    for i in 0..2u64 { b.set_new_pokemon(g, mut pk, i, i)? }
+    b.simulate(g, mut pk)?
+    Outcome { rating: b.battle_ratings[0], winner: b.result.slot }
+}
+
+priv fn florges(g: Game) -> [Side; 2] fails { Invalid } {
+    let pair = best_pair(g, ["florges", "corsola_galarian"])?
+    select_moveset(g, mut pair[0].fighter, ["FAIRY_WIND", "CHILLING_WATER", "MOONBLAST"])?
+    select_moveset(g, mut pair[1].fighter, ["ASTONISH", "NIGHT_SHADE", "POWER_GEM"])?
+    for s in mut pair { s.set_shields(0) }
+    move pair
+}
+
+test "a play shows the result of the other charged move" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let water = g.move_index("CHILLING_WATER")?
+        let moonblast = g.move_index("MOONBLAST")?
+        let pair = florges(g)?
+        let found = results(g, pair, 0)?
+        let plays = found.sides[0].plays
+        assert plays.len() == 3
+        // The battle logic uses Chilling Water first and loses.
+        assert plays[0].moves.is_none() && plays[0].selected
+        assert plays[0].outcome == Outcome { rating: 348, winner: .Some(1) }
+        assert plays[1].moves == .Some([moonblast, moonblast])
+        assert plays[1].outcome == Outcome { rating: 568, winner: .Some(0) }
+        assert plays[2].moves == .Some([water, water])
+        assert plays[2].outcome == plays[0].outcome
+        // The selected play gives the results of the run. Without shields, its first move does not count.
+        pair[0].play = .Some(Play { shielded: 0, open: 1 })
+        let again = results(g, pair, 0)?
+        assert again.baits[1][1] == plays[1].outcome
+        assert again.sides[0].plays[1].selected && again.sides[0].plays[1].outcome == plays[1].outcome
+    }
+}
+
+test "a fainting fighter keeps its play" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "florges", 1500, 50.0, true)?
+        select_moveset(g, mut p, ["FAIRY_WIND", "CHILLING_WATER", "MOONBLAST"])?
+        set_start_hp_fraction(mut p, 0.01)
+        let d = fighter(g, "medicham", 1500, 50.0, true)?
+        let names = ["CHILLING_WATER", "MOONBLAST"]
+        for slot in 0..2u64 {
+            p.play = .Some(Play { shielded: slot, open: 0 })
+            let b = Battle { sides: [side(p, 1, 100), side(d, 1, 0)], observe: true }
+            simulate(g, mut b)?
+            let used = for e in b.timeline {
+                if e.actor == 0 && g.data.moves[e.move_index].energy > 0 { break g.data.moves[e.move_index].id.clone() }
+            } else { "" }
+            assert used == names[slot]
+        }
+    }
+}
+
+test "each row is the battle alone" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        // Registeel and Aegislash mark moves, and Mimikyu and Morpeko change their form.
+        for ids in [["registeel", "aegislash_shield"], ["mimikyu", "morpeko_full_belly"]] {
+            let pair = best_pair(g, [ids[0].clone(), ids[1].clone()])?
+            let found = results(g, pair, 4000)?
+            for x in 0..BAIT_MODES {
+                for y in 0..BAIT_MODES {
+                    let alone = [pair[0].clone(), pair[1].clone()]
+                    alone[0].bait_shields = x.to_i64()
+                    alone[1].bait_shields = y.to_i64()
+                    assert found.baits[x][y] == battle_alone(g, alone)?
+                }
+            }
+            for k in 0..2u64 {
+                let rows = found.sides[k].rows
+                assert rows.len() == movesets(g, pair[k].fighter).len()
+                for r in rows {
+                    let names: Vec<str> = [g.data.moves[r.moveset.fast].id.clone()]
+                    for m in r.moveset.charged { names.push(g.data.moves[m].id.clone()) }
+                    let alone = [pair[0].clone(), pair[1].clone()]
+                    select_moveset(g, mut alone[k].fighter, names)?
+                    assert r.outcome == battle_alone(g, alone)?
+                    assert r.lowest <= r.outcome.rating && r.outcome.rating <= r.highest
+                }
+            }
+        }
+    }
+}
+
+test "a run stays in its limit" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        // The smallest limit that crosses both pools. One battle less changes one side at a time.
+        let pair = best_pair(g, ["azumarill", "medicham"])?
+        let a = count_sets(g, pair[0].fighter)
+        let b = count_sets(g, pair[1].fighter)
+        let full = a * b * 9 + (a + b - 1) * 8
+        for limit in [full, full - 1, 0u64] {
+            let found = results(g, pair, limit)?
+            assert found.battles <= std.num.max(limit, 17)
+            for k in 0..2u64 {
+                let s = found.sides[k]
+                assert s.rows.len() == s.movesets || (s.rows.len() == 1 && s.rows[0].selected)
+                let other = found.sides[1 - k]
+                for r in s.rows {
+                    let met = other.rows.len() == other.movesets && (limit == full || r.selected)
+                    assert r.beats.is_some() == met
+                }
+            }
+        }
+        // Smeargle has too many movesets, so only the other side changes.
+        let wide = best_pair(g, ["smeargle", "medicham"])?
+        let found = results(g, wide, 1000)?
+        assert found.battles <= 1000
+        assert found.sides[0].rows.len() == 1 && found.sides[0].movesets > 1000
+        assert found.sides[1].rows.len() == found.sides[1].movesets
+    }
+}
+
+test "a selected moveset outside the pools counts in the limit" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let pair = best_pair(g, ["clefable", "medicham"])?
+        let fast = g.data.moves[pair[0].fighter.fast].id.clone()
+        select_moveset(g, mut pair[0].fighter, [fast, "MOONBLAST"])?
+        let found = results(g, pair, 3000)?
+        assert found.battles <= 3000
+        assert found.sides[0].movesets == movesets(g, pair[0].fighter).len() + 1
+        assert found.sides[0].rows.len() == found.sides[0].movesets
+        pair[0].fighter.charged_pool.clear()
+        assert count_sets(g, pair[0].fighter) == 1
+        assert results(g, pair, 0)?.sides[0].rows.len() == 1
+    }
+}
+
+test "a mega with an empty slot keeps its extra move" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let pair = best_pair(g, ["clefable_mega", "medicham"])?
+        let p = fighter(g, "clefable_mega", 1500, 50.0, false)?
+        let extra = p.extra_pool[0]
+        set_charged_slots(mut p, ChargedSlots.of([g.move_index("MOONBLAST")?]))
+        select_extra_move(g, mut p, g.data.moves[extra].id)?
+        assert p.charged_slot(1).is_none() && p.charged_slot(2) == .Some(extra)
+        pair[0] = side(p, 1, 0)
+        let found = results(g, pair, 3000)?
+        assert found.sides[0].rows.len() == movesets(g, p).len() + 1
+        for r in found.sides[0].rows {
+            if r.selected { continue }
+            let alone = [pair[0].clone(), pair[1].clone()]
+            alone[0].fighter.fast = r.moveset.fast
+            let slots = ChargedSlots.of(r.moveset.charged)
+            slots.set(2, .Some(extra))
+            set_charged_slots(mut alone[0].fighter, slots)
+            assert r.outcome == battle_alone(g, alone)?
+            break
+        }
+    }
+}
+
+test "a tie below 500 is not a win" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let pair = best_pair(g, ["chansey", "chansey"])?
+        select_moveset(g, mut pair[0].fighter, ["POUND", "PSYBEAM", "PSYCHIC"])?
+        select_moveset(g, mut pair[1].fighter, ["ZEN_HEADBUTT", "PSYBEAM", "PSYCHIC"])?
+        for s in mut pair { s.set_shields(2) }
+        assert results(g, pair, 0)?.sides[1].rows[0].outcome == Outcome { rating: 499, winner: .None }
+    }
+}
+
+test "a run uses the rating and the start values of the caller" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let pair = best_pair(g, ["sableye", "annihilape"])?
+        let plain = results(g, pair, 0)?.baits[1][1].rating
+        let scaled = alternates(g, Battle.new(), pair, 0, { a, d => team_match_rating(a, d) }, { _, mut _ => })?
+        assert plain == scaled.baits[1][1].rating + 1
+        let ready = alternates(g, Battle.new(), pair, 0, { a, d => rating(a, d) },
+            { slot, mut s => if slot == 0 { s.start_energy = 100 } })?
+        pair[0].start_energy = 100
+        assert ready.baits[1][1] == battle_alone(g, pair)?
+        assert ready.baits[1][1].rating > plain
+    }
+}
+
+test "a moveset has only moves that a battle can use" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        // Transform gains no energy.
+        assert movesets(g, new_fighter(g, "ditto", 1500, 50.0)?).is_empty()
+        for s in g.data.pokemon {
+            if s.id == "smeargle" { continue }
+            let p = new_fighter(g, s.id, 1500, 50.0)?
+            let seen: Set<(u64, u64, u64)> = Set.new()
+            for m in movesets(g, p) {
+                assert g.data.moves[m.fast].gain > 0
+                for c in m.charged { assert g.data.moves[c].energy > 0 }
+                assert seen.insert((m.fast, m.charged[0], m.charged[m.charged.len() - 1]))
+            }
+        }
+    }
+}
+
+test "rows that change the winner come first" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let found = results(g, best_pair(g, ["charizard", "dewgong"])?, 3000)?
+        let winner = found.baits[1][1].winner
+        for k in 0..2u64 {
+            let rows = found.sides[k].rows
+            assert rows.len() > 1
+            for i in 1..rows.len() {
+                let same = [rows[i - 1].outcome.winner == winner, rows[i].outcome.winner == winner]
+                assert !same[0] || same[1]
+                if same[0] == same[1] { assert by_outcome(k, rows[i - 1].outcome, rows[i].outcome) != .Greater }
+            }
+        }
+    }
+}

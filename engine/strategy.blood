@@ -113,6 +113,7 @@ priv fn decide_action(g: Game, a: Side, d: Side, mut values: DecisionValues, mut
     let lifetime_ms = ttl.turns * 500.0
     if ttl.limited && (lifetime_ms < fast.cooldown.to_f64() || (lifetime_ms == fast.cooldown.to_f64() &&
         (a.fighter.stats.atk < d.fighter.stats.atk || a.hp <= d.active.fast_damage))) {
+        if play_move(g, a, d, mut table) is .Some(slot) { return slot.to_i64() + 1 }
         return most_damaging_move(g, a, d, mut table)
     }
     if d.shields == 0 && d.hp > a.active.fast_damage {
@@ -135,6 +136,10 @@ priv fn decide_action(g: Game, a: Side, d: Side, mut values: DecisionValues, mut
         return 0
     }
     if a.optimize_move_timing && optimize_timing(g, a, d, ttl, mut values, mut table) { return 0 }
+    if a.play.is_some() {
+        if play_move(g, a, d, mut table) is .Some(slot) { return slot.to_i64() + 1 }
+        return 0
+    }
     if is_cramorant_active(g, a) {
         if gulp_move(g, a, d, values) is .Some(slot) { return slot.to_i64() + 1 }
     }
@@ -161,6 +166,25 @@ priv fn most_damaging_move(g: Game, a: Side, d: Side, mut table: DamageTable) ->
         }
     }
     best
+}
+
+// The ready move of the play: one that knocks out a target without shields,
+// else the one for the target's shields.
+priv fn play_move(g: Game, a: Side, d: Side, mut table: DamageTable) -> Option<u64> {
+    let .Some(play) = a.play else { return .None }
+    if d.shields == 0 {
+        for i in 0..a.fighter.count {
+            let slot = a.active.order[i]
+            if a.energy >= charge_cost(g, a, slot) && cached_charge_hit(g, a, d, slot, mut table) >= d.hp {
+                return .Some(slot)
+            }
+        }
+    }
+    let wanted = if d.shields > 0 { play.shielded } else { play.open }
+    for i in 0..a.fighter.count {
+        if a.fighter.slot_positions[i] == wanted && a.energy >= charge_cost(g, a, i) { return .Some(i) }
+    }
+    .None
 }
 
 priv fn gulp_move(g: Game, a: Side, d: Side, values: DecisionValues) -> Option<u64> {

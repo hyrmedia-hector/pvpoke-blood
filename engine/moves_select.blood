@@ -16,6 +16,10 @@ priv fn write_slot(mut p: Fighter, index: u64, value: Option<u64>) {
     if value.is_some() || slots.len() == CHARGED_SLOTS {
         slots.set(index, value)
     } else if index < slots.len() { slots.remove(index) }
+    set_charged_slots(mut p, slots)
+}
+
+priv fn set_charged_slots(mut p: Fighter, slots: ChargedSlots) {
     p.slot_len = slots.len()
     p.count = 0
     p.charged = [0, 0, 0]
