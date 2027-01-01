@@ -1,0 +1,89 @@
+namespace pvpoke
+
+// A run keeps one cell for each pair in every scenario until the battles end.
+// Two ratings of a battle add up to about 1000, and a shield bonus goes to the
+// higher rating only. So 16 bits hold a cell: 10 for the rating, 2 for the
+// difference from 1000 and 4 for the bonus. Any other cell stays in full.
+priv const WIDE_CELL: u16 = 0xffff
+
+priv const EMPTY_CELL: Cell = Cell { rating: 0, adjusted: 0.0, opponent: 0 }
+
+@derive(Copy)
+priv struct WideCell { index: u64, cell: Cell }
+
+priv struct RankCells {
+    codes: Vec<u16> = [],
+    wide: Vec<WideCell> = [],
+}
+
+priv fn unpack_cell(code: u16) -> Cell {
+    let bits = code.to_i64()
+    let rating = bits & 1023
+    let opponent = 1001 - rating - ((bits >> 10) & 3)
+    let bonus = 100 * (bits >> 12)
+    let first = rating > opponent
+    Cell {
+        rating, opponent,
+        adjusted: (if first { rating + bonus } else { rating }).to_f64(),
+        op_adjusted: (if first { opponent } else { opponent + bonus }).to_f64(),
+    }
+}
+
+// The adjusted rating alone, without a conversion.
+@inline
+priv fn packed_adjusted(code: u16) -> u64 {
+    let bits = code.to_u64()
+    let rating = bits & 1023
+    let gap = (bits >> 10) & 3
+    if 2 * rating + gap > 1001 { rating + 100 * (bits >> 12) } else { rating }
+}
+
+// Only a code that gives back the same four values can replace the cell.
+priv fn pack_cell(c: Cell) -> u16 {
+    if c.rating < 0 || c.rating > 1000 || c.opponent < 0 || c.opponent > 1000 { return WIDE_CELL }
+    let gap = 1001 - c.rating - c.opponent
+    let extra = if c.rating > c.opponent { c.adjusted - c.rating.to_f64() } else { c.op_adjusted - c.opponent.to_f64() }
+    if gap < 0 || gap > 3 || !(extra >= 0.0 && extra <= 1500.0) { return WIDE_CELL }
+    let code = (c.rating | (gap << 10) | ((extra / 100.0).to_i64() << 12)).to_u16()
+    let same = unpack_cell(code)
+    if same.adjusted != c.adjusted || same.op_adjusted != c.op_adjusted { return WIDE_CELL }
+    code
+}
+
+priv fn store_cell(mut cells: RankCells, c: Cell) {
+    let code = pack_cell(c)
+    if code == WIDE_CELL { cells.wide.push(WideCell { index: cells.codes.len(), cell: c }) }
+    cells.codes.push(code)
+}
+
+priv fn read_cell(cells: RankCells, i: u64) -> Cell {
+    let code = cells.codes[i]
+    if code != WIDE_CELL { return unpack_cell(code) }
+    // The wide cells are in position order.
+    let lo = 0u64
+    let hi = cells.wide.len()
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if cells.wide[mid].index <= i { lo = mid } else { hi = mid }
+    }
+    cells.wide[lo].cell
+}
+
+// A usage share is a whole percentage times the weight of the opponent. Keep
+// the percentage only. Zero stands for a share that adds nothing.
+priv const MISSING_USE: u8 = 255
+
+priv fn pack_use(value: f64, weight: f64) -> u8 {
+    if value.is_nan() { return MISSING_USE }
+    if value == 0.0 { return 0 }
+    let near = (value / weight).round()
+    if near >= 1.0 && near <= 100.0 && near * weight == value { return near.to_u8() }
+    // The division can round for an extreme weight. A share is at most 100.
+    for k in 1..101u64 { if k.to_f64() * weight == value { return k.to_u8() } }
+    assert false
+    0
+}
+
+priv fn unpack_use(code: u8, weight: f64) -> f64 {
+    if code == MISSING_USE { std.f64.NAN } else if code == 0 { 0.0 } else { code.to_f64() * weight }
+}

@@ -42,11 +42,11 @@ priv fn parallel_rows<O: ?Discard + RunObserver + std.Shareable>(obs: O, g: Game
     // independently. Only borrowed closures require the jobs channel.
     let next = std.sync.Atomic.new(0u64)
     let jobs = std.sync.Channel.new<u64>(workers)
-    let ready = std.sync.Channel.unbounded<ReadyRow>()
+    let ready = std.sync.Channel.new<ReadyRow>(workers)
     let result = scope {
         let producers = fork {
             let _ = std.tasks.run_workers(workers) { _ =>
-                let worker = rank_worker(team)
+                let worker = RankWorker {}
                 loop {
                     let i = if observed {
                         if jobs.is_closed() { break }

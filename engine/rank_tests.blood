@@ -205,3 +205,30 @@ test "shared rank observer checks each worker row and each receive" {
         }
     }
 }
+
+test "rank workers keep the marked moves of a fighter for its next battle" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        let g = load("data/gamemaster.json")?
+        let team: Vec<Fighter> = []
+        for id in ["charmander", "baxcalibur", "registeel"] { team.push(fighter(g, id, 1500, 50.0, false)?) }
+        let _ = add_new_move(g, mut team[2], "BLIZZARD", .ExtraCharged, false, 2)?
+        select_moveset(g, mut team[2], ["LOCK_ON", "FOCUS_BLAST", "ZAP_CANNON", "BLIZZARD"])?
+        assert team[2].marked.is_empty()
+        let run = rank_team(g, team, [0, 1, 2], [g.scenario("closers")?], "all", false, [], RunOptions { matrix: true, workers: 1 }, false,
+            { => false }, { _, _, _ => () })?
+        // The battle with Charmander marks Focus Blast. Without the mark this rating is 116.
+        let .Some(matrix) = run.scenarios[0].matrix else { fail Invalid { reason: "expected a matrix" } }
+        assert matrix.ratings[1][2] == 337
+
+        // Without a form change, only the marks of Aegislash show that a battle changed it.
+        for s in mut g.data.pokemon { if s.id == "aegislash_shield" { s.form_change = .None } }
+        let pair: Vec<Fighter> = []
+        for id in ["arceus_bug", "aegislash_shield"] { pair.push(fighter(g, id, 1500, 50.0, id == "arceus_bug")?) }
+        select_moveset(g, mut pair[1], ["AEGISLASH_CHARGE_PSYCHO_CUT", "GYRO_BALL", "SHADOW_BALL"])?
+        let second = rank_team(g, pair, [0, 1], [g.scenario("chargers")?], "all", false, [], RunOptions { matrix: true, workers: 1 }, false,
+            { => false }, { _, _, _ => () })?
+        let .Some(cells) = second.scenarios[0].matrix else { fail Invalid { reason: "expected a matrix" } }
+        // Without the marks this rating is 451.
+        assert cells.ratings[1][0] == 495
+    }
+}
