@@ -92,18 +92,21 @@ priv fn raw_before(a: RawUsage, b: RawUsage) -> bool {
     x > y
 }
 
+priv fn buff_factor(m: Move) -> f64 {
+    if !m.has_buffs() { return 1.0 }
+    let factor = 1.0
+    for i in 0..m.buffs.len() {
+        if i == 1 && m.self_debuffing { continue }
+        let mult = stage(m.buffs[i])
+        if m.target == "self" { factor *= mult }
+        if m.target == "opponent" { factor *= 1.0 / mult }
+    }
+    1.0 + (factor - 1.0) * m.apply_chance
+}
+
 priv fn charged_weight(m: Move, hit: f64, marked: bool) -> RawUsage {
     if marked && !m.has_buffs() { return .Missing }
-    let factor = 1.0
-    if m.has_buffs() && !marked {
-        for i in 0..m.buffs.len() {
-            if i == 1 && m.self_debuffing { continue }
-            let mult = stage(m.buffs[i])
-            if m.target == "self" { factor *= mult }
-            if m.target == "opponent" { factor *= 1.0 / mult }
-        }
-        factor = 1.0 + (factor - 1.0) * m.apply_chance
-    }
+    let factor = if marked { 1.0 } else { buff_factor(m) }
     if m.energy == 0 { return if hit > 0.0 { .Free } else { .Missing } }
     let cost = if m.energy == m.usage_power.energy { m.usage_power.cost4 } else { m.energy.to_f64().pow(4.0) }
     .Value((hit * hit / cost) * (factor * factor))

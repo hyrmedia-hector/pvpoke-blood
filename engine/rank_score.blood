@@ -65,6 +65,69 @@ priv fn score_columns(targets: [u64], weights: [f64], prior: [f64], pass: u64, f
     move columns
 }
 
+priv fn straight_curve() -> Vec<f64> { Vec.from_fn(2501) { k => k.to_f64() } }
+
+// Each pass bends the result of the previous one. Before the first pass an
+// adjusted rating is a whole number, so one table serves all cells of a pass.
+priv struct ScoreCurve {
+    passes: u64 = 0,
+    values: Vec<f64> = straight_curve(),
+}
+
+priv fn bend(value: f64) -> f64 {
+    let v = value
+    if v > 700.0 { v = 700.0 + (v - 700.0).sqrt() }
+    if v < 300.0 { v = 300.0f64.pow((300.0 + v) / 600.0) }
+    v
+}
+
+priv fn bend_curve(mut curve: ScoreCurve) {
+    for k in 0..curve.values.len() { curve.values[k] = bend(curve.values[k]) }
+    curve.passes += 1
+}
+
+priv fn bent_rating(curve: ScoreCurve, adjusted: f64) -> f64 {
+    if adjusted >= 0.0 && adjusted < curve.values.len().to_f64() { return curve.values[adjusted.to_u64()] }
+    let value = adjusted
+    for _ in 0..curve.passes { value = bend(value) }
+    value
+}
+
+// Unpack one row into a buffer that the next row can use again.
+priv fn load_line(cells: RankCells, i: u64, curve: ScoreCurve, mut line: Vec<Cell>) {
+    let start = i * line.len()
+    for j in 0..line.len() {
+        line[j] = read_cell(cells, start + j)
+        line[j].adjusted = bent_rating(curve, line[j].adjusted)
+    }
+}
+
+priv fn loss_factor(value: f64) -> f64 { 1.0 + (500.0 - value).pow(2.0) / 20000.0 }
+
+priv fn mean_score(sum: f64, total: f64) -> f64 {
+    if total == 0.0 { return if sum > 0.0 { std.f64.INFINITY } else { std.f64.NAN } }
+    (sum / total).floor()
+}
+
+// An early pass needs only the mean score. Read the bent ratings from the
+// table of this pass. The result is equal to score_line on the same row.
+priv fn pass_line(i: u64, cells: RankCells, columns: [ScoreColumn], curve: ScoreCurve, switches: bool) -> f64 {
+    let sum = 0.0
+    let total = 0.0
+    let start = i * columns.len()
+    for j in 0..columns.len() {
+        let col = columns[j]
+        let code = cells.codes[start + j]
+        let value = if code == WIDE_CELL { bent_rating(curve, read_cell(cells, start + j).adjusted) }
+            else { curve.values[packed_adjusted(code)] }
+        let weight = if col.target == i { 0.0 } else { col.weight }
+        if switches && value < 500.0 { weight *= loss_factor(value) }
+        if !col.cut { total += weight }
+        sum += value * weight
+    }
+    mean_score(sum, total)
+}
+
 priv fn score_line(i: u64, mut cells: Vec<Cell>, columns: [ScoreColumn], switches: bool, final_pass: bool) -> f64 {
     let sum = 0.0
     let total = 0.0
@@ -72,11 +135,9 @@ priv fn score_line(i: u64, mut cells: Vec<Cell>, columns: [ScoreColumn], switche
         let col = columns[j]
         let mirror = col.target == i
         let weight = if mirror { 0.0 } else { col.weight }
-        let value = cells[j].adjusted
-        if value > 700.0 { value = 700.0 + (value - 700.0).sqrt() }
-        if value < 300.0 { value = 300.0f64.pow((300.0 + value) / 600.0) }
+        let value = bend(cells[j].adjusted)
         let penalty = switches && value < 500.0
-        if penalty { weight *= 1.0 + (500.0 - value).pow(2.0) / 20000.0 }
+        if penalty { weight *= loss_factor(value) }
         let score = value * weight
         cells[j].adjusted = value
         if final_pass {
@@ -88,8 +149,7 @@ priv fn score_line(i: u64, mut cells: Vec<Cell>, columns: [ScoreColumn], switche
         if !col.cut { total += weight }
         sum += score
     }
-    if total == 0.0 { return if sum > 0.0 { std.f64.INFINITY } else { std.f64.NAN } }
-    (sum / total).floor()
+    mean_score(sum, total)
 }
 
 // Keep only the fields used for a later row name, moveset or charger
@@ -280,31 +340,32 @@ priv fn rank_moveset(g: Game, p: RankReadout, id: str, overrides: [Override]) ->
 
 // A pass reads one immutable score vector and writes to disjoint runs of
 // rows. The next pass can read the results only after all runs finish.
-priv fn score_pass(mut lines: [RankLine], targets: [u64], weights: [f64], prior: [f64],
-                   pass: u64, switches: bool, width: u64, final_pass: bool) needs { std.tasks.Tasks } {
-    let columns = score_columns(targets, weights, prior, pass, final_pass)
+priv fn score_pass(mut lines: [RankLine], cells: RankCells, columns: [ScoreColumn], curve: ScoreCurve,
+                   switches: bool, width: u64) needs { std.tasks.Tasks } {
     std.tasks.par_for_chunks_mut(mut lines, width, |part: u64, mut chunk: [RankLine]| -> () {
         for j in 0..chunk.len() {
-            let i = part * width + j
-            let value = score_line(i, mut chunk[j].cells, columns, switches, final_pass)
-            chunk[j].next_score = value
+            chunk[j].next_score = pass_line(part * width + j, cells, columns, curve, switches)
         }
     })
 }
 
-priv fn finish_lines(g: Game, team: [Fighter], shape: RankShape, lines: [RankLine], reads: [RankReadout],
-                     names: [str], chargers: bool, bidoof: bool, overrides: [Override],
-                     start: u64, end: u64) -> Vec<Row> fails { Invalid } {
+// The last pass also gives the scores that select the key matchups. Finish
+// one row at a time so that these scores need no storage for the whole board.
+priv fn finish_lines(g: Game, team: [Fighter], shape: RankShape, board: RankBoard, reads: [RankReadout],
+                     names: [str], columns: [ScoreColumn], curve: ScoreCurve, slug: str, bidoof: bool,
+                     overrides: [Override], start: u64, end: u64) -> Vec<Row> fails { Invalid } {
     let rows: Vec<Row> = Vec.with_capacity(end - start)
+    let cells = Vec.filled(columns.len(), EMPTY_CELL)
     for i in start..end {
-        let line = lines[i]
         let (ids, array) = rank_moveset(g, reads[i], shape.ids[i], overrides)?
-        let score = if chargers { line.next_score * charger(g, reads[i]) } else { line.next_score }
-        let (wins, losses) = key_matchups(shape.cols, line.cells, bidoof)
+        load_line(board.cells, i, curve, mut cells)
+        let score = score_line(i, mut cells, columns, slug == "switches", true)
+        if slug == "chargers" { score *= charger(g, reads[i]) }
+        let (wins, losses) = key_matchups(shape.cols, cells, bidoof)
         rows.push(Row {
-            id: shape.ids[i].clone(), name: names[i].clone(), rating: line.rating,
+            id: shape.ids[i].clone(), name: names[i].clone(), rating: board.lines[i].rating,
             moveset: move ids, fast_array: array, score,
-            moves: totals_out(g, team[i], line.totals), matchups: move wins, counters: move losses,
+            moves: totals_out(g, team[i], board.lines[i].totals), matchups: move wins, counters: move losses,
         })
     }
     move rows
@@ -312,20 +373,20 @@ priv fn finish_lines(g: Game, team: [Fighter], shape: RankShape, lines: [RankLin
 
 // Collect each run in list order. This selects the same first error and
 // preserves the order of rows tied on score at every worker count.
-priv fn final_rows(g: Game, team: [Fighter], shape: RankShape, lines: [RankLine], reads: [RankReadout],
-                   names: [str], chargers: bool, bidoof: bool, overrides: [Override],
-                   width: u64) -> Vec<Row> needs { std.tasks.Tasks } fails { Invalid } {
-    let runs = (lines.len() - 1) / width + 1
+priv fn final_rows(g: Game, team: [Fighter], shape: RankShape, board: RankBoard, reads: [RankReadout],
+                   names: [str], columns: [ScoreColumn], curve: ScoreCurve, slug: str, bidoof: bool,
+                   overrides: [Override], width: u64) -> Vec<Row> needs { std.tasks.Tasks } fails { Invalid } {
+    let runs = (team.len() - 1) / width + 1
     let groups = std.tasks.run_workers(runs) { part =>
         let first = part * width
-        let end = std.num.min(first + width, lines.len())
-        try finish_lines(g, team, shape, lines, reads, names, chargers, bidoof, overrides, first, end)
+        let end = std.num.min(first + width, team.len())
+        try finish_lines(g, team, shape, board, reads, names, columns, curve, slug, bidoof, overrides, first, end)
     }
-    let rows: Vec<Row> = Vec.with_capacity(lines.len())
+    let rows: Vec<Row> = Vec.with_capacity(team.len())
     for group in move groups {
         match move group {
             .Err(e) => fail move e,
-            .Ok(entries) => rows.append_move(move entries),
+            .Ok(entries) => for row in move entries { rows.push(move row) },
         }
     }
     move rows
@@ -349,20 +410,25 @@ priv fn finish_scenario(g: Game, team: [Fighter], targets: [u64], shape: RankSha
         if move last is .Some(p) { reads[i] = move p }
         let line = board.lines[i]
         if matrix_enabled {
-            let ratings: Vec<i64> = Vec.with_capacity(line.cells.len())
-            for c in line.cells { ratings.push(c.rating) }
+            let ratings: Vec<i64> = Vec.with_capacity(targets.len())
+            for j in 0..targets.len() { ratings.push(read_cell(board.cells, i * targets.len() + j).rating) }
             matrix.ratings.push(move ratings)
         }
         scores.push(line.rating.to_f64())
     }
     let passes: u64 = if cup == "custom" { 7 } else { 1 }
     let width = (team.len() - 1) / workers + 1
-    for pass in 0..passes {
-        score_pass(mut board.lines.view_of_mut(), targets, shape.weights, scores, pass, sc.slug == "switches", width, pass + 1 == passes)
+    let curve = ScoreCurve {}
+    for pass in 1..passes {
+        let columns = score_columns(targets, shape.weights, scores, pass - 1, false)
+        bend_curve(mut curve)
+        score_pass(mut board.lines.view_of_mut(), board.cells, columns, curve, sc.slug == "switches", width)
         for i in 0..team.len() { scores[i] = board.lines[i].next_score }
     }
-    let rows = final_rows(g, team, shape, board.lines, reads, names, sc.slug == "chargers", cup == "bidoof", overrides, width)?
-    board.lines.clear()
+    let columns = score_columns(targets, shape.weights, scores, passes - 1, true)
+    let rows = final_rows(g, team, shape, board, reads, names, columns, curve, sc.slug, cup == "bidoof", overrides, width)?
+    board.lines = []
+    board.cells = RankCells {}
     for i in 0..team.len() { scores[i] = rows[i].score }
     let order = rank_indices(team.len())
     sort_scores(mut order, 0, scores)

@@ -128,7 +128,7 @@ priv fn finish_simulated(mut b: Battle) {
 
 pub fn simulate(g: Game, mut b: Battle) fails { Invalid } {
     let obs = NoObserver {}
-    simulate_observed(g, mut b, mut obs)?
+    simulate_cached(g, mut b, mut obs, [false, false], .Duel)?
 }
 
 // Manual play has one input per opportunity to act. The turn after a charged

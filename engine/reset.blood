@@ -27,18 +27,20 @@ priv fn boosts(m: Move) -> bool { m.self_buffing }
 
 // Use this value for move preferences. The final DPE excludes stat changes.
 priv fn buffed_dpe(g: Game, m: Move, hit: i64) -> f64 {
-    let cost = m.energy.to_f64()
-    let raw = hit.to_f64() / cost
-    if !m.has_buffs() { return raw }
+    hit.to_f64() / m.energy.to_f64() * dpe_scale(g, m)
+}
+
+priv fn dpe_scale(g: Game, m: Move) -> f64 {
+    if !m.has_buffs() { return 1.0 }
     let stages = match m.target {
         "self" => m.buffs[0],
         "opponent" => -m.buffs[1],
         _ => 0
     }
-    if stages <= 0 { return raw }
-    let effect = stages.to_f64() * (80.0 / cost)
+    if stages <= 0 { return 1.0 }
+    let effect = stages.to_f64() * (80.0 / m.energy.to_f64())
     let divisor = g.data.settings.buff_divisor
-    raw * ((divisor + effect * m.apply_chance) / divisor)
+    (divisor + effect * m.apply_chance) / divisor
 }
 
 // Stat stages can change the damage during a battle. Keep the initial move

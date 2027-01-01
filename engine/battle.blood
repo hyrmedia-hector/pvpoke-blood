@@ -120,6 +120,7 @@ pub struct Battle {
     pub policy: Option<Policy> = .None,
     pub damage_table: DamageTable = DamageTable {},
     planning: Planning = Planning {},
+    duels: Vec<Duel> = [],
 }
 
 pub fn Battle.shared_slot(b: Battle) -> bool {

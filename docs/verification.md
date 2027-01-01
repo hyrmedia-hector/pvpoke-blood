@@ -30,6 +30,8 @@ The [Great League input](../tests/battle-input.json) contains the first 80 speci
 
 The [training tests](../training_tests.blood) replay [144 teams](../tests/training.json) across four AI levels. They check HP, shields, switches, faint order, turns, time, and random draws. The [engine tests](../engine/training_tests.blood) cover six more battles. The ranking runs include 75,257,285 battles.
 
+Most battles run as a [duel](../engine/duel.blood), which is a compact form of the turn loop. The turn loop runs all other battles. The [duel tests](../engine/duel_tests.blood) play varied battles both ways and compare the full state, the actions, and the move queue. The [ranked duel tests](../engine/duel_rank_tests.blood) also compare the move order, ratings, and move usage.
+
 ## Known difference
 
 Blood finds a selected move by its ID. If you call `remove_move` for a charged move that is still selected and then add the same move again, Rust keeps the two copies apart and Blood does not. The results can then differ. To prevent this, select another move before you call `remove_move`.

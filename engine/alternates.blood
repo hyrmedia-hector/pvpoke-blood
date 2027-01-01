@@ -211,7 +211,8 @@ priv fn play_ready(g: Game, mut r: AlternateRunner, choices: [AlternateChoice; 2
             r.battle.sides[slot].play = choices[slot].play
             r.battle.sides[slot].asked = 0
         }
-        play_started(g, mut r.battle, mut obs)?
+        // A duel does not record its questions.
+        play_started(g, mut r.battle, mut obs, .Loop)?
     } catch {
         Invalid { reason, problems } => fail battle_error(move reason, move problems),
     }

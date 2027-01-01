@@ -1,0 +1,132 @@
+namespace pvpoke
+
+priv fn check_cell(cells: RankCells, i: u64, c: Cell) {
+    let same = read_cell(cells, i)
+    assert same.rating == c.rating && same.opponent == c.opponent
+    assert same.adjusted == c.adjusted && same.op_adjusted == c.op_adjusted
+}
+
+priv fn rated(rating: i64, opponent: i64, bonus: i64) -> Cell {
+    if rating > opponent {
+        return Cell { rating, opponent, adjusted: (rating + bonus).to_f64(), op_adjusted: opponent.to_f64() }
+    }
+    Cell { rating, opponent, adjusted: rating.to_f64(), op_adjusted: (opponent + bonus).to_f64() }
+}
+
+test "packed cells give back every rating and shield bonus" {
+    let cells = RankCells {}
+    let list: Vec<Cell> = []
+    for rating in 0..1001i64 {
+        for gap in -1..3i64 {
+            for bonus in [0i64, 100, 300, 1500] { list.push(rated(rating, 1000 - rating - gap, bonus)) }
+        }
+    }
+    for c in list { store_cell(mut cells, c) }
+    // Only an opponent rating outside 0 to 1000 needs the full cell here.
+    assert cells.wide.len() == 16
+    for i in 0..list.len() { check_cell(cells, i, list[i]) }
+}
+
+test "cells outside the packed range stay in full next to packed cells" {
+    let list: Vec<Cell> = [
+        rated(700, 300, 0), rated(700, 300, 1600), rated(2400, 300, 100), rated(499, 499, 0),
+        rated(-20, 1020, 0), rated(700, 300, -100), rated(700, 300, 50), rated(400, 599, 200),
+        rated(std.i64.MAX, 500, 0), rated(0, std.i64.MIN, 0), rated(0, 1000, 300),
+        Cell { rating: 500, opponent: 499, adjusted: 500.0, op_adjusted: 699.0 },
+    ]
+    let cells = RankCells {}
+    for _ in 0..3 { for c in list { store_cell(mut cells, c) } }
+    assert cells.wide.len() == 24
+    for i in 0..cells.codes.len() { check_cell(cells, i, list[i % list.len()]) }
+}
+
+test "packed shares give back the product with the weight" {
+    for weight in [1.0f64, 7.0, 0.1, 0.35, 3.3333, -2.0, 1e-310, 1e300, std.f64.INFINITY] {
+        for k in 1..101u64 {
+            let share = k.to_f64() * weight
+            assert unpack_use(pack_use(share, weight), weight) == share
+        }
+        assert unpack_use(pack_use(0.0, weight), weight) == 0.0
+        assert unpack_use(pack_use(std.f64.NAN, weight), weight).is_nan()
+    }
+}
+
+test "early passes give the same scores as the full score line" {
+    let columns = 40u64
+    let cells = RankCells {}
+    let line: Vec<Cell> = []
+    for j in 0..columns {
+        let rating = ((j * 387 + 11) % 1001).to_i64()
+        let c = rated(rating, 1000 - rating, ((j * 5) % 4).to_i64() * 100)
+        if j % 9 == 4 { c = rated(rating, 1000 - rating, 2250) }
+        line.push(c)
+        store_cell(mut cells, c)
+    }
+    assert !cells.wide.is_empty()
+    let targets = rank_indices(columns)
+    let weights: Vec<f64> = Vec.from_fn(columns) { j => 1.0 + (j % 3).to_f64() * 0.3 }
+    let prior: Vec<f64> = Vec.from_fn(columns) { j => 100.0 + ((j * 71) % 800).to_f64() }
+    for switches in [false, true] {
+        let curve = ScoreCurve {}
+        let bent = line.clone()
+        for pass in 0..7u64 {
+            let cols = score_columns(targets, weights, prior, pass, false)
+            let loaded = Vec.filled(columns, EMPTY_CELL)
+            load_line(cells, 0, curve, mut loaded)
+            for j in 0..columns { assert loaded[j].adjusted == bent[j].adjusted }
+            bend_curve(mut curve)
+            assert pass_line(0, cells, cols, curve, switches) == score_line(0, mut bent, cols, switches, false)
+        }
+    }
+}
+
+test "the name order agrees with the species comparison" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let ids: Vec<str> = ["ho_oh", "ho_oh", "hooh", "ho", "a1", "a_1"]
+        for i in 0..g.data.pokemon.len() { if i % 9 == 0 { ids.push(g.data.pokemon[i].id.clone()) } }
+        let order = name_order(ids)
+        for i in 0..ids.len() {
+            for j in 0..ids.len() { assert species_after(ids[i], ids[j]) == (order[i] > order[j]) }
+        }
+    }
+}
+
+// Whole weights allow sums in any order. The ordered sums remain the reference.
+test "usage totals do not depend on the order for whole weights" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let team = prepare(g, ["venusaur", "aegislash_shield", "charizard", "cramorant", "swampert", "morpeko_full_belly",
+            "blastoise", "medicham", "azumarill", "gengar", "altaria"], 1500, 50.0)?
+        for i in 0..team.len() { team[i].weight = [1.0f64, 3.0, 0.0, 15.0][i % 4] }
+        let backward: Vec<u64> = Vec.from_fn(team.len()) { i => team.len() - 1 - i }
+        for targets in [rank_indices(team.len()), backward, [8u64, 1, 5, 0, 10]] {
+            let shape = rank_shape(g, team, targets)?
+            assert shape.whole
+            let plans: Vec<RankPlan> = []
+            for sc in g.data.scenarios { plans.push(rank_plan(shape, targets, sc)?) }
+            let runs: Vec<Vec<RankBoard>> = []
+            for whole in [true, false] {
+                shape.whole = whole
+                let boards: Vec<RankBoard> = []
+                for _ in plans { boards.push(new_board(team, targets.len())) }
+                let worker = RankWorker {}
+                for i in 0..team.len() {
+                    let outputs = play_rank_job(g, team, targets, shape, plans, i, g.data.scenarios, false, mut worker)
+                    let _ = commit_outputs(shape, plans, targets, g.data.scenarios, i, move outputs, mut boards, { _, _, _ => () })?
+                }
+                runs.push(move boards)
+            }
+            for k in 0..plans.len() {
+                for i in 0..team.len() {
+                    assert runs[0][k].lines[i].rating == runs[1][k].lines[i].rating
+                    let any = runs[0][k].lines[i].totals
+                    let ordered = runs[1][k].lines[i].totals
+                    for m in 0..ordered.len() { assert any[m] == ordered[m] || (any[m].is_nan() && ordered[m].is_nan()) }
+                }
+            }
+        }
+        team[0].weight = 0.5
+        assert !rank_shape(g, team, [0])?.whole
+    }
+}
