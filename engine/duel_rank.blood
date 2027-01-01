@@ -61,7 +61,7 @@ priv fn ranked_fighter(g: Game, p: Fighter, no_form: bool, unique: bool, mut fas
     // The profile reads the effects of the selected moves from the last reset.
     reset_neutral(g, mut s)
     let profile = DuelProfile {}
-    if !fill_duel_profile(g, s, mut profile) { return .None }
+    if !fill_duel_profile(g, s, 0, mut profile) { return .None }
     let r = RankedFighter { profile: move profile, hp: s.hp, cooldown: s.cooldown, weight: p.weight }
     for i in 0..p.count { r.moves[i] = ordered_move(g, g.data.moves[p.charged[i]], false, 0) }
     for index in p.fast_pool {
@@ -114,9 +114,12 @@ priv struct UsageWork {
 
 // Order the moves by the current damage. No move of a duelist is marked here.
 priv fn order_duel_moves(mut k: Duelist, facts: [OrderedMove; 3]) {
+    let hits = [k.hits[1], k.hits[2], k.hits[3]]
+    if k.ordered_by == hits { return }
     let moves = facts
-    for i in 0..k.count { moves[i].hit = k.hits[i + 1] }
+    for i in 0..k.count { moves[i].hit = hits[i] }
     load_duel_order(mut k, order_moves(mut moves, k.count, false))
+    k.ordered_by = hits
 }
 
 // Prepare both sides for all scenarios of a pair.

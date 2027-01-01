@@ -11,33 +11,66 @@ priv enum DuelTrigger {
     Disguise,
     // Each charged move of this side changes its form.
     Charged,
+    // Dive or Surf gives Cramorant one of its next two forms. The HP decides which one.
+    Gulp,
+    // The first charged move without a shield gets a missile back.
+    Missile,
 }
 
+@derive(Copy, std.Eq)
+priv struct DuelMissile { percent: i64 = 0, buffs: [i64; 2] = [0, 0] }
+
 priv struct DuelForm {
-    fighter: Fighter,
     profile: DuelProfile,
+    // The first form with the same profile.
+    body: u64 = 0,
     // The facts for the move order, without the damage.
     moves: [OrderedMove; 3] = [OrderedMove {}; 3],
     trigger: DuelTrigger = .None,
     next: u64 = 0,
     native: [i64; 2] = [0, 0],
+    missile: DuelMissile = DuelMissile {},
 }
 
-// None means that a duel cannot play this form change. The text is the next form.
-priv fn duel_trigger(g: Game, p: Fighter) -> Option<(DuelTrigger, str)> {
-    let .Some(fc) = current_form_change(g, p) else { return .Some((DuelTrigger.None, "")) }
-    let target = if fc.alternative_form_id is .Some(id) { id.clone() } else { "" }
+// None means that a duel cannot play this form change.
+priv fn duel_trigger(g: Game, p: Fighter) -> Option<DuelTrigger> {
+    let .Some(fc) = current_form_change(g, p) else { return .Some(.None) }
+    if fc.effect.is_some() != (fc.trigger == .ChargedMoveDamage) { return .None }
     let trigger = match fc.trigger {
-        .ChargedMoveDamage if fc.effect == .Some(.Protect) => DuelTrigger.Disguise,
+        .ChargedMoveDamage => DuelTrigger.Disguise,
+        .ChargedMove if special(g, p, CRAMORANT_ACTIVE) => DuelTrigger.Gulp,
+        .ChargedMove if special(g, p, CRAMORANT_GULP) => DuelTrigger.Missile,
         .ChargedMove => DuelTrigger.Charged,
-        .None => return .Some((DuelTrigger.None, "")),
+        .None => DuelTrigger.None,
         _ => return .None,
     }
-    if trigger == .Charged {
-        for i in 0..p.count { if !names_move(fc, g.data.moves[p.charged[i]].id) { return .None } }
+    if (trigger == .Gulp) != (fc.alternative_form_id == .Some("variable")) { return .None }
+    for i in 0..p.count {
+        let id = g.data.moves[p.charged[i]].id
+        let changes = match trigger {
+            .Charged => true,
+            .Gulp => id == "DIVE" || id == "SURF",
+            _ => false,
+        }
+        if fc.trigger == .ChargedMove && (names_move(fc, id) || fc.move_ids.contains(id)) != changes { return .None }
     }
-    if target == "variable" || target == g.data.pokemon[p.species].id { return .None }
-    .Some((trigger, move target))
+    .Some(trigger)
+}
+
+priv fn next_forms(g: Game, p: Fighter, trigger: DuelTrigger) -> Vec<str> {
+    if trigger == .None { return [] }
+    if trigger == .Gulp { return ["cramorant_gulping", "cramorant_gorging"] }
+    let id = if current_form_change(g, p) is .Some(fc) { fc.alternative_form_id.clone() ?? "" } else { "" }
+    [move id]
+}
+
+priv fn duel_missile(g: Game, s: Side) -> Option<DuelMissile> {
+    let .Some(index) = missile(g, s) else { return .None }
+    let m = g.data.moves[index]
+    let .Some(fc) = current_form_change(g, s.fighter) else { return .None }
+    if !names_move(fc, m.id) || !s.fighter.extra_pool.contains(index) || !m.charged || !m.instant || !m.ignores_faint || m.energy != 0 ||
+        m.method != "percentMaxHP" || !within(m.power, 0, 100) || !m.certain_buffs() || m.target != "opponent" || !small_buffs(m.buffs) { return .None }
+    .Some(DuelMissile { percent: m.power, buffs: buff_pair(m.buffs) })
 }
 
 priv fn same_body(g: Game, x: Fighter, y: Fighter) -> bool {
@@ -47,52 +80,86 @@ priv fn same_body(g: Game, x: Fighter, y: Fighter) -> bool {
         x.fast == y.fast && a.type_eff == d.type_eff && a.types == d.types
 }
 
-priv fn duel_form(g: Game, mut s: Side, mut out: Vec<DuelForm>) -> Option<str> {
-    let change = duel_trigger(g, s.fighter) ?? return .None
-    let trigger = change.0
-    reset_neutral(g, mut s)
-    let profile = DuelProfile {}
-    if !fill_duel_profile(g, s, mut profile) { return .None }
-    let native = buff_pair(g.data.pokemon[s.fighter.species].native_stat_buffs)
-    let form = DuelForm { fighter: s.fighter.clone(), profile: move profile, trigger, native }
-    for i in 0..s.fighter.count { form.moves[i] = ordered_move(g, g.data.moves[s.fighter.charged[i]], false, 0) }
-    out.push(move form)
-    .Some(move change.1)
-}
-
-// Follow the form changes of a side from its state after a reset. None means
-// that only the turn loop can play this side.
-priv fn duel_forms(g: Game, start: Side) -> Option<Vec<DuelForm>> {
-    let forms: Vec<DuelForm> = []
-    let s = start.clone()
-    loop {
-        let id = duel_form(g, mut s, mut forms) ?? return .None
-        let last = forms.len() - 1
-        if !same_body(g, forms[0].fighter, forms[last].fighter) { return .None }
-        if forms[last].trigger == .None { return .Some(move forms) }
-        if (try apply_form(g, mut s, id)).is_err() { return .None }
-        for n in 0..=last {
-            if forms[n].fighter.species == s.fighter.species {
-                forms[last].next = n
-                return if forms[n].fighter == s.fighter { .Some(move forms) } else { .None }
-            }
-        }
-        forms[last].next = forms.len()
-        if forms.len() == 4 { return .None }
+priv fn add_duel_form(g: Game, mut s: Side, mut out: Vec<DuelForm>) -> bool {
+    let trigger = duel_trigger(g, s.fighter) ?? return false
+    let native = g.data.pokemon[s.fighter.species].native_stat_buffs
+    if !small_buffs(native) { return false }
+    // The profile reads only these values of a reset. The callers refuse marked moves.
+    for i in 0..s.fighter.count {
+        let m = g.data.moves[s.fighter.charged[i]]
+        s.active.marked[i] = false
+        s.active.debuff[i] = debuffs(m)
+        s.active.boost[i] = boosts(m)
+        s.active.attack_debuff[i] = m.self_attack_debuffing
+        s.active.defense_debuff[i] = m.self_defense_debuffing
     }
+    let form = DuelForm { profile: DuelProfile {}, trigger, native: buff_pair(native) }
+    let gulps = trigger == .Gulp || trigger == .Missile
+    if gulps && !is_cramorant(g, s) { return false }
+    if !fill_duel_profile(g, s, if gulps { CRAMORANT | CRAMORANT_ACTIVE | CRAMORANT_GULP } else { 0 }, mut form.profile) { return false }
+    if trigger == .Missile { form.missile = duel_missile(g, s) ?? return false }
+    for i in 0..s.fighter.count { form.moves[i] = ordered_move(g, g.data.moves[s.fighter.charged[i]], false, 0) }
+    form.body = out.find_index { x => x.profile == form.profile } ?? out.len()
+    out.push(move form)
+    true
 }
 
-// A duelist without forms keeps its profile for all turns.
-priv fn set_duel_forms(mut k: Duelist, forms: Vec<DuelForm>, d: DuelProfile) {
+// Follow the form changes of a side from its state after a reset. The caller
+// gets the fighter in each form if the species has a form change. None means that only
+// the turn loop can play this side.
+priv fn duel_forms(g: Game, mut s: Side, mut seen: Vec<Fighter>) -> Option<Vec<DuelForm>> {
+    let forms: Vec<DuelForm> = []
+    if !add_duel_form(g, mut s, mut forms) { return .None }
+    if current_form_change(g, s.fighter).is_none() { return .Some(move forms) }
+    seen.push(s.fighter.clone())
+    let n = 0u64
+    while n < forms.len() {
+        let ids = next_forms(g, seen[n], forms[n].trigger)
+        for i in 0..ids.len() {
+            let now = s.clone()
+            now.fighter = seen[n].clone()
+            if (try apply_form(g, mut now, ids[i])).is_err() || !same_body(g, seen[0], now.fighter) { return .None }
+            let next = seen.find_index { p => p.species == now.fighter.species } ?? seen.len()
+            if next == 4 || next == n { return .None }
+            if next == seen.len() {
+                if !add_duel_form(g, mut now, mut forms) { return .None }
+                seen.push(move now.fighter)
+            } else if seen[next] != now.fighter { return .None }
+            if i == 0 { forms[n].next = next } else if next != forms[n].next + i { return .None }
+        }
+        n += 1
+    }
+    .Some(move forms)
+}
+
+// A reset from each form must give the fighter of the side again.
+priv fn forms_return(g: Game, s: Side, seen: [Fighter]) -> bool {
+    for p in seen {
+        if !p.marked.is_empty() || marks_moves(g, p) { return false }
+        let last = s.clone()
+        last.fighter = p.clone()
+        if (try reset_side(g, mut last, false)).is_err() || last.fighter != s.fighter { return false }
+    }
+    true
+}
+
+// See start_pair.
+priv fn uses_priority(a: DuelForm, d: DuelForm) -> bool {
+    a.profile.atk != d.profile.atk || (a.trigger == .Gulp && d.trigger == .Gulp)
+}
+
+priv fn set_duel_forms(mut k: Duelist, move forms: Vec<DuelForm>, d: DuelProfile) {
     k.trigger = forms[0].trigger
-    if k.trigger == .None { return }
-    k.forms = forms.clone()
-    k.weakness = d.weakness
+    k.form = 0
+    if k.trigger != .None { k.weakness = d.weakness }
+    k.forms = move forms
 }
 
 priv fn load_duel_form(mut k: Duelist, n: u64) {
+    let same = k.forms[k.form].body == k.forms[n].body
     k.form = n
     k.trigger = k.forms[n].trigger
+    if same { return }
     let p = k.forms[n].profile
     for i in 0..p.count { k.moves[i] = p.moves[i].clone() }
     k.boosting = p.boosting
@@ -100,6 +167,7 @@ priv fn load_duel_form(mut k: Duelist, n: u64) {
     for i in 0..p.count + 1 {
         k.strikes[i] = DuelStrike { base: p.bases[i], eff: k.weakness[p.types[i]], mega: p.megas[i] }
     }
+    k.ordered_by = [-1; 3]
     k.filled = [0, 0]
 }
 
@@ -107,6 +175,7 @@ priv fn load_duel_form(mut k: Duelist, n: u64) {
 @inline(never)
 priv fn change_duel_form(mut a: Duelist, mut d: Duelist, mut abandoned: bool) {
     let next = a.forms[a.form].next
+    if a.trigger == .Gulp && a.hp * 2 <= a.max_hp { next += 1 }
     let native = a.forms[next].native
     load_duel_form(mut a, next)
     a.attack = clamp_stage(a.attack + native[0])
@@ -121,19 +190,43 @@ priv fn change_duel_form(mut a: Duelist, mut d: Duelist, mut abandoned: bool) {
     order_duel_moves(mut a, a.forms[next].moves)
 }
 
-// See decide_action. Without shields, the first rule after a sure knockout
-// breaks the disguise of the opponent.
-priv fn decide_against_disguise(a: Duelist, d: Duelist, mut stack: Vec<SurvivalState>) -> i64 {
-    if a.energy < a.cheapest || !a.can_choose { return 0 }
-    let life = duel_life(a, d, mut stack)
-    if life.limited && (life.turns < a.turns || (life.turns == a.turns && (d.faster || a.hp <= d.fast_damage))) {
-        if duel_play(a, d) is .Some(slot) { return slot.to_i64() + 1 }
-        return duel_strongest(a)
-    }
-    for i in 0..std.num.min(a.count, 2) {
+// The missile of the side that lost the HP. It cannot fail or meet a shield. See use_move_index.
+@inline(never)
+priv fn land_missile(mut a: Duelist, mut d: Duelist, mut k: DuelState) {
+    let missile = a.forms[a.form].missile
+    k.landed += 1
+    if k.priority && !k.shielded { k.time += 3000 }
+    d.hp = std.num.max(0, d.hp - percent_max_hp(missile.percent, d.max_hp))
+    let _ = duel_roll(mut k.rng)
+    d.attack = clamp_stage(d.attack + missile.buffs[0])
+    d.defense = clamp_stage(d.defense + missile.buffs[1])
+    change_duel_form(mut a, mut d, mut k.abandoned)
+    if d.hp <= 0 { d.fainted = true }
+    k.charges += 1
+}
+
+priv fn is_gulper(k: Duelist) -> bool { k.trigger == .Gulp || k.trigger == .Missile }
+
+// The rules of Cramorant in reserve_for_form and shield_decision.
+@inline(always)
+priv fn saves_shield(a: Duelist, d: Duelist, hit: i64) -> bool {
+    (d.trigger == .Missile && hit.to_f64() * 2.2 < d.hp.to_f64()) ||
+        (is_gulper(a) && d.hp > 0 && hit.to_f64() / d.hp.to_f64() < 0.33)
+}
+
+// See gulp_move.
+@inline(never)
+priv fn duel_gulps(a: Duelist, d: Duelist) -> Option<u64> {
+    let gulp: Option<u64> = .None
+    let other: Option<u64> = .None
+    for i in 0..a.count {
         let slot = a.order[i]
-        if d.hp <= a.fast_damage || a.moves[slot].debuff || a.energy < a.moves[slot].cost || d.hp > a.hits[slot + 1] { continue }
-        if i == 0 || a.bait == 0 { return slot.to_i64() + 1 }
+        if gulp.is_none() && a.moves[slot].gulps { gulp = .Some(slot) }
+        if other.is_none() && !a.moves[slot].dive { other = .Some(slot) }
     }
-    a.fastest.to_i64() + 1
+    let first = gulp ?? return .None
+    let second = other ?? return .None
+    if a.energy >= a.moves[first].cost && d.hp.to_f64() > a.charged_damage[second].to_f64() * 1.3 &&
+        a.moves[second].dpe / a.moves[first].dpe < 1.5 { return .Some(first) }
+    .None
 }

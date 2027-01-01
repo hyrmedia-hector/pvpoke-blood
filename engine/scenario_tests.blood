@@ -96,7 +96,7 @@ test "a scenario of the training AI gives the same results and live state as the
 test "a scenario with a form change gives the same results and live state as the turn loop" {
     provide { std.sys.Host } {
         let g = load("data/gamemaster.json")?
-        let ids: [str; 8] = ["mimikyu", "mimikyu_busted", "morpeko_full_belly", "aegislash_shield", "minior_core", "cramorant", "registeel", "azumarill"]
+        let ids: [str; 9] = ["mimikyu", "mimikyu_busted", "morpeko_full_belly", "aegislash_shield", "minior_core", "cramorant", "registeel", "azumarill", "minior_meteor"]
         let duels = 0u64
         let looped = 0u64
         for i in 0..ids.len() {
@@ -107,10 +107,14 @@ test "a scenario with a form change gives the same results and live state as the
             }
         }
         assert duels > 15 && looped > 30
-        let morpeko = fighter(g, "morpeko_full_belly", 1500, 50.0, true)?
-        for i in 0..40u64 {
-            let .Ok(o) = try fighter(g, g.data.pokemon[i * 31].id, 1500, 50.0, true) else { continue }
-            let _ = compare_scenarios(g, morpeko, o, i.to_i64(), 3)?
+        for id in ["morpeko_full_belly", "cramorant"] {
+            for i in 0..40u64 {
+                let .Ok(o) = try fighter(g, g.data.pokemon[i * 31].id, 1500, 50.0, true) else { continue }
+                let p = fighter(g, id, 1500, 50.0, true)?
+                let pool = p.charged_pool.clone()
+                for slot in 0..2u64 { select_move(g, mut p, .Charged, g.data.moves[pool[(i / (1 + slot) + slot) % pool.len()]].id, slot, true)? }
+                let _ = compare_scenarios(g, p, o, i.to_i64(), 3)?
+            }
         }
     }
 }

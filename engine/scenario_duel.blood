@@ -71,7 +71,7 @@ priv struct ScenarioPair {
     members: [ScenarioMember; 2],
     left: Duelist = Duelist {},
     right: Duelist = Duelist {},
-    // The sides have different attack values.
+    // See uses_priority.
     uneven: bool = false,
     runs: Vec<ScenarioRun> = [],
     battles: Vec<ScenarioBattle> = [],
@@ -117,14 +117,12 @@ priv fn find_scenario_pair(duels: ScenarioDuels, pk: [Side], poke: u64, opponent
 // fighter again. None means that only the turn loop can play this side.
 priv fn scenario_forms(g: Game, s: Side) -> Option<Vec<DuelForm>> {
     if s.decision_damages[0] >= 0 || !within(s.priority, 0, 9) { return .None }
-    let forms = duel_forms(g, s) ?? return .None
-    for form in forms {
-        let last = s.clone()
-        last.fighter = form.fighter.clone()
-        if !last.fighter.marked.is_empty() || marks_moves(g, last.fighter) || !last.fighter.fast_selected || last.fighter.count == 0 { return .None }
-        if (try reset_side(g, mut last, false)).is_err() || last.fighter != s.fighter { return .None }
-    }
-    .Some(move forms)
+    if !s.fighter.fast_selected || s.fighter.count == 0 { return .None }
+    let first = s.clone()
+    let seen: Vec<Fighter> = []
+    let forms = duel_forms(g, mut first, mut seen) ?? return .None
+    if seen.is_empty() { seen.push(move first.fighter) }
+    if forms_return(g, s, seen) { .Some(move forms) } else { .None }
 }
 
 priv fn scenario_member(g: Game, s: Side, slot: u64) -> ScenarioMember {
@@ -155,14 +153,14 @@ priv fn add_scenario_pair(g: Game, mut duels: ScenarioDuels, sides: [Side; 2], p
     let second = other[0].profile
     if !can_duel(first, second) { return .None }
     let pair = ScenarioPair {
-        members: [duels.sides[left].member.clone(), duels.sides[right].member.clone()], uneven: first.atk != second.atk,
+        members: [duels.sides[left].member.clone(), duels.sides[right].member.clone()], uneven: uses_priority(own[0], other[0]),
     }
     load_duelist(mut pair.left, first, second)
     load_duelist(mut pair.right, second, first)
     pair.left.priority = sides[0].priority
     pair.right.priority = sides[1].priority
-    set_duel_forms(mut pair.left, own, second)
-    set_duel_forms(mut pair.right, other, first)
+    set_duel_forms(mut pair.left, move own.clone(), second)
+    set_duel_forms(mut pair.right, move other.clone(), first)
     duels.planned = .None
     duels.pairs.retain { p => !((p.members[0].slot == poke && p.members[1].slot == opponent) ||
         (p.members[0].slot == opponent && p.members[1].slot == poke)) }
