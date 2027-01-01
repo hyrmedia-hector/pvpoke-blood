@@ -18,7 +18,7 @@ pub fn main() fails { pvpoke.Invalid, std.sys.IoError, std.Malformed, pvpoke.Jso
             let offset = if args.len() > 1 { std.num.parse_u64(args[1]) ?? std.u64.MAX } else { 0u64 }
             if offset > 65535 { fail pvpoke.Invalid { reason: "expected offset from 0 through 65535" } }
             for cp in [500i64, 1500, 2500, 10000] {
-                for mode in 0..2u64 {
+                for mode in 0..3u64 {
                     for i in 0..g.data.pokemon.len() {
                         let line = varied(g, cp, mode, i, offset, args[0] == "mirror") catch {
                             pvpoke.Invalid { reason, .. } => "error: $reason",
@@ -114,6 +114,10 @@ priv fn varied(g: pvpoke.Game, cp: i64, mode: u64, i: u64, offset: u64, mirror: 
         pk[member].start_defense = key % 7 - 3
         pk[member].bait_shields = key % 3
         pk[member].optimize_move_timing = key % 4 != 0
+        if mode == 2 {
+            let n = key.to_u64()
+            pk[member].play = .Some(pvpoke.Play { shielded: n % 3, open: n / 3 % 2 })
+        }
     }
     if mode == 1 { b.decision_method = .Random }
     b.simulate(g, mut pk)?

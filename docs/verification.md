@@ -1,6 +1,6 @@
 # Verify the experimental port
 
-Use [Rust commit 2419423](https://github.com/HYRMedia-LLC/pvpoke-rust/tree/2419423a84657426c4c47f61d2dabcf6bd6e3835) and the [recorded game master](../data/SOURCE.json) as the reference. Use Blood 0.0.25, Clang, Bash, Git, jq, realpath, and shasum. Run the commands at the root of this repository.
+Use [Rust commit f18ad40](https://github.com/HYRMedia-LLC/pvpoke-rust/tree/f18ad40f09a0f359a53e21f1a4e8be6f7ad47b17) and the [recorded game master](../data/SOURCE.json) as the reference. Use Blood 0.0.25, Clang, Bash, Git, jq, realpath, and shasum. Run the commands at the root of this repository.
 
 ```sh
 scripts/verify.sh --doctor
@@ -10,28 +10,33 @@ scripts/verify-rankings.sh
 
 The first command checks the tools and the game master. The second command runs the compiler checks, lint, and tests. It builds the CLI and the [API test program](../reference.blood). It checks the example, CLI behavior, and [reference hashes](../tests/results.sha256). The third command downloads the ranking inputs from the recorded PvPoke commit. It checks the [battle counts](../tests/ranking-counts.txt), file list, and [ranking hashes](../tests/rankings.sha256). These checks use Blood only.
 
-## Results against the Rust fork point
+## Results against the pinned Rust commit
 
 | Check | Exact matches |
 | --- | --- |
 | Level 1 CP | 1,755 species |
 | Top three IV spreads where available at 500, 1500, and 2500 CP | 5,265 rows |
-| Eligible species in order | [39 formats](../tests/formats.txt) |
+| Eligible species in order | [42 formats](../tests/formats.txt) |
 | Great League winner, HP, energy, ratings, and turn count | 19,200 of 19,200 battles |
-| Varied starting conditions and random decisions | 505,440 of 505,440 cases across both rulesets |
+| Varied starting conditions, random decisions, and selected plays | 758,160 of 758,160 cases across both rulesets |
+| Alternate movesets, bait modes, and plays | 63,180 of 63,180 runs |
 | Move usage in pool order | 21,060 of 21,060 cases |
 | IVs for six sort keys | 116,260 spreads from 10,530 queries |
 | Seeded training battles | 150 of 150 battles |
 | JSON reads, including 8,314 error messages and 288 trimmed outputs | 10,647 of 10,647 inputs |
-| Ranking output for 39 published formats and one custom cup | 280 of 280 files, byte for byte |
+| Ranking output for 42 published formats and one custom cup | 301 of 301 files, byte for byte |
 
-The [Great League input](../tests/battle-input.json) contains the first 80 species and their movesets from the [upstream ranking](https://github.com/pvpoke/pvpoke/blob/2b9adddd7822643eb81a606d2669f2cdca561c84/src/data/rankings/all/overall/rankings-1500.json). The test plays each ordered pair with zero, one, and two shields. The varied cases use all species at 500, 1500, 2500, and 10000 CP. They include initial energy, stat changes, cooldowns, and unequal shields. The extended test runs 14,040 cases for each combination of nine seed offsets, two rulesets, and two slot configurations. The slots refer to separate fighters or to the same fighter.
+The [Great League input](../tests/battle-input.json) contains the first 80 species and their movesets from the [upstream ranking](https://github.com/pvpoke/pvpoke/blob/bc7de871655a087823b94f382e2967fbf2bf5c33/src/data/rankings/all/overall/rankings-1500.json). The test plays each ordered pair with zero, one, and two shields. The varied cases use all species at 500, 1500, 2500, and 10000 CP. They include initial energy, stat changes, cooldowns, and unequal shields. The extended test runs 21,060 cases for each combination of nine seed offsets, two rulesets, and two slot configurations. The slots refer to separate fighters or to the same fighter.
 
-The [training tests](../training_tests.blood) replay [144 teams](../tests/training.json) across four AI levels. They check HP, shields, switches, faint order, turns, time, and random draws. The [engine tests](../engine/training_tests.blood) cover six more battles. The ranking runs include 74,066,861 battles and produce 170,618 entries.
+The [training tests](../training_tests.blood) replay [144 teams](../tests/training.json) across four AI levels. They check HP, shields, switches, faint order, turns, time, and random draws. The [engine tests](../engine/training_tests.blood) cover six more battles. The ranking runs include 75,257,285 battles.
+
+## Known difference
+
+Blood and Rust differ for Aegislash in Shield Form with one charged move. Rust marks the two default charged moves as debuffing when it creates the Pokémon, and keeps the mark. Blood marks the moves only when two or more are selected. In a test of 36 battles, 8 of the 12 with only Gyro Ball differ. The alternates test does not use this moveset.
 
 ## Compare JSON diagnostics
 
-Run `scripts/compare-json.sh` with a full Git checkout, rustup, and Rust 1.100.1. The script builds the [reference program](../tests/oracle/json.rs) with the locked Rust dependencies in a temporary directory. It also checks the [Unicode escape table](../engine/json_unicode.blood) against the pinned compiler. The Blood library and CLI do not need Rust.
+Run `scripts/compare-json.sh` with rustup and Rust 1.100.1. The script [downloads the pinned Rust commit](../scripts/rust-reference.sh) and builds the [reference program](../tests/oracle/json.rs) with the locked Rust dependencies in a temporary directory. It also checks the [Unicode escape table](../engine/json_unicode.blood) against the pinned compiler. The Blood library and CLI do not need Rust.
 
 The [Blood test program](../verify_json.blood) reads the same bytes through eight APIs. These APIs read the game master, ranking entries, ranking rows, trimmed rankings, overrides, groups, training archetypes, and team rules. The test compares acceptance and the complete first error message. For trimmed rankings it also compares the output bytes, including key order and number format. Inputs include truncated files, invalid UTF-8, escaped keys, duplicate fields, incorrect types, overflow, and deep nesting. It also checks the default rules for malformed cup documents.
 
@@ -39,20 +44,21 @@ These results apply to the listed inputs.
 
 ## Compare with a local Rust run
 
-In a separate checkout of the Rust commit, run the [Rust API driver](https://github.com/HYRMedia-LLC/pvpoke-rust/blob/2419423a84657426c4c47f61d2dabcf6bd6e3835/.agents/skills/verify/drive-api.sh). Keep the evidence directory that the driver prints. Set `head` to its `head` subdirectory. Run these commands in the Blood checkout.
+In a separate checkout of the Rust commit, run the [Rust API driver](https://github.com/HYRMedia-LLC/pvpoke-rust/blob/f18ad40f09a0f359a53e21f1a4e8be6f7ad47b17/.agents/skills/verify/drive-api.sh). Keep the evidence directory that the driver prints. Set `head` to its `head` subdirectory. Run these commands in the Blood checkout.
 
 ```sh
 head=/path/to/evidence/head
 scripts/compare-battles.sh tests/battle-input.json "$head/battles.txt"
 scripts/verify-rankings.sh "$head"
 scripts/compare-varied.sh --both 0 1 2 3 4 5 6 7 8
+scripts/compare-alternates.sh 0 1 2 3 4 5 6 7 8
 scripts/compare-usage.sh
 scripts/compare-ivs.sh
 ```
 
 If you have the recorded PvPoke data locally, use `scripts/compare-rankings.sh /path/to/src/data "$head"` to skip the download. Both ranking commands compare every output file with Rust when you supply the evidence directory.
 
-The last three commands need Cargo, Rust 1.100.1, and the Rust commit in the local Git history. Each builds a test program in a temporary directory. The [battle test](../tests/oracle/varied.rs) compares all result rows, including setup errors. The [move test](../tests/oracle/usage.rs) checks move usage. The [IV test](../tests/oracle/ivs.rs) varies the CP and level caps, sort key, direction, filters, result count, and minimum IV. It compares floating-point values by bit pattern. The library and CLI have no Rust dependency.
+The last four commands need Cargo and Rust 1.100.1. Each downloads the Rust commit and builds a test program in a temporary directory. The [battle test](../tests/oracle/varied.rs) compares all result rows, including setup errors. The [alternates test](../tests/oracle/alternates.rs) plays one matchup for each species at four CP limits. It varies the movesets, start values, shields, policies, and battle limit, and compares every rating, winner, and count. The [move test](../tests/oracle/usage.rs) checks move usage. The [IV test](../tests/oracle/ivs.rs) varies the CP and level caps, sort key, direction, filters, result count, and minimum IV. It compares floating-point values by bit pattern. The library and CLI have no Rust dependency.
 
 ## Compare release performance
 

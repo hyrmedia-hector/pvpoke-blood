@@ -194,7 +194,7 @@ test "move abbreviation, explicit category, ignored chance and tags" {
 test "the bundled data uses known filters, triggers and effects" {
     provide { std.sys.Host } {
         let g = load("data/gamemaster.json")?
-        assert g.data.formats.len() == 15 && g.data.cups.len() == 31 && g.data.scenarios.len() == 5
+        assert g.data.formats.len() == 15 && g.data.cups.len() == 35 && g.data.scenarios.len() == 5
         for cup in g.data.cups {
             for f in cup.include { assert f.filter_type() != .Other }
             for f in cup.exclude { assert f.filter_type() != .Other }

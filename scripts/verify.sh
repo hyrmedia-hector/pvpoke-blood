@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compare the public Blood API and the CLI with results from the Rust fork point.
+# Compare the public Blood API and the CLI with results from the pinned Rust commit.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset PVPOKE_DATA PVPOKE_RANKINGS PVPOKE_OVERRIDES PVPOKE_SOURCES
@@ -61,7 +61,7 @@ printf '%s\n' 'gamemaster: invalid unicode code point at line 1 column 16' | cmp
 "$work/reference" battles tests/battle-input.json > "$work/battles.txt"
 "$work/reference" varied > "$work/varied.txt"
 test "$(wc -l < "$work/battles.txt")" -eq 19200
-test "$(wc -l < "$work/varied.txt")" -eq 14040
+test "$(wc -l < "$work/varied.txt")" -eq 21060
 
 formats=()
 while IFS= read -r format; do formats+=("$format"); done < tests/formats.txt

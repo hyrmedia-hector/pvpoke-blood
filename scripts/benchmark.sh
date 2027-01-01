@@ -5,17 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-base=2419423a84657426c4c47f61d2dabcf6bd6e3835
-git archive "$base" | tar -x -C "$work"
-mkdir -p "$work/src/bin"
-cp tests/oracle/benchmark.rs "$work/src/bin/benchmark.rs"
-channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$work/rust-toolchain.toml")
-(
-  cd "$work"
-  RUSTC=$(rustup which --toolchain "$channel" rustc)
-  export RUSTC
-  rustup run "$channel" cargo build --locked --release --quiet --bin benchmark --target-dir "$work/target"
-)
+scripts/rust-reference.sh "$work" benchmark
 blood build --release pvpoke_cli.benchmark.main -o "$work/current"
 if [[ $# == 1 ]]; then
   ref=$(git rev-parse --verify --end-of-options "$1^{commit}")

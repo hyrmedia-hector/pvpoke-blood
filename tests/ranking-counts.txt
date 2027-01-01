@@ -3,6 +3,7 @@ all/1500: 1157 species, 3824025 battles
 all/2500: 853 species, 2156480 battles
 all/500: 1358 species, 7028662 battles
 battlefrontiermaster/10000: 424 species, 719528 battles
+bushido/1500: 369 species, 545013 battles
 catch/1500: 1108 species, 3462914 battles
 cauldron/2500: 313 species, 392189 battles
 chrysalis/1500: 264 species, 197628 battles
@@ -16,6 +17,7 @@ coupedusillage/10000: 233 species, 217389 battles
 euic2027/1500: 290 species, 336690 battles
 fable/1500: 299 species, 241408 battles
 fantasy/1500: 199 species, 158605 battles
+fighting/1500: 87 species, 30363 battles
 gymbreakers/1500: 371 species, 550935 battles
 halloweenmega/1500: 380 species, 577980 battles
 holiday/1500: 542 species, 1175598 battles
@@ -36,5 +38,6 @@ retro/1500: 949 species, 2491145 battles
 spectral/1500: 189 species, 143075 battles
 trail/1500: 250 species, 250250 battles
 tsuki/1500: 210 species, 176610 battles
+untapped/10000: 392 species, 615048 battles
 willpower/1500: 283 species, 320641 battles
 custom/1500: 826 species, 2729930 battles
