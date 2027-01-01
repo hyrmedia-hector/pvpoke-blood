@@ -92,14 +92,6 @@ priv fn finish_tally(t: ScenarioTally, opponent: u64, kind: ScenarioKind) -> Tra
     TrainingScenario { opponent, kind, matchups: t.matchups.clone(), average: t.sum.to_f64() / t.total.to_f64(), min_shields: t.min_shields }
 }
 
-// Resetting a form changes the damage version, even when the form ID stays the same.
-priv fn clear_form_damage(g: Game, mut b: RealTimeBattle, pair: [u64; 2]) {
-    for i in pair {
-        let active = b.battle.slots[0] == .Some(i) || b.battle.slots[1] == .Some(i)
-        if active && current_form_change(g, b.pk[i].fighter).is_some() { b.battle.damage_table.clear() }
-    }
-}
-
 /// Simulate every shield pair in order. Keep the random stream of the live battle.
 pub fn Ai.run_scenario(ai: Ai, g: Game, mut b: RealTimeBattle, kind: ScenarioKind, poke: u64, opponent: u64) -> TrainingScenario fails { Invalid } {
     let bait: i64 = if kind is .BothBait | .Farm { 1 } else { 0 }
@@ -112,22 +104,23 @@ pub fn Ai.run_scenario(ai: Ai, g: Game, mut b: RealTimeBattle, kind: ScenarioKin
     for i in pair {
         b.pk[i].fighter.limit = 1500
         b.pk[i].fighter.set_level_cap(50.0)
+        check_moves(g, b.pk[i].fighter) catch {
+            Invalid { reason, problems } => fail Invalid { reason: "training: battle: $reason", problems },
+        }
+    }
+    // Resetting a form changes the damage version, even when the form ID stays the same.
+    for i in pair {
+        let active = b.battle.slots[0] == .Some(i) || b.battle.slots[1] == .Some(i)
+        if active && current_form_change(g, b.pk[i].fighter).is_some() { b.battle.damage_table.clear() }
     }
     let steady = b.scenarios.steady ?? steady_chances(g)
     b.scenarios.steady = .Some(steady)
     if steady && find_scenario_pair(b.scenarios, b.pk, poke, opponent) is .Some(at) {
         if run_scenario_duels(g, mut b, at, kind, poke, opponent) is .Some(result) {
-            clear_form_damage(g, mut b, pair)
             b.battle.venues.attach_scenario(ai.side, [.Some(poke), .Some(opponent)], pair)
             return move result
         }
     }
-    for i in pair {
-        check_moves(g, b.pk[i].fighter) catch {
-            Invalid { reason, problems } => fail Invalid { reason: "training: battle: $reason", problems },
-        }
-    }
-    clear_form_damage(g, mut b, pair)
     let slots: [Option<u64>; 2] = [.Some(poke), .Some(opponent)]
     // One scenario battle holds its buffers across all AI calls. The sides
     // are separate from the live battle until the last shield pair finishes.
