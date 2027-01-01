@@ -251,9 +251,12 @@ pub fn stage(n: i64) -> f64 {
     if n > 0 { (4.0 + n.to_f64()) / 4.0 } else { 4.0 / (4.0 - n.to_f64()) }
 }
 
-priv fn stab(s: Species, m: Move) -> f64 {
+priv fn stab(s: Species, m: Move) -> f64 { stab_with(s, current_types(s), m) }
+
+// Set known to the result of current_types.
+priv fn stab_with(s: Species, known: bool, m: Move) -> f64 {
     if m.id == "MULTI_ATTACK" && s.charged.contains(m.id) { return STAB }
-    species_stab(s, m.element, m.type_id)
+    stab_by_id(s, known, m.element, live_type_id(m.element, m.type_id))
 }
 
 priv fn neutral(s: Species, m: Move) -> f64 { (m.power.to_f64() * stab(s, m)).floor() }
