@@ -125,7 +125,7 @@ priv fn ceil_div(a: i32, b: i32) -> i32 { (a + b - 1) / b }
 priv fn duel_plan_key(a: Duelist, d: Duelist, second: bool) -> u64 {
     let stages = (a.attack + 4) * 16 + d.defense + 4
     let key = ((((d.hp * 128) + a.energy) * 128 + d.shields) * 256 + stages) * 2 + if second { 1i64 } else { 0i64 }
-    key.to_u64()
+    key.to_u64() + (((a.order[0] * 4 + a.order[1]) * 4 + a.form) << 40)
 }
 
 // Store the finish turn and the path of the first knockout in turn order.

@@ -34,6 +34,12 @@ priv fn copy_side(mut dest: Side, source: Side) {
     dest = Side { fighter: move dest.fighter, active: source.active.clone(), ..source }
 }
 
+// Most copies of a real-time battle find the same fighter.
+priv fn sync_side(mut dest: Side, source: Side) {
+    if dest.fighter != source.fighter { copy_fighter(mut dest.fighter, source.fighter) }
+    dest = Side { fighter: move dest.fighter, active: source.active.clone(), ..source }
+}
+
 // Both sides must have the same fighter and active moves.
 priv fn copy_state(mut dest: Side, source: Side) {
     dest = Side { fighter: move dest.fighter, active: move dest.active, ..source }

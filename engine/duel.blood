@@ -80,6 +80,8 @@ priv struct Duelist {
     stacks: bool = false,
     moves: [DuelMove; 3] = [DuelMove {}, DuelMove {}, DuelMove {}],
     faster: bool = false,
+    // A higher value acts first. The turn loop adds more for each charged move.
+    priority: i64 = 0,
     max_hp: i64 = 0,
     bait: i64 = 1,
     timing: bool = true,
@@ -92,6 +94,13 @@ priv struct Duelist {
     defenses: [f64; 9] = [0.0; 9],
     filled: [u64; 2] = [0, 0],
     rows: [[i64; 4]; 81] = [[0; 4]; 81],
+
+    // See duel_forms. A side without a form change has no entries.
+    trigger: DuelTrigger = .None,
+    form: u64 = 0,
+    forms: Vec<DuelForm> = [],
+    // The factor of each type of the opponent, for the moves of the next form.
+    weakness: [f64; 18] = [1.0; 18],
 }
 
 // The clock and the progress of the current turn.
@@ -113,6 +122,12 @@ priv struct DuelState {
     abandoned: bool = false,
     // Keep the actions for a caller that can read them after the battle.
     record: bool = false,
+    // Keep the turns to a knockout of a dropped decision. Only a side that leaves the engine needs them.
+    exact: bool = false,
+    // The charged move of the second side lands first.
+    swapped: bool = false,
+    // The order of the two sides changed the battle. Only an exact duel sets it.
+    ordered: bool = false,
     search: DuelSearch = DuelSearch {},
     stack: Vec<SurvivalState> = [],
 }
@@ -197,7 +212,7 @@ priv struct DuelProfile {
 priv fn duel_start(s: Side) -> bool {
     within(s.hp, 1, 30000) && within(s.energy, 0, 100) && within(s.shields, 0, 100) &&
         within(s.attack, -4, 4) && within(s.defense, -4, 4) && within(s.cooldown, 0, 100000) && s.cooldown % 500 == 0 &&
-        s.priority == 0 && !s.fainted_by_charged
+        within(s.priority, 0, 9) && !s.fainted_by_charged
 }
 
 // The parts of the damage of a move that do not depend on the opponent.
@@ -308,6 +323,7 @@ priv fn start_duelist(mut k: Duelist, s: Side) {
     k.fast_damage = s.active.fast_damage
     k.charged_damage = s.active.charged_damage
     k.turns_to_ko = s.turns_to_ko
+    k.priority = s.priority
     start_duel_turns(mut k, s.cooldown)
 }
 
@@ -428,7 +444,7 @@ priv fn play_duel(g: Game, mut b: Battle, record: bool) -> bool {
     b.duels[0].state.record = record
     b.duels[0].state.priority = b.use_priority
     b.duels[0].state.rng = b.rng
-    run_duel(mut b.duels[0], mut b.actions)
+    run_duel(mut b.duels[0].left, mut b.duels[0].right, mut b.duels[0].state, mut b.actions)
     if b.duels[0].state.abandoned {
         b.actions.clear()
         return false

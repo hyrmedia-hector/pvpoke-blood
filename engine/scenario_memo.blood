@@ -1,0 +1,164 @@
+namespace pvpoke
+
+// The scenarios that only the turn loop can play. Many battles start from the
+// same sides as an earlier one, so an AI battle does not play them again.
+
+// A finished battle, or all battles of one scenario. The sides have no values
+// of the live battle: see carry.
+priv struct LoopResult {
+    start: [Side; 2],
+    end: [Side; 2],
+    bait: i64,
+    // The result is the one of this bait mode only.
+    asked: bool,
+    draws: u32,
+}
+
+priv struct LoopScenarios {
+    battles: Vec<LoopResult> = [],
+    ratings: Vec<i64> = [],
+    runs: Vec<LoopResult> = [],
+    tallies: Vec<ScenarioTally> = [],
+}
+
+priv const LOOP_RESULTS: u64 = 256
+
+// The values of one side that a simulated battle can leave without a change.
+@derive(Copy)
+priv struct Carried { turns_to_ko: f64, shields_used: i64, asked: u8 }
+
+// Take out the values of the live battle that a scenario does not read. The
+// first turn sets the last three.
+priv fn carry(mut s: Side) -> Carried {
+    let kept = Carried { turns_to_ko: s.turns_to_ko, shields_used: s.shields_used, asked: s.asked }
+    s.turns_to_ko = NO_PLAN
+    s.shields_used = 0
+    s.asked = 0
+    s.turn = 0
+    s.has_acted = false
+    s.charged_moves_only = false
+    kept
+}
+
+priv fn put_back(mut s: Side, kept: Carried) {
+    if s.turns_to_ko == NO_PLAN { s.turns_to_ko = kept.turns_to_ko }
+    s.shields_used = kept.shields_used
+    s.asked = kept.asked
+}
+
+// Compare the values that change most first. The caller checks the bait mode.
+priv fn same_start(x: Side, y: Side) -> bool {
+    x.hp == y.hp && x.energy == y.energy && x.shields == y.shields && x.cooldown == y.cooldown && x == y
+}
+
+priv fn find_loop_result(results: [LoopResult], sides: [Side; 2], bait: i64) -> Option<u64> {
+    for n in 0..results.len() {
+        let r = results[n]
+        if (r.bait == bait || !r.asked) && same_start(r.start[0], sides[0]) && same_start(r.start[1], sides[1]) { return .Some(n) }
+    }
+    .None
+}
+
+// Each side keeps its bait mode, which both sides share.
+priv fn take_loop_result(mut b: Battle, r: LoopResult, bait: i64) {
+    for k in 0..2u64 {
+        sync_side(mut b.sides[k], r.end[k])
+        b.sides[k].bait_shields = bait
+    }
+    if b.rng is .Some(rng) {
+        let next = rng
+        skip_draws(mut next, r.draws)
+        b.rng = .Some(next)
+    }
+}
+
+priv fn set_bait(mut b: Battle, bait: i64) {
+    for k in 0..2u64 { b.sides[k].bait_shields = bait }
+}
+
+priv fn battle_draws(b: Battle) -> u32 { if b.rng is .Some(rng) { rng.draws } else { 0 } }
+
+// A stat change with a valid chance does not depend on the random value: see
+// apply_move_buffs. Then only the count of the draws matters, and a known
+// result can replace a battle.
+priv fn steady_chances(g: Game) -> bool { g.data.moves.all { m => m.apply_chance >= 0.0 && m.apply_chance <= 1.0 } }
+
+// The same sides and random source as simulate. Return the position of the result.
+priv fn play_loop_battle(g: Game, mut b: Battle, mut known: LoopScenarios, bait: i64) -> u64 fails { Invalid } {
+    begin_pair(g, mut b) catch {
+        Invalid { reason, problems } => fail battle_error(move reason, move problems),
+    }
+    for k in 0..2u64 {
+        b.sides[k].asked = 0
+        b.sides[k].turn = 0
+        b.sides[k].has_acted = false
+        b.sides[k].charged_moves_only = false
+    }
+    set_bait(mut b, 0)
+    if find_loop_result(known.battles, b.sides, bait) is .Some(n) {
+        take_loop_result(mut b, known.battles[n], bait)
+        return n
+    }
+    let start = [b.sides[0].clone(), b.sides[1].clone()]
+    set_bait(mut b, bait)
+    let before = battle_draws(b)
+    let obs = NoObserver {}
+    play_started(g, mut b, mut obs, .Loop) catch {
+        Invalid { reason, problems } => fail battle_error(move reason, move problems),
+    }
+    if known.battles.len() == LOOP_RESULTS {
+        known.battles.clear()
+        known.ratings.clear()
+    }
+    known.battles.push(LoopResult {
+        start: move start, end: [b.sides[0].clone(), b.sides[1].clone()], bait,
+        asked: (b.sides[0].asked | b.sides[1].asked) & ASKED_BAIT != 0, draws: battle_draws(b) - before,
+    })
+    known.ratings.push(b.battle_ratings[0])
+    known.battles.len() - 1
+}
+
+// Play all shield pairs. Both sides have the same bait mode, 0 or 1. Play each
+// battle when the chances are not steady. Return the position of the tally.
+priv fn play_loop_run(g: Game, mut b: Battle, mut known: LoopScenarios, steady: bool) -> u64 fails { Invalid } {
+    let bait = b.sides[0].bait_shields
+    let kept = [carry(mut b.sides[0]), carry(mut b.sides[1])]
+    set_bait(mut b, 0)
+    let index: u64 = 0
+    if !steady {
+        known.runs.clear()
+        known.tallies.clear()
+    }
+    if find_loop_result(known.runs, b.sides, bait) is .Some(n) {
+        take_loop_result(mut b, known.runs[n], bait)
+        index = n
+    } else {
+        let run = LoopResult { start: [b.sides[0].clone(), b.sides[1].clone()], end: [vacant_side(), vacant_side()], bait, asked: false, draws: 0 }
+        let shields = [b.sides[0].shields, b.sides[1].shields]
+        let tally = scenario_tally(shields)
+        for i in 0..=shields[0] {
+            for j in 0..=shields[1] {
+                b.sides[0].starting_shields = i
+                b.sides[1].starting_shields = j
+                if !steady {
+                    known.battles.clear()
+                    known.ratings.clear()
+                }
+                let n = play_loop_battle(g, mut b, mut known, bait)?
+                if known.battles[n].asked { run.asked = true }
+                run.draws += known.battles[n].draws
+                count_score(mut tally, i, j, known.ratings[n])
+            }
+        }
+        for k in 0..2u64 { copy_side(mut run.end[k], b.sides[k]) }
+        if known.runs.len() == LOOP_RESULTS {
+            known.runs.clear()
+            known.tallies.clear()
+        }
+        known.runs.push(move run)
+        known.tallies.push(move tally)
+        index = known.runs.len() - 1
+    }
+    for k in 0..2u64 { put_back(mut b.sides[k], kept[k]) }
+    index
+}

@@ -5,7 +5,7 @@ namespace pvpoke
 priv fn realtime_step<A: PlayerAi>(g: Game, mut b: RealTimeBattle, mut ai: A) fails { Invalid } {
     read_active(mut b)
     let fresh = start_turn(mut b.battle)
-    write_active(mut b)
+    write_turn_start(mut b)
     for k in 0..2u64 {
         let timer = b.battle.players[k].switch_timer
         b.battle.players[k].switch_timer = std.num.max(0, timer - 500)

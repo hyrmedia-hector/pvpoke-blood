@@ -21,6 +21,13 @@ pub fn Mulberry32.next_f64(mut rng: Mulberry32) -> f64 {
     (t ^ (t >> 14)).to_f64() / 4294967296.0
 }
 
+/// Go to the state after this number of draws.
+@overflow(wrap)
+priv fn skip_draws(mut rng: Mulberry32, draws: u32) {
+    rng.draws += draws
+    rng.state += 0x6D2B79F5 * draws
+}
+
 @derive(Copy)
 pub struct Weighted<T> {
     pub name: T,
@@ -56,6 +63,9 @@ test "Mulberry32 matches JavaScript and counts its draws" {
     assert rng.next_f64() == 0.44829055899754167
     assert rng.next_f64() == 0.8524657934904099
     assert rng.draws == 3
+    let skipped = Mulberry32.new(42)
+    skip_draws(mut skipped, 3)
+    assert skipped == rng
     for _ in 0..1000 {
         let x = rng.next_f64()
         assert x >= 0.0 && x < 1.0

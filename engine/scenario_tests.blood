@@ -1,0 +1,116 @@
+namespace pvpoke
+
+// Two copies of one battle. The full one plays each scenario battle in the
+// turn loop. The quick one can use duels and known results.
+priv fn scenario_fixture(g: Game, left: Fighter, right: Fighter, steady: bool) -> RealTimeBattle fails { Invalid } {
+    let pair = training_teams([left.clone()], [right.clone()])?
+    let b = move pair.0
+    b.battle.set_up_simulated_players([Player.new(0), Player.new(1)], 2)?
+    b.battle.slots = [.Some(0), .Some(1)]
+    b.battle.rng = .Some(Mulberry32.new(7))
+    b.scenarios.steady = .Some(steady)
+    move b
+}
+
+// Values that a side can have in a live battle.
+priv fn vary_live(mut s: Side, key: i64) {
+    s.hp = std.num.max(1, s.fighter.stats.hp * (key % 11 + 1) / 11)
+    s.energy = key * 7 % 101
+    s.shields = [2i64, 1, 2, 0, 2][(key % 5).to_u64()]
+    s.attack = if key % 4 == 0 { key % 9 - 4 } else { 0 }
+    s.defense = if key % 5 == 0 { key / 9 % 9 - 4 } else { 0 }
+    s.cooldown = key % 4 * 500
+    s.turns_to_ko = (key % 17 - 3).to_f64()
+    s.turn = key % 50
+    s.has_acted = key % 2 == 0
+}
+
+priv fn check_same_scenario(x: TrainingScenario, y: TrainingScenario) {
+    assert x.opponent == y.opponent && x.kind == y.kind && x.matchups == y.matchups
+    assert x.average == y.average && x.min_shields == y.min_shields
+}
+
+// Put the moves with stat changes first: these make one battle change the next one.
+priv fn use_stat_moves(g: Game, mut p: Fighter) fails { Invalid } {
+    let ids: Vec<str> = [g.data.moves[p.fast].id.clone()]
+    for changes in [true, false] {
+        for i in p.charged_pool {
+            if ids.len() < 3 && g.data.moves[i].has_buffs() == changes { ids.push(g.data.moves[i].id.clone()) }
+        }
+    }
+    select_moveset(g, mut p, ids)?
+}
+
+// Each AI evaluates all scenario kinds from each live state, and some states return.
+priv fn compare_scenarios(g: Game, left: Fighter, right: Fighter, key: i64, rounds: i64) -> [u64; 2] fails { Invalid } {
+    let quick = scenario_fixture(g, left, right, true)?
+    let full = scenario_fixture(g, left, right, false)?
+    let ais = [Ai.new(0, 3, standard_archetypes())?, Ai.new(1, 3, standard_archetypes())?]
+    let kinds: [ScenarioKind; 4] = [.BothBait, .NeitherBait, .NoBait, .Farm]
+    for round in 0..rounds {
+        for i in 0..2u64 {
+            let now = (key + (round % 3) * 37) * (i.to_i64() * 2 + 1)
+            vary_live(mut quick.pk[i], now)
+            vary_live(mut full.pk[i], now)
+            quick.pk[i].priority = (key + i.to_i64()) % 2
+            full.pk[i].priority = quick.pk[i].priority
+            quick.pk[i].optimize_move_timing = key % 6 != 0
+            full.pk[i].optimize_move_timing = quick.pk[i].optimize_move_timing
+        }
+        for k in 0..2u64 {
+            for kind in kinds {
+                let x = ais[k].run_scenario(g, mut quick, kind, k, 1 - k)?
+                let y = ais[k].run_scenario(g, mut full, kind, k, 1 - k)?
+                check_same_scenario(x, y)
+                assert quick.battle.rng == full.battle.rng
+                for i in 0..2u64 { assert quick.pk[i] == full.pk[i] }
+            }
+        }
+    }
+    assert full.scenarios.pairs.is_empty()
+    let duels: u64 = if quick.scenarios.pairs.is_empty() { 0 } else { 1 }
+    [duels, quick.scenarios.looped.battles.len()]
+}
+
+test "a scenario of the training AI gives the same results and live state as the turn loop" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let n = g.data.pokemon.len()
+        let duels = 0u64
+        let played = 0u64
+        for i in 0..n {
+            if i % 11 != 0 { continue }
+            let .Ok(p) = try fighter(g, g.data.pokemon[i].id, 1500, 50.0, i % 2 == 0) else { continue }
+            let .Ok(o) = try fighter(g, g.data.pokemon[(i * 53 + 17) % n].id, 1500, 50.0, true) else { continue }
+            // Some species have no charged moves.
+            if i % 3 > 0 && ((try use_stat_moves(g, mut p)).is_err() || (try use_stat_moves(g, mut o)).is_err()) { continue }
+            // The fast move of Ditto gives no energy.
+            if (try check_moves(g, p)).is_err() || (try check_moves(g, o)).is_err() { continue }
+            duels += compare_scenarios(g, p, o, i.to_i64(), 4)?[0]
+            played += 1
+        }
+        assert played > 120 && duels * 10 > played * 7
+    }
+}
+
+test "a scenario with a form change gives the same results and live state as the turn loop" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let ids: [str; 8] = ["mimikyu", "mimikyu_busted", "morpeko_full_belly", "aegislash_shield", "minior_core", "cramorant", "registeel", "azumarill"]
+        let duels = 0u64
+        let looped = 0u64
+        for i in 0..ids.len() {
+            for j in 0..ids.len() {
+                let counts = compare_scenarios(g, fighter(g, ids[i], 1500, 50.0, true)?, fighter(g, ids[j], 1500, 50.0, true)?, (i * 13 + j * 7).to_i64(), 4)?
+                duels += counts[0]
+                if counts[1] > 0 { looped += 1 }
+            }
+        }
+        assert duels > 15 && looped > 30
+        let morpeko = fighter(g, "morpeko_full_belly", 1500, 50.0, true)?
+        for i in 0..40u64 {
+            let .Ok(o) = try fighter(g, g.data.pokemon[i * 31].id, 1500, 50.0, true) else { continue }
+            let _ = compare_scenarios(g, morpeko, o, i.to_i64(), 3)?
+        }
+    }
+}

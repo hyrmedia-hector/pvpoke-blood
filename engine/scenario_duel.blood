@@ -1,0 +1,367 @@
+namespace pvpoke
+
+// The scenario battles of the training AI as duels. An AI plays the same pair
+// again and again: for each shield pair, each scenario kind, each later
+// decision and for both players. A pair keeps its prepared members and the
+// result of each battle. "First" is the member that the battle has in slot 0.
+
+// The start values of one side that change during a live battle.
+@derive(Copy)
+priv struct ScenarioStart {
+    hp: i64 = 0,
+    energy: i64 = 0,
+    attack: i64 = 0,
+    defense: i64 = 0,
+    cooldown: i64 = 0,
+}
+
+// The end of a battle, by member. The live battle can read the values of the
+// last battle of a scenario.
+priv struct ScenarioEnd {
+    scores: [i64; 2] = [0, 0],
+    draws: u32 = 0,
+    turn: i64 = 0,
+    acted: [bool; 2] = [false, false],
+    defenses: [i64; 2] = [0, 0],
+    // None means that no decision of this member needed a plan.
+    turns_to_ko: [Option<f64>; 2] = [.None, .None],
+}
+
+priv struct ScenarioBattle {
+    keys: [i64; 2],
+    first: u64,
+    baits: bool,
+    // The battle needs its first member to be the same.
+    ordered: bool,
+    end: ScenarioEnd,
+    next: Option<u64>,
+}
+
+// All shield pairs of one scenario kind.
+priv struct ScenarioRun {
+    keys: [i64; 2],
+    first: u64,
+    baits: bool,
+    end: ScenarioEnd,
+    tally: ScenarioTally,
+}
+
+// The move order of a side at its attack stage and the defense stage of the opponent.
+priv struct ScenarioOrder { attack: i64, defense: i64, active: Active }
+
+priv struct ScenarioMember {
+    slot: u64,
+    // The live side starts in this form after a scenario.
+    original: Option<u64>,
+    fighter: Fighter,
+    timing: bool,
+    play: Option<Play>,
+    priority: i64,
+    meters: [f64; 3] = [-1.0; 3],
+    orders: Vec<ScenarioOrder> = [],
+}
+
+// A side after a reset, for all opponents. None means that only the turn loop can play this side.
+priv struct ScenarioSide {
+    member: ScenarioMember,
+    forms: Option<Vec<DuelForm>>,
+}
+
+priv struct ScenarioPair {
+    members: [ScenarioMember; 2],
+    left: Duelist = Duelist {},
+    right: Duelist = Duelist {},
+    // The sides have different attack values.
+    uneven: bool = false,
+    runs: Vec<ScenarioRun> = [],
+    battles: Vec<ScenarioBattle> = [],
+    buckets: [Option<u64>; 64] = [.None; 64],
+}
+
+// An AI battle has few pairs and starts. A longer list starts again.
+priv const SCENARIO_PAIRS: u64 = 64
+priv const SCENARIO_BATTLES: u64 = 1024
+
+// A plan that saves energy can start before the battle, but not that much.
+priv const NO_PLAN: f64 = -1000.0
+
+priv struct ScenarioDuels {
+    // See steady_chances. None means that this is not known yet.
+    steady: Option<bool> = .None,
+    sides: Vec<ScenarioSide> = [],
+    pairs: Vec<ScenarioPair> = [],
+    state: DuelState = DuelState {},
+    // The pair and the first member of the plans in the search.
+    planned: Option<[u64; 2]> = .None,
+    // The battles that only the turn loop can play.
+    looped: LoopScenarios = LoopScenarios {},
+}
+
+priv fn same_member(m: ScenarioMember, s: Side) -> bool {
+    m.timing == s.optimize_move_timing && m.priority == s.priority && m.play == s.play &&
+        s.decision_damages[0] < 0 && m.fighter == s.fighter
+}
+
+// The position of the pair and its first member.
+priv fn find_scenario_pair(duels: ScenarioDuels, pk: [Side], poke: u64, opponent: u64) -> Option<[u64; 2]> {
+    for n in 0..duels.pairs.len() {
+        let m = duels.pairs[n].members
+        let first = if m[0].slot == poke { 0u64 } else { 1u64 }
+        if m[first].slot != poke || m[1 - first].slot != opponent { continue }
+        return if same_member(m[first], pk[poke]) && same_member(m[1 - first], pk[opponent]) { .Some([n, first]) } else { .None }
+    }
+    .None
+}
+
+// The forms of a side after a reset. A reset from each form must give the same
+// fighter again. None means that only the turn loop can play this side.
+priv fn scenario_forms(g: Game, s: Side) -> Option<Vec<DuelForm>> {
+    if s.decision_damages[0] >= 0 || !within(s.priority, 0, 9) { return .None }
+    let forms = duel_forms(g, s) ?? return .None
+    for form in forms {
+        let last = s.clone()
+        last.fighter = form.fighter.clone()
+        if !last.fighter.marked.is_empty() || marks_moves(g, last.fighter) || !last.fighter.fast_selected || last.fighter.count == 0 { return .None }
+        if (try reset_side(g, mut last, false)).is_err() || last.fighter != s.fighter { return .None }
+    }
+    .Some(move forms)
+}
+
+priv fn scenario_member(g: Game, s: Side, slot: u64) -> ScenarioMember {
+    let m = ScenarioMember { slot, original: if current_form_change(g, s.fighter).is_some() { g.species.lookup(original_form_id(g, s.fighter)) } else { .None },
+        fighter: s.fighter.clone(), timing: s.optimize_move_timing, play: s.play, priority: s.priority }
+    for i in 0..s.fighter.count { m.meters[i] = initial_meter(g.data.moves[s.fighter.charged[i]]) }
+    move m
+}
+
+// The position of the side in the list. The side comes from a reset.
+priv fn scenario_side(g: Game, mut duels: ScenarioDuels, s: Side, slot: u64) -> u64 {
+    for n in 0..duels.sides.len() {
+        if duels.sides[n].member.slot == slot && same_member(duels.sides[n].member, s) { return n }
+    }
+    duels.sides.push(ScenarioSide { member: scenario_member(g, s, slot), forms: scenario_forms(g, s) })
+    duels.sides.len() - 1
+}
+
+// None means that only the turn loop can play this pair.
+priv fn add_scenario_pair(g: Game, mut duels: ScenarioDuels, sides: [Side; 2], poke: u64, opponent: u64) -> Option<[u64; 2]> {
+    if poke == opponent || g.data.settings.max_buff_stages != 4 { return .None }
+    if duels.sides.len() + 2 > SCENARIO_PAIRS { duels.sides.clear() }
+    let left = scenario_side(g, mut duels, sides[0], poke)
+    let right = scenario_side(g, mut duels, sides[1], opponent)
+    let .Some(own) = duels.sides[left].forms else { return .None }
+    let .Some(other) = duels.sides[right].forms else { return .None }
+    let first = own[0].profile
+    let second = other[0].profile
+    if !can_duel(first, second) { return .None }
+    let pair = ScenarioPair {
+        members: [duels.sides[left].member.clone(), duels.sides[right].member.clone()], uneven: first.atk != second.atk,
+    }
+    load_duelist(mut pair.left, first, second)
+    load_duelist(mut pair.right, second, first)
+    pair.left.priority = sides[0].priority
+    pair.right.priority = sides[1].priority
+    set_duel_forms(mut pair.left, own, second)
+    set_duel_forms(mut pair.right, other, first)
+    duels.planned = .None
+    duels.pairs.retain { p => !((p.members[0].slot == poke && p.members[1].slot == opponent) ||
+        (p.members[0].slot == opponent && p.members[1].slot == poke)) }
+    if duels.pairs.len() == SCENARIO_PAIRS { duels.pairs.clear() }
+    duels.pairs.push(move pair)
+    .Some([duels.pairs.len() - 1, 0])
+}
+
+priv fn scenario_start_of(s: Side) -> Option<ScenarioStart> {
+    if within(s.hp, 1, 30000) && within(s.energy, 0, 100) && within(s.attack, -4, 4) && within(s.defense, -4, 4) &&
+        within(s.cooldown, 0, 100000) && s.cooldown % 500 == 0 {
+        return .Some(ScenarioStart { hp: s.hp, energy: s.energy, attack: s.attack, defense: s.defense, cooldown: s.cooldown })
+    }
+    .None
+}
+
+// All parts fit: see scenario_start_of. A scenario has at most two shields on
+// each side. The stage is the one of the opponent for the move order.
+@overflow(wrap)
+priv fn scenario_key(s: ScenarioStart, shields: i64, farm: bool, stage: i64) -> i64 {
+    let start = (((s.hp * 128 + s.energy) * 16 + s.attack + 4) * 16 + s.defense + 4) * 256 + s.cooldown / 500
+    ((start * 4 + shields) * 2 + if farm { 1 } else { 0 }) * 16 + stage + 4
+}
+
+// The index of the move order at these stages. None means that a duel cannot hold the damage.
+priv fn scenario_order(g: Game, mut m: ScenarioMember, mut k: Duelist, attack: i64, defense: i64) -> Option<u64> {
+    for n in 0..m.orders.len() {
+        if m.orders[n].attack == attack && m.orders[n].defense == defense { return .Some(n) }
+    }
+    // The last battle can end in another form.
+    if k.form != 0 { load_duel_form(mut k, 0) }
+    let abandoned = false
+    let hits = duel_hits(mut k, attack, defense, mut abandoned)
+    if abandoned { return .None }
+    let active = ordered_moves(g, m.fighter, Active {}, hits[0], [hits[1], hits[2], hits[3]])
+    m.orders.push(ScenarioOrder { attack, defense, active: move active })
+    .Some(m.orders.len() - 1)
+}
+
+priv fn start_scenario_side(mut k: Duelist, active: Active, s: ScenarioStart, shields: i64, bait: i64) {
+    if k.form != 0 { load_duel_form(mut k, 0) }
+    load_duel_order(mut k, active_order(active))
+    k.hp = s.hp
+    k.energy = s.energy
+    k.shields = shields
+    k.attack = s.attack
+    k.defense = s.defense
+    k.fast_damage = active.fast_damage
+    k.charged_damage = active.charged_damage
+    k.turns_to_ko = NO_PLAN
+    k.bait = bait
+    start_duel_turns(mut k, s.cooldown)
+}
+
+@overflow(wrap)
+priv fn scenario_bucket(keys: [i64; 2]) -> u64 {
+    ((keys[0].to_u64() * 31 + keys[1].to_u64()) * 0x9E3779B97F4A7C15u64) >> 58
+}
+
+priv fn played_turns_to_ko(k: Duelist) -> Option<f64> { if k.turns_to_ko == NO_PLAN { .None } else { .Some(k.turns_to_ko) } }
+
+// Play one shield pair, or find its result. Return the position of the battle.
+// None means that the turn loop must play it.
+priv fn play_scenario_duel(
+    g: Game, mut pair: ScenarioPair, mut state: DuelState, starts: [ScenarioStart; 2], shields: [i64; 2],
+    stages: [i64; 2], first: u64, baits: bool, farm: bool,
+) -> Option<u64> {
+    let keys = [
+        scenario_key(starts[0], shields[0], farm && first == 0, stages[0]),
+        scenario_key(starts[1], shields[1], farm && first == 1, stages[1]),
+    ]
+    let bucket = scenario_bucket(keys)
+    let at = pair.buckets[bucket]
+    while at is .Some(n) {
+        let b = pair.battles[n]
+        if b.keys == keys && b.baits == baits && (b.first == first || !b.ordered) { return .Some(n) }
+        at = b.next
+    }
+    let left = scenario_order(g, mut pair.members[0], mut pair.left, starts[0].attack, stages[0]) ?? return .None
+    let right = scenario_order(g, mut pair.members[1], mut pair.right, starts[1].attack, stages[1]) ?? return .None
+    let bait: i64 = if baits { 1 } else { 0 }
+    start_scenario_side(mut pair.left, pair.members[0].orders[left].active, starts[0], shields[0], bait)
+    start_scenario_side(mut pair.right, pair.members[1].orders[right].active, starts[1], shields[1], bait)
+    pair.left.can_choose = !farm || first == 1
+    pair.right.can_choose = !farm || first == 0
+    state.priority = pair.uneven
+    state.record = false
+    state.exact = true
+    state.rng = .Some(Mulberry32.new(0))
+    let unused: Vec<Action> = []
+    if first == 0 { run_duel(mut pair.left, mut pair.right, mut state, mut unused) }
+    else { run_duel(mut pair.right, mut pair.left, mut state, mut unused) }
+    if state.abandoned { return .None }
+    let x = pair.left
+    let y = pair.right
+    let acted = if first == 0 { state.acted } else { [state.acted[1], state.acted[0]] }
+    let end = ScenarioEnd {
+        scores: [hp_rating(x.hp, x.max_hp, y.hp, y.max_hp), hp_rating(y.hp, y.max_hp, x.hp, x.max_hp)],
+        draws: if state.rng is .Some(rng) { rng.draws } else { 0 },
+        turn: state.turn, acted, defenses: [x.defense, y.defense],
+        turns_to_ko: [played_turns_to_ko(x), played_turns_to_ko(y)],
+    }
+    if pair.battles.len() == SCENARIO_BATTLES {
+        pair.battles.clear()
+        pair.buckets = [.None; 64]
+    }
+    let n = pair.battles.len()
+    pair.battles.push(ScenarioBattle { keys, first, baits, ordered: state.ordered, end, next: pair.buckets[bucket] })
+    pair.buckets[bucket] = .Some(n)
+    .Some(n)
+}
+
+// The position of the run with these starts. None means that the turn loop must play it.
+priv fn play_scenario_run(
+    g: Game, mut pair: ScenarioPair, mut state: DuelState, starts: [ScenarioStart; 2], shields: [i64; 2],
+    first: u64, baits: bool, farm: bool,
+) -> Option<u64> {
+    let keys = [scenario_key(starts[0], shields[0], farm, 0), scenario_key(starts[1], shields[1], farm, 0)]
+    for n in 0..pair.runs.len() {
+        let r = pair.runs[n]
+        if r.keys == keys && r.first == first && r.baits == baits { return .Some(n) }
+    }
+    let second = 1 - first
+    let run = ScenarioRun { keys, first, baits, end: ScenarioEnd { defenses: [starts[0].defense, starts[1].defense] },
+        tally: scenario_tally([shields[first], shields[second]]) }
+    for i in 0..=shields[first] {
+        for j in 0..=shields[second] {
+            // The reset of slot 0 reads the defense stage that slot 1 had at the end of the previous battle.
+            let stages = [starts[1].defense, starts[0].defense]
+            stages[first] = run.end.defenses[second]
+            let now = [i, i]
+            now[second] = j
+            let n = play_scenario_duel(g, mut pair, mut state, starts, now, stages, first, baits, farm) ?? return .None
+            let end = pair.battles[n].end.clone()
+            count_score(mut run.tally, i, j, end.scores[first])
+            end.draws += run.end.draws
+            for k in 0..2u64 { if end.turns_to_ko[k].is_none() { end.turns_to_ko[k] = run.end.turns_to_ko[k] } }
+            run.end = move end
+        }
+    }
+    if pair.runs.len() == SCENARIO_BATTLES { pair.runs.clear() }
+    pair.runs.push(move run)
+    .Some(pair.runs.len() - 1)
+}
+
+// Set the side to its state after the reset that ends a scenario.
+priv fn finish_scenario_side(mut s: Side, m: ScenarioMember, order: u64, end: ScenarioEnd, k: u64) {
+    s.active = m.orders[order].active.clone()
+    for i in 0..s.fighter.count { s.meters[i + 1] = m.meters[i] }
+    s.turn = end.turn
+    s.has_acted = end.acted[k]
+    s.charged_moves_only = false
+    s.fainted_by_charged = false
+    s.queued_fast_moves = 0
+    s.farm_energy = false
+    if end.turns_to_ko[k] is .Some(turns) { s.turns_to_ko = turns }
+    if m.original is .Some(species) {
+        s.start_form = .Some(species)
+        s.start_attack = clamp_stage(s.start_attack)
+        s.start_defense = clamp_stage(s.start_defense)
+    }
+}
+
+// Play all shield pairs. None means that the turn loop must play them. The
+// live sides then have no change.
+priv fn run_scenario_duels(g: Game, mut b: RealTimeBattle, at: [u64; 2], kind: ScenarioKind, poke: u64, opponent: u64) -> Option<TrainingScenario> {
+    let n = at[0]
+    let first = at[1]
+    let second = 1 - first
+    let .Some(own) = scenario_start_of(b.pk[poke]) else { return .None }
+    let .Some(other) = scenario_start_of(b.pk[opponent]) else { return .None }
+    if b.scenarios.planned != .Some(at) {
+        clear_duel_plans(mut b.scenarios.state.search)
+        b.scenarios.planned = .Some(at)
+    }
+    let starts = if first == 0 { [own, other] } else { [other, own] }
+    let shields = [b.pk[poke].shields, b.pk[poke].shields]
+    shields[second] = b.pk[opponent].shields
+    let index = play_scenario_run(g, mut b.scenarios.pairs[n], mut b.scenarios.state, starts, shields, first,
+        kind is .BothBait | .Farm, kind == .Farm) ?? return .None
+    let end = b.scenarios.pairs[n].runs[index].end
+    let stages = [other.defense, own.defense]
+    stages[0] = end.defenses[second]
+    let members = [first, second]
+    let slots = [poke, opponent]
+    let orders: [u64; 2] = [0, 0]
+    for k in 0..2u64 {
+        let attack = b.pk[slots[k]].attack
+        orders[k] = if members[k] == 0 {
+            scenario_order(g, mut b.scenarios.pairs[n].members[0], mut b.scenarios.pairs[n].left, attack, stages[k]) ?? return .None
+        } else {
+            scenario_order(g, mut b.scenarios.pairs[n].members[1], mut b.scenarios.pairs[n].right, attack, stages[k]) ?? return .None
+        }
+    }
+    for k in 0..2u64 { finish_scenario_side(mut b.pk[slots[k]], b.scenarios.pairs[n].members[members[k]], orders[k], end, members[k]) }
+    if b.battle.rng is .Some(rng) {
+        let next = rng
+        skip_draws(mut next, end.draws)
+        b.battle.rng = .Some(next)
+    }
+    .Some(finish_tally(b.scenarios.pairs[n].runs[index].tally, opponent, kind))
+}
