@@ -232,7 +232,7 @@ test "rows that change the winner come first" {
     }
 }
 
-// Play one battle of a run alone, from the prepared sides to the full state at the end.
+// Play one battle of a run alone in the turn loop, from the prepared sides to the full state at the end.
 priv fn replay(g: Game, battle: Battle, start: [Side], end: [Side]) -> bool fails { Invalid } {
     let b = battle.clone()
     let pk: Vec<Side> = [start[0].clone(), start[1].clone()]
@@ -241,13 +241,9 @@ priv fn replay(g: Game, battle: Battle, start: [Side], end: [Side]) -> bool fail
         pk[k].bait_shields = end[k].bait_shields
         pk[k].play = end[k].play
     }
-    b.simulate(g, mut pk)?
-    for k in 0..2u64 {
-        // Only a run clears the questions before a battle.
-        pk[k].asked = end[k].asked
-        if pk[k] != end[k] { return false }
-    }
-    true
+    let obs = NoObserver {}
+    b.simulate_observed(g, mut pk, mut obs)?
+    pk[0] == end[0] && pk[1] == end[1]
 }
 
 // Each battle calls prepare for both slots and then rate. The prepared and the
@@ -320,12 +316,63 @@ test "a run keeps the changes of a prepare with its own state" {
         let g = load("data/gamemaster.json")?
         let pair = best_pair(g, ["azumarill", "medicham"])?
         let calls: u64 = 0
-        assert replays_run(g, Battle.new(), pair, 0, { _, mut s =>
+        let given: Vec<Side> = []
+        assert replays_run(g, Battle.new(), pair, 0, { slot, mut s =>
+            // The only pair of this run gives the same side to each call.
+            if given.len() == slot { given.push(s.clone()) }
+            assert s == given[slot]
             calls += 1
             // Change the start values of one slot for some of the battles, and then the moves.
             if calls % 5 == 0 { s.start_energy = (calls % 40).to_i64() }
             if calls % 11 == 0 { s.fighter.fast = s.fighter.fast_pool[calls % s.fighter.fast_pool.len()] }
+            if calls % 13 == 0 { s.fighter.charged_pool.truncate(1) }
+            if calls % 7 == 0 { s.shields = 9 }
+            if calls % 17 == 0 { s.active = Active {} }
         })?
         assert calls > 2 * BAIT_MODES * BAIT_MODES
+    }
+}
+
+test "a side with a slot of its own starts against the prepared opponent" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let pair = best_pair(g, ["azumarill", "medicham"])?
+        // Slot 1 keeps its moves, but the reset reads slot 0. Each call changes slot 0.
+        pair[1].index = 1
+        pair[1].fighter.fast_pool.truncate(0)
+        let calls: i64 = 0
+        let pk: Vec<Side> = [pair[0].clone(), pair[1].clone()]
+        let found = alternates(g, Battle.new(), pair, 4000, { a, d => rating(a, d) }, { slot, mut s =>
+            if slot == 0 {
+                calls += 1
+                s.defense = calls / 3 % 5 - 2
+                pk[0] = s.clone()
+                return
+            }
+            let b = Battle.new()
+            b.slots[0] = .Some(0)
+            pk[1] = pair[1].clone()
+            let .Ok(_) = try reset_new_pokemon(g, mut b, mut pk, 1, 1) else { assert false; return }
+            assert s == pk[1]
+        })?
+        assert found.sides[0].rows.len() > 5 && found.sides[1].rows.len() == 1
+    }
+}
+
+test "a run can use the turn loop after a duel of the same pair" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        // Without a play, the plan of slot 0 needs more room than a duel has.
+        let pair = [side(fighter(g, "basculegion_male", 10000, 50.0, true)?, 1, 0), side(fighter(g, "wynaut", 10000, 50.0, true)?, 1, 0)]
+        let plays: [Option<Play>; 2] = [.Some(Play { shielded: 0, open: 1 }), .None]
+        for play in plays {
+            let b = Battle { sides: [pair[0].clone(), pair[1].clone()] }
+            b.sides[0].play = play
+            let obs = NoObserver {}
+            simulate_cached(g, mut b, mut obs, [false, false], PlayMode.ExactDuel)?
+            assert b.duels[0].state.abandoned == play.is_none()
+        }
+        pair[0].play = plays[0]
+        assert replays_run(g, Battle.new(), pair, 0, { _, mut _ => })?
     }
 }

@@ -34,11 +34,6 @@ priv fn copy_side(mut dest: Side, source: Side) {
     dest = Side { fighter: move dest.fighter, active: source.active.clone(), ..source }
 }
 
-// Both sides must have the same fighter and active moves.
-priv fn copy_state(mut dest: Side, source: Side) {
-    dest = Side { fighter: move dest.fighter, active: move dest.active, ..source }
-}
-
 priv fn sync_shared_side(mut b: Battle) {
     let copy = std.mem.replace(mut b.sides[0], vacant_side())
     copy_side(mut copy, b.sides[1])

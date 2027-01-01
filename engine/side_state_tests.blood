@@ -1,0 +1,95 @@
+namespace pvpoke
+
+// The names of the fields between the first line of a struct and its end.
+priv fn field_names(source: str, first: str) -> Vec<str> {
+    let names: Vec<str> = []
+    let inside = false
+    for line in std.text.split(source, "\n") {
+        if line.starts_with(first) { inside = true; continue }
+        if !inside { continue }
+        if line.starts_with("}") { break }
+        let text = std.text.trim(line)
+        if text.starts_with("//") { continue }
+        let parts = std.text.split(text, ":")
+        names.push(std.text.replace(parts[0], "pub ", ""))
+    }
+    move names
+}
+
+test "the compact comparison and copy of a side have all its fields" {
+    provide { std.sys.Host } {
+        let code = std.sys.Fs.read_text("engine/side_state.blood")?
+        let sides = field_names(std.sys.Fs.read_text("engine/battle.blood")?, "pub struct Side {")
+        let fighters = field_names(std.sys.Fs.read_text("engine/moves.blood")?, "pub struct Fighter {")
+        let stats = field_names(std.sys.Fs.read_text("engine/stats.blood")?, "pub struct Stats {")
+        assert sides.len() > 30 && fighters.len() > 40 && stats.len() == 6
+        for name in sides {
+            if name == "fighter" { continue }
+            assert code.contains("dest.$name = source.$name")
+            // The start of a battle replaces the active moves.
+            assert code.contains(if name == "active" { "x.active.fastest" } else { "x.$name" })
+        }
+        for name in fighters { assert code.contains("x.$name") }
+        for name in stats { assert code.contains("x.stats.$name") }
+    }
+}
+
+priv fn change_side(mut s: Side, field: u64) -> bool {
+    match field {
+        0 => s.hp += 1, 1 => s.energy += 1, 2 => s.shields += 1, 3 => s.attack -= 1, 4 => s.defense -= 1,
+        5 => s.cooldown += 500, 6 => s.decision_damages[0] = 0, 7 => s.decision_damages[3] = 0, 8 => s.starting_hp += 1,
+        9 => s.start_form = .Some(0), 10 => s.start_energy += 1, 11 => s.starting_shields += 1, 12 => s.start_attack += 1,
+        13 => s.start_defense += 1, 14 => s.start_cooldown += 1, 15 => s.shields_used += 1, 16 => s.index += 1,
+        17 => s.priority += 1, 18 => s.farm_energy = true, 19 => s.optimize_move_timing = false, 20 => s.bait_shields = 2,
+        21 => s.play = .Some(Play { shielded: 0, open: 0 }), 22 => s.real_time = true, 23 => s.queued_fast_moves += 1,
+        24 => s.turn += 1, 25 => s.turns_to_ko += 0.5, 26 => s.charged_moves_only = true, 27 => s.has_acted = true,
+        28 => s.fainted_by_charged = true, 29 => s.meters[0] = 0.5, 30 => s.meters[3] = 0.5, 31 => s.asked = 0,
+        32 => s.active.fastest += 1, _ => return false,
+    }
+    true
+}
+
+priv fn change_fighter(mut p: Fighter, field: u64) -> bool {
+    match field {
+        0 => p.species += 1, 1 => p.original += 1, 2 => p.lookup_alias.push("x"), 3 => p.special += 1, 4 => p.special_form -= 1,
+        5 => p.limit += 1, 6 => p.stats.level += 0.5, 7 => p.stats.ivs.atk -= 1, 8 => p.stats.ivs.def -= 1, 9 => p.stats.ivs.hp -= 1,
+        10 => p.stats.cp += 1, 11 => p.stats.atk += 0.1, 12 => p.stats.def += 0.1, 13 => p.stats.hp += 1, 14 => p.fast += 1,
+        15 => p.fast_selected = !p.fast_selected, 16 => p.charged[0] += 1, 17 => p.charged[2] += 1, 18 => p.count -= 1,
+        19 => p.slot_positions[2] += 1, 20 => p.slot_len += 1, 21 => p.fast_pool[0] += 1, 22 => p.charged_pool.truncate(1),
+        23 => p.extra_pool.push(0), 24 => p.form_moves.push(0), 25 => p.forms.push(0), 26 => p.form_source = .Some(0),
+        27 => p.custom_moves.push(0), 28 => p.initial_pool_sizes[1] += 1, 29 => p.marked.push(0), 30 => p.name.push("x"),
+        31 => p.shadow_type = .Purified, 32 => p.shadow_eligible = !p.shadow_eligible, 33 => p.cap += 1.0,
+        34 => p.base_level_cap += 1.0, 35 => p.base_level_floor += 1.0, 36 => p.auto_level = !p.auto_level,
+        37 => p.custom = !p.custom, 38 => p.mega_level += 1, 39 => p.weight += 1.0, 40 => p.overall += 1.0,
+        41 => p.start_hp = .Some(1), 42 => p.start_energy += 1, 43 => p.start_cooldown += 1, 44 => p.start_stat_buffs[0] += 1,
+        45 => p.start_stat_buffs[1] += 1, 46 => p.bait_shields += 1, 47 => p.optimize_move_timing = false,
+        48 => p.play = .Some(Play { shielded: 0, open: 0 }), 49 => p.pre_auto_best = .Some(9), 50 => p.pre_auto_fastest = .Some(9),
+        _ => return false,
+    }
+    true
+}
+
+test "the compact comparison sees a change of each field" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let original = side(fighter(g, "medicham", 1500, 50.0, true)?, 1, 0)
+        let changed = original.clone()
+        assert same_start(changed, original) && same_fighter(changed.fighter, original.fighter)
+        let fields: u64 = 0
+        while change_side(mut changed, fields) {
+            assert !same_start(changed, original)
+            copy_state(mut changed, original)
+            assert changed == original
+            fields += 1
+        }
+        assert fields == 33
+        fields = 0
+        while change_fighter(mut changed.fighter, fields) {
+            assert !same_fighter(changed.fighter, original.fighter)
+            copy_side(mut changed, original)
+            assert changed == original
+            fields += 1
+        }
+        assert fields == 51
+    }
+}

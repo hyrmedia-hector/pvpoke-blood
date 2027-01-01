@@ -53,7 +53,19 @@ priv fn compare_duel(g: Game, mut quick: Battle, mut full: Battle, a: Side, d: S
         let source = if b == 0 { a } else { d }
         copy_side(mut quick.sides[b], source)
         copy_side(mut full.sides[b], source)
+        // Record which questions can change the battle.
+        if mode == .ExactDuel {
+            quick.sides[b].asked = 0
+            full.sides[b].asked = 0
+        }
     }
+    quick.policy = match seed % 7 {
+        0 => .Some(Policy { shield_mode: .Always }),
+        1 => .Some(Policy { shield_mode: .Ko }),
+        2 => .Some(Policy {}),
+        _ => .None,
+    }
+    full.policy = quick.policy.clone()
     quick.rng = .Some(Mulberry32.new(seed))
     full.rng = quick.rng
     let failure = run_mode(g, mut full, .Loop)
@@ -62,6 +74,7 @@ priv fn compare_duel(g: Game, mut quick: Battle, mut full: Battle, a: Side, d: S
     // A private duel skips dropped decisions, and no rule reads the turns that they leave.
     if mode == .PrivateDuel { for i in 0..2u64 { quick.sides[i].turns_to_ko = full.sides[i].turns_to_ko } }
     check_same_battle(quick, full)
+    for i in 0..2u64 { assert quick.sides[i].asked == full.sides[i].asked }
     if mode == .Duel {
         assert quick.actions == full.actions && quick.queued == full.queued && quick.turn_actions == full.turn_actions
         assert quick.action_index == full.action_index
@@ -98,8 +111,8 @@ priv fn compare_duels(g: Game, cp: i64, step: u64, rounds: u64, mode: PlayMode) 
                 let pool = a.fighter.charged_pool.clone()
                 for k in 0..2u64 { a.fighter.charged[k] = pool[(i + round + k) % pool.len()] }
             }
-            vary_start(mut a, key, mode == .PrivateDuel)
-            vary_start(mut d, key * 3 + 43, mode == .PrivateDuel)
+            vary_start(mut a, key, mode != .Duel)
+            vary_start(mut d, key * 3 + 43, mode != .Duel)
             if compare_duel(g, mut quick, mut full, a, d, i + round * 777, mode) { played += 1 }
             total += 1
         }
@@ -122,5 +135,15 @@ test "a duel gives the same battle as the turn loop from any stat stages" {
         let g = load("data/gamemaster.json")?
         let counts = compare_duels(g, 1500, 5, 6, .PrivateDuel)
         assert counts[1] > 2000 && counts[0] * 10 > counts[1] * 7
+    }
+}
+
+test "a duel asks the same questions as the turn loop" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        for cp in [500i64, 1500, 10000] {
+            let counts = compare_duels(g, cp, 7, 8, .ExactDuel)
+            assert counts[1] > 1900 && counts[0] * 10 > counts[1] * 7
+        }
     }
 }

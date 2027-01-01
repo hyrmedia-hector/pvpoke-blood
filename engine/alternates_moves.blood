@@ -70,44 +70,48 @@ priv fn count_sets(g: Game, p: Fighter) -> u64 {
     fast.len() * pairs + if listed { 0 } else { 1 }
 }
 
-// The moves keep their marks, as they do when the caller selects another moveset.
-priv fn with_set(p: Side, m: Moveset) -> Side {
-    let s = p.clone()
-    let slots = ChargedSlots.of(m.charged)
-    if s.fighter.charged_slot(2) is .Some(extra) { slots.set(2, .Some(extra)) }
-    s.fighter.fast = m.fast
-    s.fighter.fast_selected = true
-    set_charged_slots(mut s.fighter, slots)
-    s.active = Active {}
-    s.play = .None
-    move s
-}
-
 // The sides of one slot, one for each of its movesets.
 priv struct SetSides {
-    sides: Vec<Side> = [],
+    // The side with its selected moves, and a copy that gets the other movesets.
+    own: Side,
+    other: Side,
+    sets: Vec<Moveset> = [],
     selected: u64 = 0,
 }
 
 priv fn set_sides(g: Game, p: Side, varies: bool) -> SetSides {
-    let out = SetSides {}
+    let out = SetSides { own: p.clone(), other: p.clone() }
     let own = selected_set(p.fighter)
-    let found = false
     if varies {
-        for m in movesets(g, p.fighter) {
-            if same_set(m, own) {
-                found = true
-                out.selected = out.sides.len()
-                out.sides.push(p.clone())
-            } else { out.sides.push(with_set(p, m)) }
+        out.sets = movesets(g, p.fighter)
+        for i in 0..out.sets.len() {
+            if same_set(out.sets[i], own) {
+                out.selected = i
+                out.sets[i] = move own
+                return move out
+            }
         }
     }
-    if !found {
-        out.selected = out.sides.len()
-        out.sides.push(p.clone())
-    }
+    out.selected = out.sets.len()
+    out.sets.push(move own)
     move out
 }
+
+// The moves keep their marks, as they do when the caller selects another moveset.
+priv fn select_set(mut b: SetSides, i: u64) {
+    if i == b.selected { return }
+    let slots = ChargedSlots.of(b.sets[i].charged)
+    if b.own.fighter.charged_slot(2) is .Some(extra) { slots.set(2, .Some(extra)) }
+    b.other.fighter.fast = b.sets[i].fast
+    b.other.fighter.fast_selected = true
+    b.other.fighter.slot_positions = b.own.fighter.slot_positions
+    set_charged_slots(mut b.other.fighter, slots)
+    b.other.active = Active {}
+    b.other.play = .None
+}
+
+// Select a moveset before you read its side.
+priv fn set_side(b: SetSides, i: u64) -> view Side { if i == b.selected { b.own } else { b.other } }
 
 // Against no shields, only the second move of a play counts.
 priv fn effective_play(play: Option<Play>, shields: i64) -> Option<Play> {
@@ -118,19 +122,20 @@ priv fn effective_play(play: Option<Play>, shields: i64) -> Option<Play> {
 // The choice of the battle logic, then with two or more charged moves each one
 // while the shields are up with each one after that.
 priv fn side_plays(p: Fighter, shields: i64) -> Vec<Option<Play>> {
-    let slots: Vec<u64> = []
-    let seen: Vec<u64> = []
+    let slots = [0u64, 0, 0]
+    let count = 0u64
     for slot in 0..p.slot_count() {
         let .Some(m) = p.charged_slot(slot) else { continue }
         // The extra move counts even when it is also a normal one.
-        if slot < 2 && seen.contains(m) { continue }
-        seen.push(m)
-        slots.push(slot)
+        if slot == 1 && p.charged_slot(0) == .Some(m) { continue }
+        slots[count] = slot
+        count += 1
     }
-    let plays: Vec<Option<Play>> = [.None]
-    if slots.len() < 2 { return move plays }
-    for open in slots {
-        for shielded in slots {
+    let plays = Vec.with_capacity<Option<Play>>(1 + count * count)
+    plays.push(.None)
+    if count < 2 { return move plays }
+    for open in slots[0..count] {
+        for shielded in slots[0..count] {
             if shields > 0 || shielded == open { plays.push(.Some(Play { shielded, open })) }
         }
     }

@@ -19,7 +19,7 @@ priv fn current_damage(a: Duelist) -> bool {
 priv fn act_in_duel(mut a: Duelist, mut d: Duelist, mut k: DuelState, actor: u64, mut actions: Vec<Action>) {
     k.acted[actor] = true
     // Nothing reads a dropped action, and its decision can change only old damage values.
-    if k.drains && !k.record && current_damage(a) && current_damage(d) {
+    if k.drains && !k.exact && current_damage(a) && current_damage(d) {
         a.ready = k.turn + 1
         return
     }
@@ -94,6 +94,16 @@ priv fn refresh_duel_hits(mut a: Duelist, mut d: Duelist, mut abandoned: bool) {
     d.hits = duel_hits(mut d, d.attack, a.defense, mut abandoned)
 }
 
+// See shield_policy.
+@inline(always)
+priv fn uses_shield(mut a: Duelist, d: Duelist, slot: u64, hit: i64, policy: ShieldPolicy, mut abandoned: bool) -> bool {
+    match policy {
+        .Ai => duel_shields(mut a, d, slot, mut abandoned),
+        .Always => true,
+        .Ko => hit >= d.hp,
+    }
+}
+
 priv fn land_charged_move(mut a: Duelist, mut d: Duelist, mut k: DuelState, mut actions: Vec<Action>) {
     if a.charge == 0 { return }
     let chosen = a.charge.to_u64() - 1
@@ -110,7 +120,7 @@ priv fn land_charged_move(mut a: Duelist, mut d: Duelist, mut k: DuelState, mut 
     a.charged_damage[slot] = hit
     a.energy -= a.moves[slot].cost
     if k.priority && k.charges > 0 && !k.shielded { k.time += MINIGAME_MS }
-    if d.shields > 0 && duel_shields(mut a, d, slot, mut k.abandoned) {
+    if d.shields > 0 && uses_shield(mut a, d, slot, hit, k.shields, mut k.abandoned) {
         d.shields -= 1
         k.shielded = true
         if k.charges == 0 { k.time += MINIGAME_MS }

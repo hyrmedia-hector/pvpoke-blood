@@ -136,11 +136,14 @@ pub fn Battle.done(b: Battle) -> bool {
 }
 
 pub fn Battle.winner(b: Battle) -> Option<u64> {
-    if !b.done() { return .None }
-    let a = rating(b.sides[0], b.sides[1])
-    let d = rating(b.sides[1], b.sides[0])
-    if a == d { return .None }
-    if a > d { .Some(0) } else { .Some(1) }
+    if b.done() { better_side(b.sides[0], b.sides[1]) } else { .None }
+}
+
+priv fn better_side(a: Side, d: Side) -> Option<u64> {
+    let own = rating(a, d)
+    let other = rating(d, a)
+    if own == other { return .None }
+    if own > other { .Some(0) } else { .Some(1) }
 }
 
 pub fn rating(a: Side, d: Side) -> i64 {
