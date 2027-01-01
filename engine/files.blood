@@ -94,6 +94,8 @@ impl std.Json for Entry {
 }
 
 pub fn rankings(text: [u8]) -> Vec<Entry> fails { JsonError } {
+    let quick: Option<Vec<Entry>> = try quick_rankings(text)
+    if move quick is .Some(entries) { return move entries }
     read_json<Vec<Entry>>(text, "Vec:RankingEntry")?
 }
 

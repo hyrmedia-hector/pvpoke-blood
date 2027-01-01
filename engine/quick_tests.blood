@@ -1,0 +1,240 @@
+namespace pvpoke
+
+// The quick readers can refuse any input. An input that they accept must give
+// the same value as the full readers, in every field and in the same order.
+
+priv fn bits(values: [f64]) -> str {
+    let out = ""
+    for v in values { out.push("${v.to_bits()} ") }
+    move out
+}
+
+priv fn texts(values: [str]) -> str {
+    let out = ""
+    for v in values { out.push("${rust_quoted(v)} ") }
+    move out
+}
+
+priv fn maybe_bits(value: Option<f64>) -> str { if value is .Some(v) { bits([v]) } else { "none" } }
+
+priv fn maybe_text(value: Option<str>) -> str { if value is .Some(v) { rust_quoted(v) } else { "none" } }
+
+priv fn form_text(f: FormChange) -> str {
+    let trigger = 0u64
+    let triggers: [Trigger; 8] = [.BattleStart, .Hp, .ActivateShield, .ActivateCharged, .ChargedMove, .ChargedMoveDamage, .None, .Other]
+    for i in 0..8u64 { if triggers[i] == f.trigger { trigger = i } }
+    let out = "${std.json.encode(f.change_type)} $trigger ${f.effect.is_some()} ${f.effect == .Some(.Protect)}"
+    out.push("|${maybe_text(f.move_id)}|${texts(f.move_ids)}|${maybe_text(f.alternative_form_id)}|${maybe_text(f.default_form_id)}")
+    out.push("|${f.reset_on_switch}|${maybe_bits(f.amount)}|${f.animation_time}")
+    move out
+}
+
+priv fn species_text(s: Species) -> str {
+    let out = "${texts([s.id.clone(), s.name.clone(), s.cost.clone()])}|${s.dex_value}|${maybe_text(s.alias_id)}|${maybe_text(s.original_form_id)}"
+    out.push("|${bits([s.base.atk, s.base.def, s.base.hp])}|${texts(s.types)}|${s.type_ids[0]} ${s.type_ids[1]}|${bits(s.type_eff)}")
+    out.push("|${texts(s.fast)}|${texts(s.charged)}|${texts(s.extra)}|${texts(s.legacy)}|${texts(s.elite)}")
+    out.push("|${texts(s.tags)}|${texts(s.nicknames)}")
+    for i in 0..s.defaults.len() { out.push("|${texts([s.defaults.keys_view()[i].clone()])}${bits(s.defaults.values_view()[i])}") }
+    out.push("|${s.level25}|${s.level25_cp}|${maybe_bits(s.level_cap)}|${maybe_bits(s.level_floor)}|${bits([s.floor])}")
+    out.push("|${s.third_move_cost}|${s.distance}|${s.released}|${s.has_family}|${s.native_stat_buffs}")
+    out.push("|${texts([s.family.id.clone(), s.family.parent.clone()])}|${texts(s.family.evolutions)}|${s.family.has_parent}")
+    if s.form_change is .Some(f) { out.push("|${form_text(f)}") }
+    move out
+}
+
+priv fn entry_text(m: MoveData) -> str {
+    let out = "${texts([m.id.clone(), m.name.clone(), m.element.clone()])}|${maybe_text(m.abbreviation)}|${maybe_text(m.archetype)}"
+    out.push("|${std.json.encode(m.category)}|${std.json.encode(m.damage_method)}|${m.power}|${m.energy}|${m.gain}|${m.cooldown}|${m.turns}")
+    if m.buffs is .Some(b) {
+        out.push("|${b.buffs[0]} ${b.buffs[1]} ${b.buffs_self[0]} ${b.buffs_self[1]} ${b.buffs_opponent[0]} ${b.buffs_opponent[1]}")
+        out.push("|${std.json.encode(b.target)}|${bits([b.apply_chance])}")
+    }
+    out.push("|${m.mega}|${m.unlisted}|${texts(m.tags)}")
+    move out
+}
+
+// Both paths make the templates from the entries, with the same function.
+priv fn template_text(m: Move) -> str {
+    let p = m.usage_power
+    let out = "${texts([m.id.clone(), m.name.clone(), m.element.clone(), m.abbreviation.clone(), m.category.clone(), m.method.clone(), m.target.clone(), m.chance.clone()])}|${m.type_id}"
+    out.push("|${maybe_text(m.archetype)}|${m.power}|${m.energy}|${m.gain}|${m.cooldown}|${m.turns}|${m.buffs}|${m.user}|${m.opponent}")
+    out.push("|${bits([m.apply_chance, p.cost4, p.gain4])}|${p.energy}|${p.gain}|${p.cooldown}|${m.charged}|${m.legacy}|${m.mega}|${m.unlisted}")
+    out.push("|${m.self_debuffing}|${m.self_buffing}|${m.self_attack_debuffing}|${m.self_defense_debuffing}|${m.instant}|${m.ignores_faint}|${texts(m.tags)}")
+    move out
+}
+
+priv fn filters_text(filters: [Filter]) -> str {
+    let out = ""
+    for f in filters { out.push("${texts([f.kind.clone(), f.values.clone()])}|${texts(f.strings)}|${bits(f.numbers)}|${f.leagues}|${f.shadows};") }
+    move out
+}
+
+priv fn cup_text(c: Cup) -> str {
+    let out = "${texts([c.alias.clone(), c.name.clone(), c.tiers.clone(), c.restricted.clone(), c.picks.clone(), c.slots.clone(), c.rules.clone()])}|${filters_text(c.include)}|${filters_text(c.exclude)}"
+    out.push("|${bits([c.cap])}|${maybe_bits(c.level_cap)}|${c.exclude_low_pokemon}|${c.filter_targets}|${c.low}|${c.size}")
+    move out
+}
+
+priv fn index_text(index: Map<str, u64>) -> str {
+    let out = ""
+    for i in 0..index.len() { out.push("${texts([index.keys_view()[i].clone()])}${index.values_view()[i]} ") }
+    move out
+}
+
+priv fn game_text(g: Game) -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push("${index_text(g.species)}|${index_text(g.moves)}|${texts(g.data.banned)}|${g.rules == .PvPoke}")
+    out.push("${g.data.settings.max_buff_stages} ${bits([g.data.settings.buff_divisor])}")
+    for s in g.data.pokemon { out.push(species_text(s)) }
+    for m in g.entries { out.push(entry_text(m)) }
+    for m in g.data.moves { out.push(template_text(m)) }
+    for c in g.data.cups { out.push(cup_text(c)) }
+    for s in g.data.scenarios { out.push("${texts([s.slug.clone()])}|${s.shields}|${s.energy}") }
+    for f in g.data.formats { out.push("${texts([f.title.clone(), f.cup.clone(), f.meta.clone()])}|${f.cp}") }
+    move out
+}
+
+// Return whether the quick reader accepts the text.
+priv fn same_game(text: str) -> bool {
+    let quick = quick_game(text, .PvPoke) ?? return false
+    let full = full_parse(text, .PvPoke) ?? { assert false; return true }
+    let a = game_text(quick)
+    let b = game_text(full)
+    assert a.len() == b.len()
+    for i in 0..a.len() { assert a[i] == b[i] }
+    true
+}
+
+priv fn usage_text(moves: [MoveId]) -> str {
+    let out = ""
+    for m in moves { out.push("${texts([m.id.clone()])}${maybe_bits(m.uses)} ") }
+    move out
+}
+
+priv fn rankings_text(entries: [Entry]) -> str {
+    let out = ""
+    for e in entries {
+        out.push("${texts([e.id.clone(), e.name.clone()])}|${bits([e.score])}|${bits(e.scores)}|${texts(e.moveset)}")
+        out.push("|${usage_text(e.moves.fast)}|${usage_text(e.moves.charged)}|${usage_text(e.moves.extra)}")
+    }
+    move out
+}
+
+priv fn same_rankings(text: str) -> bool {
+    let quick = quick_rankings(text) ?? return false
+    let full = read_json<Vec<Entry>>(text, "Vec:RankingEntry") ?? { assert false; return true }
+    assert rankings_text(quick) == rankings_text(full)
+    true
+}
+
+priv const SAMPLE_MASTER: str = r#"{"id":"x","list":[1,-2.5,null,{"a":"\u00e9\"","b":[true,false]}],
+ "settings":{"partySize":3,"maxBuffStages":4,"buffDivisor":4.5},
+ "rankingScenarios":[{"slug":"leads","shields":[1,1],"energy":[0,-4],"x":0}],
+ "greatLeagueIneligible":["a","b"],"formats":[{"title":"É","cup":"all","cp":1500,"meta":"m","x":[]}],
+ "cups":[{"name":"all","rankingAlias":"main","levelCap":40.5,"excludeLowPokemon":1,"filterTargets":0.0,"includeLowStatProduct":true,
+  "include":[{"filterType":"dex","values":["1",2, " 3 ","x"],"leagues":[1500],"includeShadows":true}],
+  "exclude":[{"filterType":"tag","values":["mega",1.5]},{"filterType":"future"}],"partySize":6,
+  "tierRules":{"max":3, "tiers":[{"points":1}]},"restrictedPokemon":["p", "q"],"restrictedPicks":1,"slots":[{"a":null}],"teamRules":null},
+  {"partySize":null,"levelCap":0}],
+ "pokemon":[{"dex":9,"speciesId":"b","speciesName":"B","aliasId":"a","originalFormId":"o","baseStats":{"atk":1.25,"def":2,"hp":3},
+  "types":["fire","flying"],"fastMoves":["F"],"chargedMoves":["C"],"extraChargedMoves":["F","C"],"legacyMoves":["F"],"eliteMoves":["C"],
+  "tags":["mega"],"nicknames":["n"],"defaultIVs":{"cp500":[5,15,15,14],"cp1500":[20.5,2.9,3.8,0.1]},"level25CP":1000,"levelCap":45,
+  "levelFloor":8,"buddyDistance":3,"thirdMoveCost":50000,"released":true,"family":{"id":"f","parent":"","evolutions":["c"],"x":1},
+  "formChange":{"type":"toggle","trigger":"hp","effect":"protect","moveId":"ANY","moveIDs":["F"],"alternativeFormId":"c","defaultFormId":"d",
+   "resetOnSwitch":true,"amount":0.5,"animationTime":-50},"nativeStatBuffs":[1,-2]},
+  {"speciesId":"a","speciesName":"A","types":["none","ice"],"thirdMoveCost":false,"released":0,"searchPriority":2}],
+ "moves":[{"moveId":"F","name":"f","type":"normal","abbreviation":"ff","archetype":"z","category":"fast","damageMethod":"percentMaxHP",
+  "power":3,"energy":0,"energyGain":8,"cooldown":500,"turns":1,"isMegaMove":1,"unlisted":false,"tags":["instant"]},
+  {"moveId":"C","type":"ghost","power":-90,"energy":35,"buffs":[-1,0],"buffsSelf":[0,1],"buffsOpponent":[1,0],"buffTarget":"both","buffApplyChance":".125"}]
+}
+"#
+
+priv const SAMPLE_RANKINGS: str = r#"[{"speciesId":"a","speciesName":"É","rating":5,"matchups":[{"opponent":"b","rating":-1}],"note":"\u00e9\n\"",
+ "moves":{"fastMoves":[{"moveId":"F","uses":12}],"chargedMoves":[{"moveId":"C","uses":null},{"moveId":"D","uses":1.5,"x":0}],"extraChargedMoves":[]},
+ "moveset":["F","C"],"score":95.3,"scores":[95, 1.25]},{"speciesId":"b"}]
+"#
+
+// Cut the sample at each byte, and change or insert three bytes there.
+priv fn change_bytes(sample: str, same: str -> bool) -> u64 {
+    let marks: [u8; 19] = b"\"\\,:[]{}0-.9 e\nnu\x01t"
+    let accepted = 0u64
+    let source = std.bytes.of_str(sample)
+    for i in 0..source.len() {
+        if same(source.view_of()[0..i].to_str() ?? "") { accepted += 1 }
+        for n in 0..6u64 {
+            let c = marks[(i * 3 + n / 2) % 19]
+            let changed = source.clone()
+            if n % 2 == 0 { changed[i] = c } else { changed.insert(i, c) ?? { assert false } }
+            if same(changed.to_str() ?? "") { accepted += 1 }
+        }
+    }
+    accepted
+}
+
+test "the quick reader gives the same bundled game master as the full reader" {
+    provide { std.sys.Host } {
+        assert same_game(std.sys.Fs.read_text("data/gamemaster.json")?)
+        assert same_rankings(std.sys.Fs.read_text("tests/battle-input.json")?)
+    }
+}
+
+// Each comparison of the whole file takes seconds in a test build, so each one has its own time limit.
+test "the quick reader skips a byte order mark and CRLF line breaks in the bundled game master" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("data/gamemaster.json")?
+        assert same_game("\u{feff}${text.replace("\n", "\r\n")}")
+    }
+}
+
+test "the quick reader reads the bundled game master without indentation" {
+    provide { std.sys.Host } {
+        assert same_game(std.sys.Fs.read_text("data/gamemaster.json")?.replace("    ", ""))
+    }
+}
+
+test "both readers agree on each field of a game master after any change" {
+    assert same_game(SAMPLE_MASTER)
+    let accepted = change_bytes(SAMPLE_MASTER) { text => same_game(text) }
+    assert accepted > 1000
+}
+
+test "both readers agree on each field of a ranking file after any change" {
+    assert same_rankings(SAMPLE_RANKINGS)
+    let accepted = change_bytes(SAMPLE_RANKINGS) { text => same_rankings(text) }
+    assert accepted > 100
+}
+
+// Every field that the readers keep or ignore can hold these values.
+test "both readers agree on a game master with an unusual value in any place" {
+    let values = [
+        "-0", "0", "-0.0", "0.5", "-1", "2147483647", "2147483648", "-2147483648", "-2147483649", "1e2", "1.50", "01", "1.",
+        "999999999999999", "9007199254740993", "0.1234567890123456", "1e999", "null", "true", "false", "\"\"", "\"a\"", "\"\\u0061\"",
+        "\"\\ud800\"", "\"\\x\"", "\"\x7f\"", "[]", "{}", "[1,2]", "[1,2,3,4]", "[\"a\",1]", "{\"a\":1,\"a\":2}", "[{\"x\":-0}]", "[1,]", "{,}",
+    ]
+    let accepted = 0u64
+    for at in 0..SAMPLE_MASTER.len() {
+        if std.bytes.of_str(SAMPLE_MASTER)[at] != ':' { continue }
+        // Put each value before the present one, which then has an unknown name.
+        for value in values {
+            if same_game("${SAMPLE_MASTER[0..at]}:$value,\"x\"${SAMPLE_MASTER[at..SAMPLE_MASTER.len()]}") { accepted += 1 }
+        }
+    }
+    assert accepted > 500
+}
+
+// Use the full reader for a value that is valid but not plain.
+test "the quick reader leaves unusual input to the full reader" {
+    for (from, to) in [
+        ("\"speciesId\":\"b\"", "\"speciesId\":\"\\u0062\""), ("\"dex\":9", "\"d\\u0065x\":9"),
+        ("\"dex\":9", "\"dex\":9,\"dex\":9"), ("\"levelCap\":45", "\"levelCap\":null"),
+        ("\"levelCap\":45", "\"levelCap\":4.5e1"), ("\"atk\":1.25", "\"atk\":-1.25"),
+        ("\"atk\":1.25", "\"atk\":1.2500000000000001"), ("\"type\":\"ghost\"", "\"type\":{\"ghost\":null}"),
+        ("{\"atk\":1.25,\"def\":2,\"hp\":3}", "[1.25,2,3]"), ("\"tiers\":[", "\"t\\u0069ers\":["),
+    ] {
+        assert SAMPLE_MASTER.contains(from)
+        let text = SAMPLE_MASTER.replace(from, to)
+        assert !same_game(text)
+        let _ = full_parse(text, .PvPoke) ?? { assert to.contains("dex\":9,"); continue }
+        let _ = parse(text)?
+    }
+}
