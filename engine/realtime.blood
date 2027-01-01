@@ -89,6 +89,7 @@ priv fn BattleClock.due(mut clock: BattleClock, until: i64) -> Option<TimerKind>
 pub struct RealTimeBattle {
     pub battle: Battle,
     scenario: Battle = Battle.new(),
+    scenarios: ScenarioDuels = ScenarioDuels {},
     pub pk: Vec<Side>,
     pub phase: Phase = .Neutral,
     pub result: Option<BattleResult> = .None,
@@ -133,11 +134,23 @@ pub fn RealTimeBattle.pending(b: RealTimeBattle) -> bool { !b.clock.timers.is_em
 // The list holds the state for all AI calls. The common battle step reads
 // and writes a pair, so copy the active pair at the boundary.
 priv fn read_active(mut b: RealTimeBattle) {
-    for k in 0..2u64 { let i = b.battle.slot(k); copy_side(mut b.battle.sides[k], b.pk[i]) }
+    for k in 0..2u64 { let i = b.battle.slot(k); sync_side(mut b.battle.sides[k], b.pk[i]) }
 }
 
 priv fn write_active(mut b: RealTimeBattle) {
-    for k in 0..2u64 { copy_side(mut b.pk[b.battle.slot(k)], b.battle.sides[k]) }
+    for k in 0..2u64 { sync_side(mut b.pk[b.battle.slot(k)], b.battle.sides[k]) }
+}
+
+// The start of a turn changes only these values.
+priv fn write_turn_start(mut b: RealTimeBattle) {
+    for k in 0..2u64 {
+        let i = b.battle.slot(k)
+        b.pk[i].turn = b.battle.sides[k].turn
+        b.pk[i].cooldown = b.battle.sides[k].cooldown
+        b.pk[i].charged_moves_only = b.battle.sides[k].charged_moves_only
+        b.pk[i].has_acted = b.battle.sides[k].has_acted
+        b.pk[i].queued_fast_moves = b.battle.sides[k].queued_fast_moves
+    }
 }
 
 priv fn evaluate_players<A: PlayerAi>(g: Game, mut b: RealTimeBattle, mut ai: A) fails { Invalid } {
@@ -303,11 +316,11 @@ priv fn reset_member_moves(g: Game, mut b: RealTimeBattle, i: u64) {
 // An AI can change its move selections while the clock advances.
 priv fn realtime_attack(g: Game, mut b: RealTimeBattle, attacker: u64, defender: u64, index: u64, shield: bool) fails { Invalid } {
     let actor = b.pk[attacker].index
-    copy_side(mut b.battle.sides[actor], b.pk[attacker])
-    copy_side(mut b.battle.sides[1 - actor], b.pk[defender])
+    sync_side(mut b.battle.sides[actor], b.pk[attacker])
+    sync_side(mut b.battle.sides[1 - actor], b.pk[defender])
     defer {
-        copy_side(mut b.pk[attacker], b.battle.sides[actor])
-        copy_side(mut b.pk[defender], b.battle.sides[1 - actor])
+        sync_side(mut b.pk[attacker], b.battle.sides[actor])
+        sync_side(mut b.pk[defender], b.battle.sides[1 - actor])
     }
     use_move_index(g, mut b.battle, actor, index, .Some(shield))?
 }

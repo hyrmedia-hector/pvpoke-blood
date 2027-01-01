@@ -231,7 +231,7 @@ priv fn play_rank_duel(mut r: RankDuel, shape: RankShape, i: u64, t: u64, sc: Sc
     start_ranked(mut r.duel.left, a, sc.shields[0], energy[0], left)
     start_ranked(mut r.duel.right, d, sc.shields[1], energy[1], right)
     let unused: Vec<Action> = []
-    run_duel(mut r.duel, mut unused)
+    run_duel(mut r.duel.left, mut r.duel.right, mut r.duel.state, mut unused)
     !r.duel.state.abandoned
 }
 

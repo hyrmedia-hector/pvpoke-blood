@@ -1,0 +1,135 @@
+namespace pvpoke
+
+// The form changes of a duel. Each form of a side has its own profile. The
+// turn loop plays a side with any other form change. These forms keep the
+// stats and the types, so the damage of the opponent stays the same.
+
+@derive(Copy, std.Eq)
+priv enum DuelTrigger {
+    None,
+    // The first charged move without a shield does one damage and breaks the disguise.
+    Disguise,
+    // Each charged move of this side changes its form.
+    Charged,
+}
+
+priv struct DuelForm {
+    fighter: Fighter,
+    profile: DuelProfile,
+    trigger: DuelTrigger = .None,
+    next: u64 = 0,
+    native: [i64; 2] = [0, 0],
+}
+
+// None means that a duel cannot play this form change. The text is the next form.
+priv fn duel_trigger(g: Game, p: Fighter) -> Option<(DuelTrigger, str)> {
+    let .Some(fc) = current_form_change(g, p) else { return .Some((DuelTrigger.None, "")) }
+    let target = if fc.alternative_form_id is .Some(id) { id.clone() } else { "" }
+    let trigger = match fc.trigger {
+        .ChargedMoveDamage if fc.effect == .Some(.Protect) => DuelTrigger.Disguise,
+        .ChargedMove => DuelTrigger.Charged,
+        .None => return .Some((DuelTrigger.None, "")),
+        _ => return .None,
+    }
+    if trigger == .Charged {
+        for i in 0..p.count { if !names_move(fc, g.data.moves[p.charged[i]].id) { return .None } }
+    }
+    if target == "variable" || target == g.data.pokemon[p.species].id { return .None }
+    .Some((trigger, move target))
+}
+
+priv fn same_body(g: Game, x: Fighter, y: Fighter) -> bool {
+    let a = g.data.pokemon[x.species]
+    let d = g.data.pokemon[y.species]
+    x.stats.atk == y.stats.atk && x.stats.def == y.stats.def && x.stats.hp == y.stats.hp && x.count == y.count &&
+        x.fast == y.fast && a.type_eff == d.type_eff && a.types == d.types
+}
+
+priv fn duel_form(g: Game, mut s: Side, mut out: Vec<DuelForm>) -> Option<str> {
+    let change = duel_trigger(g, s.fighter) ?? return .None
+    let trigger = change.0
+    reset_neutral(g, mut s)
+    let profile = DuelProfile {}
+    if !fill_duel_profile(g, s, mut profile) { return .None }
+    let native = buff_pair(g.data.pokemon[s.fighter.species].native_stat_buffs)
+    out.push(DuelForm { fighter: s.fighter.clone(), profile: move profile, trigger, native })
+    .Some(move change.1)
+}
+
+// Follow the form changes of a side from its state after a reset. None means
+// that only the turn loop can play this side.
+priv fn duel_forms(g: Game, start: Side) -> Option<Vec<DuelForm>> {
+    let forms: Vec<DuelForm> = []
+    let s = start.clone()
+    loop {
+        let id = duel_form(g, mut s, mut forms) ?? return .None
+        let last = forms.len() - 1
+        if !same_body(g, forms[0].fighter, forms[last].fighter) { return .None }
+        if forms[last].trigger == .None { return .Some(move forms) }
+        if (try apply_form(g, mut s, id)).is_err() { return .None }
+        for n in 0..=last {
+            if forms[n].fighter.species == s.fighter.species {
+                forms[last].next = n
+                return if forms[n].fighter == s.fighter { .Some(move forms) } else { .None }
+            }
+        }
+        forms[last].next = forms.len()
+        if forms.len() == 4 { return .None }
+    }
+}
+
+// A duelist without forms keeps its profile for all turns.
+priv fn set_duel_forms(mut k: Duelist, forms: Vec<DuelForm>, d: DuelProfile) {
+    k.trigger = forms[0].trigger
+    if k.trigger == .None { return }
+    k.forms = forms.clone()
+    k.weakness = d.weakness
+}
+
+priv fn load_duel_form(mut k: Duelist, n: u64) {
+    k.form = n
+    k.trigger = k.forms[n].trigger
+    let p = k.forms[n].profile
+    for i in 0..p.count { k.moves[i] = p.moves[i].clone() }
+    k.boosting = p.boosting
+    k.stacks = p.stacks
+    for i in 0..p.count + 1 {
+        k.strikes[i] = DuelStrike { base: p.bases[i], eff: k.weakness[p.types[i]], mega: p.megas[i] }
+    }
+    k.filled = [0, 0]
+}
+
+// See apply_form and reset_for_opponent.
+@inline(never)
+priv fn change_duel_form(mut a: Duelist, mut d: Duelist, mut abandoned: bool) {
+    let next = a.forms[a.form].next
+    let native = a.forms[next].native
+    load_duel_form(mut a, next)
+    a.attack = clamp_stage(a.attack + native[0])
+    a.defense = clamp_stage(a.defense + native[1])
+    refresh_duel_hits(mut a, mut d, mut abandoned)
+    a.fast_damage = a.hits[0]
+    a.charged_damage = [0; 3]
+    for i in 0..a.count {
+        a.charged_damage[i] = a.hits[i + 1]
+        a.meters[i] = a.moves[i].meter
+    }
+    order_duel_moves(mut a)
+}
+
+// See decide_action. Without shields, the first rule after a sure knockout
+// breaks the disguise of the opponent.
+priv fn decide_against_disguise(a: Duelist, d: Duelist, mut stack: Vec<SurvivalState>) -> i64 {
+    if a.energy < a.cheapest || !a.can_choose { return 0 }
+    let life = duel_life(a, d, mut stack)
+    if life.limited && (life.turns < a.turns || (life.turns == a.turns && (d.faster || a.hp <= d.fast_damage))) {
+        if duel_play(a, d) is .Some(slot) { return slot.to_i64() + 1 }
+        return duel_strongest(a)
+    }
+    for i in 0..std.num.min(a.count, 2) {
+        let slot = a.order[i]
+        if d.hp <= a.fast_damage || a.moves[slot].debuff || a.energy < a.moves[slot].cost || d.hp > a.hits[slot + 1] { continue }
+        if i == 0 || a.bait == 0 { return slot.to_i64() + 1 }
+    }
+    a.fastest.to_i64() + 1
+}

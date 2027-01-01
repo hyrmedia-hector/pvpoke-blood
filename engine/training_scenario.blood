@@ -68,6 +68,38 @@ priv fn restore_scenario_flags(g: Game, mut p: Side, saved: Side) {
     }
 }
 
+// The weighted ratings of the shield pairs.
+priv struct ScenarioTally {
+    matchups: Vec<i64>,
+    sum: i64 = 0,
+    total: i64 = 0,
+    min_shields: i64 = 3,
+}
+
+priv fn scenario_tally(shields: [i64; 2]) -> ScenarioTally {
+    ScenarioTally { matchups: Vec.with_capacity(((shields[0] + 1) * (shields[1] + 1)).to_u64()) }
+}
+
+priv fn count_score(mut t: ScenarioTally, i: i64, j: i64, score: i64) {
+    let weight = (if i == 2 { 1 } else { 4 }) * (if j == 2 { 1 } else { 4 })
+    t.matchups.push(score)
+    t.sum += score * weight
+    t.total += weight
+    if score >= 500 { t.min_shields = std.num.min(t.min_shields, i) }
+}
+
+priv fn finish_tally(t: ScenarioTally, opponent: u64, kind: ScenarioKind) -> TrainingScenario {
+    TrainingScenario { opponent, kind, matchups: t.matchups.clone(), average: t.sum.to_f64() / t.total.to_f64(), min_shields: t.min_shields }
+}
+
+// Resetting a form changes the damage version, even when the form ID stays the same.
+priv fn clear_form_damage(g: Game, mut b: RealTimeBattle, pair: [u64; 2]) {
+    for i in pair {
+        let active = b.battle.slots[0] == .Some(i) || b.battle.slots[1] == .Some(i)
+        if active && current_form_change(g, b.pk[i].fighter).is_some() { b.battle.damage_table.clear() }
+    }
+}
+
 /// Simulate every shield pair in order. Keep the random stream of the live battle.
 pub fn Ai.run_scenario(ai: Ai, g: Game, mut b: RealTimeBattle, kind: ScenarioKind, poke: u64, opponent: u64) -> TrainingScenario fails { Invalid } {
     let bait: i64 = if kind is .BothBait | .Farm { 1 } else { 0 }
@@ -80,15 +112,22 @@ pub fn Ai.run_scenario(ai: Ai, g: Game, mut b: RealTimeBattle, kind: ScenarioKin
     for i in pair {
         b.pk[i].fighter.limit = 1500
         b.pk[i].fighter.set_level_cap(50.0)
+    }
+    let steady = b.scenarios.steady ?? steady_chances(g)
+    b.scenarios.steady = .Some(steady)
+    if steady && find_scenario_pair(b.scenarios, b.pk, poke, opponent) is .Some(at) {
+        if run_scenario_duels(g, mut b, at, kind, poke, opponent) is .Some(result) {
+            clear_form_damage(g, mut b, pair)
+            b.battle.venues.attach_scenario(ai.side, [.Some(poke), .Some(opponent)], pair)
+            return move result
+        }
+    }
+    for i in pair {
         check_moves(g, b.pk[i].fighter) catch {
             Invalid { reason, problems } => fail Invalid { reason: "training: battle: $reason", problems },
         }
     }
-    // Resetting a form changes the damage version, even when the form ID stays the same.
-    for i in pair {
-        let active = b.battle.slots[0] == .Some(i) || b.battle.slots[1] == .Some(i)
-        if active && current_form_change(g, b.pk[i].fighter).is_some() { b.battle.damage_table.clear() }
-    }
+    clear_form_damage(g, mut b, pair)
     let slots: [Option<u64>; 2] = [.Some(poke), .Some(opponent)]
     // One scenario battle holds its buffers across all AI calls. The sides
     // are separate from the live battle until the last shield pair finishes.
@@ -106,28 +145,14 @@ pub fn Ai.run_scenario(ai: Ai, g: Game, mut b: RealTimeBattle, kind: ScenarioKin
         }
     }
     b.battle.venues.attach_scenario(ai.side, slots, pair)
-    let count = (b.pk[poke].shields + 1) * (b.pk[opponent].shields + 1)
-    let matchups: Vec<i64> = Vec.with_capacity(count.to_u64())
-    let weights: [i64; 3] = [4, 4, 1]
-    let sum: i64 = 0
-    let total: i64 = 0
-    let min_shields: i64 = 3
-    for i in 0..=b.pk[poke].shields.to_u64() {
-        for j in 0..=b.pk[opponent].shields.to_u64() {
-            s.sides[0].starting_shields = i.to_i64()
-            s.sides[1].starting_shields = j.to_i64()
-            simulate(g, mut s) catch {
-                Invalid { reason, problems } => {
-                    b.battle.rng = s.rng
-                    fail Invalid { reason: "training: $reason", problems }
-                }
-            }
-            let score = s.battle_ratings[0]
-            matchups.push(score)
-            let weight = weights[i] * weights[j]
-            sum += score * weight
-            total += weight
-            if score >= 500 { min_shields = std.num.min(min_shields, i.to_i64()) }
+    if steady && add_scenario_pair(g, mut b.scenarios, s.sides, poke, opponent) is .Some(at) {
+        for i in 0..2u64 { copy_fighter(mut b.pk[pair[i]].fighter, s.sides[i].fighter) }
+        if run_scenario_duels(g, mut b, at, kind, poke, opponent) is .Some(result) { return move result }
+    }
+    let run = play_loop_run(g, mut s, mut b.scenarios.looped, steady) catch {
+        Invalid { reason, problems } => {
+            b.battle.rng = s.rng
+            fail Invalid { reason: "training: $reason", problems }
         }
     }
     b.battle.rng = s.rng
@@ -140,5 +165,5 @@ pub fn Ai.run_scenario(ai: Ai, g: Game, mut b: RealTimeBattle, kind: ScenarioKin
         restore_scenario_flags(g, mut s.sides[i], b.pk[pair[i]])
         copy_side(mut b.pk[pair[i]], s.sides[i])
     }
-    TrainingScenario { opponent, kind, matchups: move matchups, average: sum.to_f64() / total.to_f64(), min_shields }
+    finish_tally(b.scenarios.looped.tallies[run], opponent, kind)
 }
