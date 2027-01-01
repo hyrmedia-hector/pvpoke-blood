@@ -111,6 +111,7 @@ jobs:
           fi
           url=$(gh pr create --base main --head "$branch" --title "data: sync gamemaster to PvPoke ${SHA:0:12}" --body "$body")
           echo "$url"
+          [[ "$CHECKS" == success ]]
           # Close the open sync PRs with older data. The new PR replaces them.
           prs=$(gh pr list --state open --author app/github-actions --limit 100 --json number,headRefName \
             --jq '.[] | select(.headRefName | startswith("sync/gamemaster-")) | "\(.number) \(.headRefName)"')
@@ -122,4 +123,3 @@ jobs:
             if [[ "$order" != ahead ]]; then continue; fi
             gh pr close "$number" --comment "$url replaces this pull request. Its PvPoke commit ${SHA:0:12} comes after ${commit:0:12}."
           done <<<"$prs"
-          [[ "$CHECKS" == success ]]
