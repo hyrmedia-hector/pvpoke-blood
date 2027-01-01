@@ -50,7 +50,15 @@ priv fn marked(g: pvpoke.Game, i: u64, n: u64, cp: i64) -> Option<str> fails { p
     let d = pvpoke.fighter(g, g.data.pokemon[j].id, cp, 50.0, false)?
     let enemy = pvpoke.side(d, 0, 0)
     pvpoke.select_optional_moveset(g, mut p, .None, .Some(pair.clone()))?
-    let steady = "${pvpoke.consistency(g, p)}"
+    // A new CP resets the moves against the opponent.
+    let pk: Vec<pvpoke.Side> = [pvpoke.side(p, 0, 0), pvpoke.side(d, 0, 0)]
+    let b = pvpoke.Battle.new()
+    b.cp = cp
+    b.set_new_pokemon(g, mut pk, 0, 0)?
+    b.set_new_pokemon(g, mut pk, 1, 1)?
+    let caps: [i64; 3] = [1500, 2500, 10000]
+    b.set_cp(g, mut pk, caps[n % 3])?
+    let steady = "${pvpoke.consistency(g, pk[0].fighter)}, ${pvpoke.consistency(g, p)}"
     reset(g, mut p, .None)
     steady.push(", ${pvpoke.consistency(g, p)}")
     if n % 2 == 0 {
@@ -58,12 +66,18 @@ priv fn marked(g: pvpoke.Game, i: u64, n: u64, cp: i64) -> Option<str> fails { p
         steady.push(", ${pvpoke.consistency(g, p)}")
     }
     if n % 3 > 0 { pvpoke.select_optional_moveset(g, mut p, .None, .Some(move others))? }
+    if n % 7 > 3 && n % 3 > 0 {
+        // The new copy of a move that is not selected has no mark.
+        let _ = pvpoke.remove_move(g, mut p, pair[0])
+        let _ = pvpoke.add_new_move(g, mut p, pair[0], .Charged, false, 0)?
+    }
     if n % 4 > 1 { pvpoke.select_move(g, mut p, .ExtraCharged, pair[0], 2, false)? }
     steady.push(", ${pvpoke.consistency(g, p)}")
-    let u = if n % 5 > 2 { pvpoke.generate_move_usage(g, p, .None, 1.25)? }
-        else { pvpoke.generate_move_usage(g, p, .Some(d), 1.25)? }
+    let u = if n % 5 > 2 { pvpoke.generate_move_usage(g, mut p, .None, 1.25)? }
+        else { pvpoke.generate_move_usage(g, mut p, .Some(d), 1.25)? }
     let pools: Vec<Vec<pvpoke.MoveUse>> = [move u.fast, move u.charged, move u.extra]
-    .Some("[$steady] ${std.json.encode(pools)}")
+    // The usage resets the moves, which can change a mark.
+    .Some("[$steady] ${std.json.encode(pools)} ${pvpoke.consistency(g, p)}")
 }
 
 // Compare move order, IDs, nulls and weighted shares for all three pools.
@@ -78,7 +92,7 @@ pub fn main() fails { pvpoke.Invalid, pvpoke.JsonError, std.sys.IoError } {
                 let d = pvpoke.fighter(g, g.data.pokemon[j].id, cp, 50.0, false)?
                 for scenario in 0..3 {
                     let u = if scenario == 0 {
-                        pvpoke.generate_move_usage(g, a, .None, 1.25)?
+                        pvpoke.generate_move_usage(g, mut a, .None, 1.25)?
                     } else {
                         let p = pvpoke.side(a, 0, 0)
                         let q = pvpoke.side(d, 0, 0)

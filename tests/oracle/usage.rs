@@ -1,8 +1,9 @@
 use pvpoke_rust::{
+    battle::Battle,
     gamemaster::{GameMaster, Rules},
     pokemon::{
-        Arena, MoveSlot, Pokemon, calculate_consistency, generate_move_usage, select_move,
-        select_moveset,
+        Arena, MoveSlot, Pokemon, add_new_move, calculate_consistency, generate_move_usage,
+        remove_move, select_move, select_moveset,
     },
 };
 use std::error::Error;
@@ -30,7 +31,14 @@ fn marked(
     other.initialize_at_cp(arena)?;
     let battle = arena.against(other.defender());
     select_moveset(&mut p, None, Some(&pair), arena)?;
-    let mut steady = vec![calculate_consistency(&p)];
+    // A new CP resets the moves against the opponent.
+    let mut pk = [p.clone(), other.clone()];
+    let mut b = Battle::new();
+    b.cp = arena.cp;
+    b.set_new_pokemon(&mut pk, 0, 0)?;
+    b.set_new_pokemon(&mut pk, 1, 1)?;
+    b.set_cp(&mut pk, [1500, 2500, 10000][n % 3])?;
+    let mut steady = vec![calculate_consistency(&pk[0]), calculate_consistency(&p)];
     p.reset_moves(arena);
     steady.push(calculate_consistency(&p));
     if n % 2 == 0 {
@@ -41,13 +49,20 @@ fn marked(
         let count = others.len().min(2);
         select_moveset(&mut p, None, Some(&others[..count]), arena)?;
     }
+    if n % 7 > 3 && n % 3 > 0 {
+        // The new copy of a move that is not selected has no mark.
+        remove_move(&mut p, pair[0]);
+        add_new_move(&mut p, pair[0], MoveSlot::Charged, false, 0, arena)?;
+    }
     if n % 4 > 1 {
         select_move(&mut p, MoveSlot::ExtraCharged, pair[0], 2, false, arena)?;
     }
     steady.push(calculate_consistency(&p));
     let u = generate_move_usage(&mut p, 1.25, if n % 5 > 2 { arena } else { &battle })?;
     let lists = serde_json::to_string(&[u.fast, u.charged, u.extra])?;
-    Ok(Some(format!("{steady:?} {lists}")))
+    // The usage resets the moves, which can change a mark.
+    let after = calculate_consistency(&p);
+    Ok(Some(format!("{steady:?} {lists} {after:?}")))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {

@@ -158,6 +158,8 @@ pub fn add_new_move(g: Game, mut p: Fighter, id: str, request: MoveSlot, select_
         return false
     }
     p.custom_moves.push(m)
+    // The new copy has no mark from a removed one.
+    if slot == .Charged { p.marked.retain { x => x != mark_key(m, false) } }
     match slot {
         .Fast => p.fast_pool.push(m),
         .Charged => p.charged_pool.push(m),

@@ -288,14 +288,16 @@ priv fn fighter_usage(g: Game, mut a: Side, opponent: Option<view Fighter>, weig
     collect_usage(g, a, scratch.fast, scratch.charged, weight, mut dst)
 }
 
-pub fn generate_move_usage_into(g: Game, p: Fighter, opponent: Option<view Fighter>, weight_modifier: f64, mut dst: MoveUsage) fails { Invalid } {
+// This resets the moves of the fighter, which can change their marks.
+pub fn generate_move_usage_into(g: Game, mut p: Fighter, opponent: Option<view Fighter>, weight_modifier: f64, mut dst: MoveUsage) fails { Invalid } {
     let a = side(p, 0, 0)
     fighter_usage(g, mut a, opponent, weight_modifier, mut dst)?
+    p.marked = std.mem.take(mut a.fighter.marked)
 }
 
-pub fn generate_move_usage(g: Game, p: Fighter, opponent: Option<view Fighter>, weight_modifier: f64) -> MoveUsage fails { Invalid } {
+pub fn generate_move_usage(g: Game, mut p: Fighter, opponent: Option<view Fighter>, weight_modifier: f64) -> MoveUsage fails { Invalid } {
     let dst = MoveUsage {}
-    generate_move_usage_into(g, p, opponent, weight_modifier, mut dst)?
+    generate_move_usage_into(g, mut p, opponent, weight_modifier, mut dst)?
     move dst
 }
 
