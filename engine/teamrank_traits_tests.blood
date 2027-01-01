@@ -1,0 +1,90 @@
+namespace pvpoke
+
+// The reference rule compares each pair of names.
+priv fn similarity_by_name(a: Traits, b: Traits) -> f64 {
+    let score = 0.0
+    for x in a.pros {
+        for y in b.pros {
+            if x == y { score += match x { "Bulky" => 250.0, "Extremely Bulky" => 450.0, _ => 100.0 } }
+            if (x == "Bulky" && y == "Extremely Bulky") || (y == "Bulky" && x == "Extremely Bulky") { score += 25.0 }
+        }
+    }
+    for x in a.cons {
+        for y in b.cons {
+            if x == y { score += 50.0 }
+            if (x == "Less Bulky" && y == "Glass Cannon") || (y == "Less Bulky" && x == "Glass Cannon") { score += 25.0 }
+        }
+    }
+    score
+}
+
+test "trait flags give the same similarity as pairs of names" {
+    let seed: u64 = 1
+    for _ in 0..3000u64 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let a = std.Flags.from_bits_truncate<Trait>(seed >> 8)
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let b = std.Flags.from_bits_truncate<Trait>(seed >> 8)
+        let want = similarity_by_name(trait_names(a), trait_names(b))
+        assert trait_similarity(a, b) == want
+        assert supplied_similarity(a, trait_names(b)) == want
+    }
+    let a = std.Flags.all<Trait>()
+    let odd = Traits { pros: ["Bulky", "Bulky", "Slow", "", "bulky"], cons: ["Glass Cannon", "Bulky", "Slow", "Slow"] }
+    assert supplied_similarity(a, odd) == similarity_by_name(trait_names(a), odd)
+}
+
+test "trait names follow the order of the flags" {
+    let all = trait_names(std.Flags.all<Trait>())
+    assert all.pros == PRO_NAMES.to_vec() && all.cons == CON_NAMES.to_vec()
+    for (x, name) in [(Trait.ExtremelyBulky, "Extremely Bulky"), (.Dynamic, "Dynamic"), (.Momentum, "Momentum")] {
+        assert trait_names(std.Flags.of(x)).pros == [name.clone()]
+    }
+    for (x, name) in [(Trait.GlassCannon, "Glass Cannon"), (.Inflexible, "Inflexible"), (.Inconsistent, "Inconsistent")] {
+        assert trait_names(std.Flags.of(x)).cons == [name.clone()]
+    }
+}
+
+test "traits read public type edits and ignore unknown types" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        for i in 0..NUM_TYPES {
+            for d in 0..NUM_TYPES {
+                assert TYPE_CHART[d][i] == effectiveness(TYPE_NAMES[i], [TYPE_NAMES[d].clone()])
+            }
+        }
+        let p = fighter(g, "charizard", 1500, 50.0, true)?
+        let before = generate_traits(g, p, 1500, [])?
+        assert before.cons.contains("Volatile") && !before.cons.contains("Inflexible")
+        g.data.pokemon[p.species].types = ["shadow", "none"]
+        for i in 0..p.count { g.data.moves[p.charged[i]].element = "shadow" }
+        let after = generate_traits(g, p, 1500, [])?
+        assert !after.cons.contains("Volatile") && after.cons.contains("Inflexible")
+        g.data.pokemon[p.species].types = ["steel", "fairy"]
+        p.stats.def *= 3.0
+        assert generate_traits(g, p, 1500, [])?.pros.contains("Defensive")
+    }
+}
+
+test "trait scores come from the last entry with the exact species ID" {
+    let low: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 0.0, 75.0]
+    let high: Vec<f64> = [0.0, 0.0, 90.0, 0.0, 0.0, 76.0]
+    let entries = [Entry { id: "medicham", scores: low.clone() }, Entry { id: "medicham", scores: high },
+        Entry { id: "medichan", scores: low.clone() }, Entry { id: "xedicham", scores: low.clone() }, Entry { id: "", scores: low.clone() }]
+    let expected = [("medicham", std.Flags.of(Trait.Dynamic)), ("medichan", .of(Trait.Inconsistent)),
+        ("", .of(Trait.Inconsistent)), ("mew", .empty())]
+    for (id, want) in expected {
+        let t = std.Flags.empty<Trait>()
+        score_traits(mut t, id, entries, true)
+        assert t == want
+    }
+}
+
+test "species comparison removes only the first shadow marker" {
+    let ids = ["a", "b", "a_shadow", "_shadowa", "a_shadow_shadow", "a_shadow_b", "a_b", "_shadow", "", "a_shado"]
+    for a in ids {
+        for b in ids {
+            assert same_without_shadow(a, b) == (strip_first(a, "_shadow") == strip_first(b, "_shadow"))
+        }
+    }
+}

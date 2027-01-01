@@ -1,0 +1,70 @@
+namespace pvpoke
+
+priv fn same_spreads(a: Vec<Stats>, b: Vec<Stats>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].ivs != b[i].ivs || a[i].cp != b[i].cp || a[i].hp != b[i].hp { return false }
+        if a[i].level.to_bits() != b[i].level.to_bits() { return false }
+        if a[i].atk.to_bits() != b[i].atk.to_bits() || a[i].def.to_bits() != b[i].def.to_bits() { return false }
+    }
+    true
+}
+
+test "the regular rank matches the general rank for each stat, order, count, and filter" {
+    let bases: Vec<Base> = [Base { atk: 121.0, def: 152.0, hp: 155.0 }, Base { atk: 17.0, def: 396.0, hp: 1.0 },
+                            Base { atk: 300.5, def: 182.0, hp: 214.0 }]
+    let sorts: Vec<IvStat> = [.Level, .Atk, .Def, .Hp, .Overall, .Cp]
+    let orders: Vec<IvOrder> = [.Ascending, .Descending]
+    let none: Vec<IvFilter> = []
+    let some: Vec<IvFilter> = [IvFilter { stat: .Hp, minimum: 100.0 }, IvFilter { stat: .Cp, minimum: 480.0 }]
+    for b in bases {
+        for limit in [1i64, 60, 500, 1500, 2147483648] {
+            assert is_regular(b, limit)
+            for sort in sorts {
+                for order in orders {
+                    for count in [1u64, 2, 32, 33, 4096] {
+                        // The first level is zero only for a limit up to 500.
+                        let first = if limit > 500 { 29u64 } else { 0u64 }
+                        assert same_spreads(rank_regular(b, 16, first, 98, limit, sort, order, count, none),
+                                            rank_any(b, 0, first, 98, limit, sort, order, count, none))
+                        assert same_spreads(rank_regular(b, 16, first, 98, limit, sort, order, count, some),
+                                            rank_any(b, 0, first, 98, limit, sort, order, count, some))
+                        assert same_spreads(rank_regular(b, 4, first, first, limit, sort, order, count, none),
+                                            rank_any(b, 12, first, first, limit, sort, order, count, none))
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "level steps agree with the level search on both sides of each edge" {
+    for limit in [1i64, 10, 47, 500, 1500, 2500] {
+        for first in [0u64, 1, 29, 40] {
+            let steps = level_steps(first, 98, limit, 200000.0, 10.0)
+            let step = steps.start
+            while steps.edges[step] > 10.0 {
+                let edge = steps.edges[step]
+                let below = std.f64.from_bits(edge.to_bits() - 1)
+                for scale in [edge, below] {
+                    let want = steps.start
+                    while scale < steps.edges[want] { want += 1 }
+                    let got = if fit_level(scale, first, 98, limit) is .Some(fit) { fit.index + 2 - first } else { 0u64 }
+                    assert got == want
+                }
+                step += 1
+            }
+            assert step > steps.start
+        }
+    }
+}
+
+test "the general rank handles base stats and limits that are not regular" {
+    let b = Base { atk: 121.0, def: 152.0, hp: 155.0 }
+    assert !is_regular(b, 0)
+    assert !is_regular(Base { def: std.f64.NAN, ..b }, 1500)
+    assert !is_regular(Base { atk: 0.5, ..b }, 1500)
+    assert !is_regular(Base { hp: 10001.0, ..b }, 1500)
+    assert rank_spreads(1.0, b, 0, 50.0, 0, .Overall, .Descending, 3, []).is_empty()
+    assert rank_spreads(1.0, Base { def: std.f64.NAN, ..b }, 1500, 50.0, 0, .Overall, .Descending, 3, []).len() == 3
+}

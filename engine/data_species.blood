@@ -160,13 +160,22 @@ pub fn Species.default_iv(s: Species, key: str) -> Option<DefaultIv> {
     .Some(DefaultIv { level: d[0], atk: d[1].to_i64(), def: d[2].to_i64(), hp: d[3].to_i64() })
 }
 
+priv fn iv_value(value: f64) -> f64 { std.num.clamp(value, -2147483648.0, 2147483647.0).trunc() }
+
 priv fn decode_species(move r: SpeciesFile) -> Species fails { std.json.Bad } {
     check_int(r.dex, "dex")?
     check_int(r.buddy_distance, "buddyDistance")?
     check_int(r.level25_cp ?? 0, "level25CP")?
     check_pair(r.native_stat_buffs, "nativeStatBuffs")?
     if r.types.len() != 2 { fail bad_data("types", "two types") }
-    for element in r.types { check_element(element)? }
+    let type_ids = [NUM_TYPES; 2]
+    let type_eff = [1.0f64; 18]
+    for i in 0..2u64 {
+        if r.types[i] == "none" { continue }
+        let .Some(id) = type_index(r.types[i]) else { fail bad_data("type", "Pokemon type") }
+        type_ids[i] = id
+        for j in 0..NUM_TYPES { type_eff[j] *= TYPE_CHART[id][j] }
+    }
     let cost: Option<i64> = .None
     if r.third_move_cost != "null" && r.third_move_cost != "false" {
         if r.third_move_cost == "true" {
@@ -180,7 +189,7 @@ priv fn decode_species(move r: SpeciesFile) -> Species fails { std.json.Bad } {
     let spreads = defaults.values_view_mut()
     for d in mut spreads {
         if d.len() != 4 { fail bad_data("defaultIVs", "four numbers") }
-        for i in 1..4 { d[i] = std.num.clamp(d[i], -2147483648.0, 2147483647.0).trunc() }
+        for i in 1..4 { d[i] = iv_value(d[i]) }
     }
     let family = Family {}
     if r.family is .Some(f) {
@@ -189,8 +198,7 @@ priv fn decode_species(move r: SpeciesFile) -> Species fails { std.json.Bad } {
     let form: Option<FormChange> = .None
     if r.form_change is .Some(f) { form = .Some(decode_form(f)?) }
     Species {
-        type_ids: [type_index(r.types[0]) ?? NUM_TYPES, type_index(r.types[1]) ?? NUM_TYPES],
-        type_eff: effectiveness_table(r.types),
+        type_ids, type_eff,
         id: move r.species_id, name: move r.species_name, dex_value: r.dex,
         alias_id: move r.alias_id, original_form_id: move r.original_form_id,
         base: r.base_stats, types: move r.types, fast: move r.fast_moves, charged: move r.charged_moves,

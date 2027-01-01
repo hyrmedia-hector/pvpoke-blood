@@ -303,9 +303,22 @@ priv fn commit_rank_row(shape: RankShape, plan: RankPlan, targets: [u64], i: u64
 // move usage. Load the target once per pair and keep its buffers.
 priv struct RankWorker {
     battle: Battle = Battle.new(),
+    // A reset can change the marked moves or the form of these fighters, and
+    // the next battle of the worker reads the change.
+    kept: Map<u64, Side> = Map.new(),
     mine: RankCache = RankCache {},
     theirs: RankCache = RankCache {},
     ranked: RankDuel = RankDuel {},
+}
+
+priv fn load_rank_side(mut worker: RankWorker, team: [Fighter], index: u64, slot: u64) {
+    if worker.kept.remove(index) is .Some(s) { worker.battle.sides[slot] = move s }
+    else { prepare_side(mut worker.battle.sides[slot], team[index], 0, 0) }
+}
+
+priv fn keep_rank_side(mut worker: RankWorker, shape: RankShape, index: u64, slot: u64) {
+    if shape.reusable[index] { return }
+    let _ = worker.kept.insert(index, std.mem.replace(mut worker.battle.sides[slot], vacant_side()))
 }
 
 priv fn row_buffers(targets: [u64], shape: RankShape, symmetric: bool, i: u64) -> PlayedRow {
@@ -330,7 +343,7 @@ priv fn play_rank_job(g: Game, team: [Fighter], targets: [u64], shape: RankShape
     let active = plans.len()
     worker.battle.cp = team[i].limit
     worker.battle.level_cap = team[i].cap
-    prepare_side(mut worker.battle.sides[0], team[i], 0, 0)
+    load_rank_side(mut worker, team, i, 0)
     for j in 0..targets.len() {
         if active == 0 { break }
         let t = targets[j]
@@ -358,7 +371,7 @@ priv fn play_rank_job(g: Game, team: [Fighter], targets: [u64], shape: RankShape
                     let copy = std.mem.replace(mut worker.battle.sides[1], vacant_side())
                     copy_side(mut copy, worker.battle.sides[0])
                     worker.battle.sides[1] = move copy
-                } else { prepare_side(mut worker.battle.sides[1], team[t], 0, 0) }
+                } else { load_rank_side(mut worker, team, t, 1) }
                 loaded = true
             }
             play_full_cell(g, shape, plans[k], i, j, t, scenarios[k], auto, plans.len() > 1,
@@ -375,7 +388,9 @@ priv fn play_rank_job(g: Game, team: [Fighter], targets: [u64], shape: RankShape
                 cached = [shape.reusable[i] && shape.no_form[t], shape.reusable[t] && shape.no_form[i]]
             }
         }
+        if loaded && i != t { keep_rank_side(mut worker, shape, t, 1) }
     }
+    keep_rank_side(mut worker, shape, i, 0)
     move outputs
 }
 
