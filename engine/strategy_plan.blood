@@ -12,16 +12,20 @@ priv fn plan_boost(g: Game, a: Side) -> Option<u64> {
     .None
 }
 
-priv fn saves_energy_to_bait(g: Game, a: Side, first: u64) -> bool {
-    let active = a.active.order[0]
-    for i in 1..a.fighter.count {
-        let slot = a.active.order[i]
-        if a.energy < charge_cost(g, a, slot) && a.active.dpe[slot] > a.active.dpe[first] &&
-            !(a.active.dpe[slot] / a.active.dpe[active] <= 1.5 && a.active.boost[active]) {
-            return true
-        }
+// The moves of a side during its decision.
+@derive(Copy)
+priv struct PlanSide { g: view Game, a: view Side, hits: [i64; 3] }
+
+impl ChoiceSide for PlanSide {
+    fn choice_move(s: Self, slot: u64) -> ChoiceMove {
+        let active = s.a.active
+        ChoiceMove { cost: charge_cost(s.g, s.a, slot), hit: s.hits[slot], dpe: active.dpe[slot],
+            debuff: active.debuff[slot], boost: active.boost[slot] }
     }
-    false
+    fn active_slots(s: Self) -> [u64; 3] { s.a.active.order }
+    fn move_count(s: Self) -> u64 { s.a.fighter.count }
+    fn stored_energy(s: Self) -> i64 { s.a.energy }
+    fn health(s: Self) -> f64 { s.a.hp.to_f64() / s.a.fighter.stats.hp.to_f64() }
 }
 
 priv fn skip_useless_bait(g: Game, a: Side, d: Side, initial: u64, mut values: DecisionValues, mut table: DamageTable) -> u64 {
@@ -33,52 +37,6 @@ priv fn skip_useless_bait(g: Game, a: Side, d: Side, initial: u64, mut values: D
         let current = values.own[first].to_f64() / charge_cost(g, a, first).to_f64()
         if a.energy >= cost && candidate / current > 1.5 && !predicts_shield(g, a, d, slot, mut values, false, mut table) {
             first = slot
-        }
-    }
-    first
-}
-
-// Each preference can replace the planned move only with the first active move.
-priv fn prefer_first_move(g: Game, a: Side, d: Side, first: u64, values: DecisionValues) -> u64 {
-    let active = a.active.order[0]
-    let cost = charge_cost(g, a, active)
-    let planned = charge_cost(g, a, first)
-    let better = a.active.dpe[active] > a.active.dpe[first]
-    let safe = !a.active.debuff[active]
-    if d.shields > 0 && cost <= planned && better && safe { return active }
-    if d.shields == 0 && a.active.debuff[first] && planned > 50 &&
-        a.hp.to_f64() / a.fighter.stats.hp.to_f64() > 0.5 && d.hp > 0 &&
-        values.own[first].to_f64() / d.hp.to_f64() < 0.8 { return active }
-    if cost == planned && better && safe { return active }
-    if cost - 10 <= planned && better && a.active.debuff[first] && safe { return active }
-    if cost - planned <= 5 && better && a.active.boost[active] { return active }
-    first
-}
-
-priv fn avoid_debuffing_move(g: Game, a: Side, d: Side, initial: u64, values: DecisionValues) -> u64 {
-    let first = initial
-    let bait = a.bait_shields != 0
-    if bait && d.shields > 0 {
-        for i in 1..a.fighter.count {
-            let slot = a.active.order[i]
-            if a.energy >= charge_cost(g, a, slot) && a.active.dpe[slot] > a.active.dpe[first] &&
-                a.active.debuff[first] && !a.active.debuff[slot] { first = slot }
-        }
-    }
-    if d.shields == 0 && a.active.debuff[first] {
-        for i in 1..a.fighter.count {
-            let slot = a.active.order[i]
-            if a.active.dpe[slot] > a.active.dpe[first] && !a.active.debuff[slot] { first = slot }
-        }
-    }
-    if d.shields > 0 {
-        let active = a.active.order[0]
-        for i in 1..a.fighter.count {
-            let slot = a.active.order[i]
-            if a.active.debuff[active] && !a.active.debuff[slot] &&
-                (bait || d.hp - values.own[active] > 10) &&
-                charge_cost(g, a, slot) - charge_cost(g, a, active) <= 10 &&
-                a.active.dpe[slot] / a.active.dpe[active] > 0.7 { first = slot }
         }
     }
     first
@@ -117,7 +75,7 @@ priv fn select_from_plan(g: Game, a: Side, d: Side, plan: [u64], mut values: Dec
         if a.active.debuff[slot] { debuffing = true }
     }
     if bait && d.shields > 0 && many {
-        if saves_energy_to_bait(g, a, first) { return 0 }
+        if saves_energy_to_bait(PlanSide { g, a, hits: values.own }, first) { return 0 }
         first = skip_useless_bait(g, a, d, first, mut values, mut table)
     }
     if !bait || (d.shields == 0 && !debuffing) {
@@ -133,8 +91,9 @@ priv fn select_from_plan(g: Game, a: Side, d: Side, plan: [u64], mut values: Dec
         }
     }
     if many {
-        first = prefer_first_move(g, a, d, first, values)
-        first = avoid_debuffing_move(g, a, d, first, values)
+        let moves = PlanSide { g, a, hits: values.own }
+        first = prefer_first_move(moves, d.hp, d.shields, first)
+        first = avoid_debuffing_move(moves, d.hp, d.shields, first, bait)
     }
     if defers_debuffing_move(g, a, d, first, mut values, mut table) { return 0 }
     if a.active.debuff[first] || is_cramorant_gulp(g, d) {

@@ -32,10 +32,6 @@ priv struct DuelMove {
     chance: f64 = 0.0,
     meter: f64 = -1.0,
     dpe: f64 = 0.0,
-    // The factor of buffed_dpe.
-    scale: f64 = 1.0,
-    super_power: bool = false,
-    obstruct: bool = false,
     own: [i64; 2] = [0, 0],
     foe: [i64; 2] = [0, 0],
     // The stages that the shield prediction adds for the fast move.
@@ -143,8 +139,7 @@ priv fn duel_move(g: Game, a: Side, i: u64, m: Move, gain: i64) -> DuelMove {
         debuff: active.debuff[i], boost: active.boost[i], attack_debuff: active.attack_debuff[i],
         defense_debuff: active.defense_debuff[i], marked, has_buffs: m.has_buffs(), certain: m.certain_buffs(),
         improves: active.boost[i] && !marked && improves_attack(m),
-        chance: m.apply_chance, meter: initial_meter(m), scale: dpe_scale(g, m),
-        super_power: m.id == "SUPER_POWER", obstruct: m.id == "OBSTRUCT",
+        chance: m.apply_chance, meter: initial_meter(m),
         debuff_delta: if active.debuff[i] { 1 } else { 0 },
         stackable: active.debuff[i] && changes && buffs[0] < 0 && m.energy * 2 <= 100,
     }
@@ -292,12 +287,16 @@ priv fn load_duelist(mut k: Duelist, a: DuelProfile, d: DuelProfile) {
     k.filled = [0, 0]
 }
 
-priv fn load_duel_order(mut k: Duelist, active: Active) {
-    k.order = active.order
-    k.best = active.best
-    k.fastest = active.fastest
-    for i in 0..k.count { k.moves[i].dpe = active.dpe[i] }
+priv fn load_duel_order(mut k: Duelist, order: MoveOrder) {
+    k.order = order.slots
+    k.best = order.best
+    k.fastest = order.fastest
+    for i in 0..k.count { k.moves[i].dpe = order.dpe[i] }
     k.cheapest = if k.count > 0 { k.moves[k.fastest].cost } else { NEVER }
+}
+
+priv fn active_order(a: Active) -> MoveOrder {
+    MoveOrder { slots: a.order, fastest: a.fastest, best: a.best, dpe: a.dpe }
 }
 
 priv fn start_duelist(mut k: Duelist, s: Side) {
@@ -409,8 +408,8 @@ priv fn prepare_duel(g: Game, mut duel: Duel, a: Side, d: Side) -> bool {
         !can_duel(duel.profiles[0], duel.profiles[1]) { return false }
     load_duelist(mut duel.left, duel.profiles[0], duel.profiles[1])
     load_duelist(mut duel.right, duel.profiles[1], duel.profiles[0])
-    load_duel_order(mut duel.left, a.active)
-    load_duel_order(mut duel.right, d.active)
+    load_duel_order(mut duel.left, active_order(a.active))
+    load_duel_order(mut duel.right, active_order(d.active))
     start_duelist(mut duel.left, a)
     start_duelist(mut duel.right, d)
     clear_duel_plans(mut duel.state.search)
