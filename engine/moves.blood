@@ -6,6 +6,7 @@ pub enum MoveSlot { Fast, Charged, ExtraCharged }
 @derive(Copy, std.Eq)
 pub enum ShadowType { Normal, Shadow, Purified }
 
+@derive(Eq)
 pub struct Fighter {
     pub species: u64,
     pub original: u64,

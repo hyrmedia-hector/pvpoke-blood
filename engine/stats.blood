@@ -3,7 +3,7 @@ namespace pvpoke
 @derive(Copy, std.Json, std.Eq)
 pub struct Ivs { pub atk: i64 = 15, pub def: i64 = 15, pub hp: i64 = 15 }
 
-@derive(Copy, std.Json)
+@derive(Copy, std.Json, std.Eq)
 pub struct Stats {
     pub level: f64,
     pub ivs: Ivs,

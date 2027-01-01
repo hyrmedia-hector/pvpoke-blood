@@ -109,10 +109,11 @@ priv fn duel_waits(mut a: Duelist, mut d: Duelist, life: DuelLife) -> bool {
     wait && a.hp > incoming * ((own + 1) / opp)
 }
 
-// See shield_decision. Only the forms of some species use other rules.
+// See shield_decision.
 priv fn duel_protects(mut a: Duelist, d: Duelist, slot: u64, mut abandoned: bool) -> bool {
     let m = a.moves[slot]
     let hit = a.hits[slot + 1]
+    if saves_shield(a, d, hit) || (m.dive && hit > d.hp && is_gulper(a)) { return false }
     let fast = a.hits[0]
     if m.shield[0] != 0 || m.shield[1] != 0 {
         fast = duel_hits(mut a, clamp_stage(a.attack + m.shield[0]), clamp_stage(d.defense + m.shield[1]), mut abandoned)[0]
@@ -148,7 +149,7 @@ priv fn duel_reserves(a: Duelist, d: Duelist) -> bool {
 // See should_shield_cached. The attacker has already paid for the move.
 priv fn duel_shields(mut a: Duelist, d: Duelist, slot: u64, mut abandoned: bool) -> bool {
     if duel_protects(mut a, d, slot, mut abandoned) { return true }
-    !a.moves[slot].improves && !duel_reserves(a, d)
+    !a.moves[slot].improves && !duel_reserves(a, d) && !saves_shield(a, d, a.hits[slot + 1])
 }
 
 priv fn duel_strongest(a: Duelist) -> i64 {
@@ -290,7 +291,7 @@ priv fn duel_select(mut a: Duelist, mut d: Duelist, path: u32, mut abandoned: bo
         first = avoid_debuffing_move(a, d.hp, d.shields, first, bait)
     }
     if duel_defers(a, mut d, first, mut abandoned) { return 0 }
-    if a.moves[first].debuff { first = duel_stacks(mut a, d, first, bait, mut abandoned) ?? return 0 }
+    if a.moves[first].debuff || d.trigger == .Missile { first = duel_stacks(mut a, d, first, bait, mut abandoned) ?? return 0 }
     if a.energy < a.moves[first].cost { return 0 }
     first.to_i64() + 1
 }
@@ -311,10 +312,14 @@ priv fn decide_duel(mut a: Duelist, mut d: Duelist, second: bool, turn: i64, mut
             }
         }
     }
+    if d.trigger == .Disguise && d.shields == 0 && !a.moves[a.fastest].debuff { return a.fastest.to_i64() + 1 }
     if a.timing && duel_waits(mut a, mut d, life) { return 0 }
     if a.play.is_some() {
         if duel_play(a, d) is .Some(slot) { return slot.to_i64() + 1 }
         return 0
+    }
+    if a.trigger == .Gulp {
+        if duel_gulps(a, d) is .Some(slot) { return slot.to_i64() + 1 }
     }
     if duel_cycles(mut a, d, mut abandoned) is .Some(choice) { return choice }
     if !find_duel_plan(mut a, d, second, mut search, mut abandoned) { return 0 }

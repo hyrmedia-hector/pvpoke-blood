@@ -61,7 +61,7 @@ priv fn ranked_fighter(g: Game, p: Fighter, no_form: bool, unique: bool, mut fas
     // The profile reads the effects of the selected moves from the last reset.
     reset_neutral(g, mut s)
     let profile = DuelProfile {}
-    if !fill_duel_profile(g, s, mut profile) { return .None }
+    if !fill_duel_profile(g, s, 0, mut profile) { return .None }
     let r = RankedFighter { profile: move profile, hp: s.hp, cooldown: s.cooldown, weight: p.weight }
     for i in 0..p.count { r.moves[i] = ordered_move(g, g.data.moves[p.charged[i]], false, 0) }
     for index in p.fast_pool {
@@ -112,11 +112,14 @@ priv struct UsageWork {
     roots: Vec<f64> = [],
 }
 
-// The fighters of a ranked duel have no marked moves.
-priv fn order_ranked_moves(mut k: Duelist, p: RankedFighter) {
-    let moves = p.moves
-    for i in 0..k.count { moves[i].hit = k.hits[i + 1] }
+// Order the moves by the current damage. No move of a duelist is marked here.
+priv fn order_duel_moves(mut k: Duelist, facts: [OrderedMove; 3]) {
+    let hits = [k.hits[1], k.hits[2], k.hits[3]]
+    if k.ordered_by == hits { return }
+    let moves = facts
+    for i in 0..k.count { moves[i].hit = hits[i] }
     load_duel_order(mut k, order_moves(mut moves, k.count, false))
+    k.ordered_by = hits
 }
 
 // Prepare both sides for all scenarios of a pair.
@@ -137,8 +140,8 @@ priv fn load_rank_duel(mut r: RankDuel, shape: RankShape, i: u64, t: u64) -> boo
     r.duel.state.abandoned = false
     r.duel.left.hits = duel_hits(mut r.duel.left, 0, 0, mut r.duel.state.abandoned)
     r.duel.right.hits = duel_hits(mut r.duel.right, 0, 0, mut r.duel.state.abandoned)
-    order_ranked_moves(mut r.duel.left, a)
-    order_ranked_moves(mut r.duel.right, d)
+    order_duel_moves(mut r.duel.left, a.moves)
+    order_duel_moves(mut r.duel.right, d.moves)
     !r.duel.state.abandoned
 }
 
@@ -173,7 +176,7 @@ priv fn play_rank_duel(mut r: RankDuel, shape: RankShape, i: u64, t: u64, sc: Sc
     start_ranked(mut r.duel.left, a, sc.shields[0], energy[0], left)
     start_ranked(mut r.duel.right, d, sc.shields[1], energy[1], right)
     let unused: Vec<Action> = []
-    run_duel(mut r.duel, mut unused)
+    run_duel(mut r.duel.left, mut r.duel.right, mut r.duel.state, mut unused)
     !r.duel.state.abandoned
 }
 

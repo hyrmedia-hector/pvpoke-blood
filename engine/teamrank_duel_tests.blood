@@ -65,7 +65,7 @@ priv fn check_team_member(g: Game, id: str, cp: i64, step: u64, first: u64, roun
 test "a team duel gives the same result and fighters as the full battle" {
     provide { std.sys.Host } {
         let g = load("data/gamemaster.json")?
-        for id in ["mimikyu", "cramorant"] {
+        for id in ["mimikyu", "cramorant", "morpeko_full_belly"] {
             for cp in [1500i64, 10000] {
                 let counts = check_team_member(g, id, cp, 3, if cp == 1500 { 0 } else { 1 }, 0)?
                 assert counts[1] > 400 && counts[0] * 10 > counts[1] * 9
@@ -82,7 +82,7 @@ test "team duels match the full battle for all species at four CP limits" {
     provide { std.sys.Host } {
         let g = load("data/gamemaster.json")?
         for cp in [500i64, 1500, 2500, 10000] {
-            for id in ["mimikyu", "cramorant", "melmetal"] {
+            for id in ["mimikyu", "cramorant", "morpeko_full_belly", "melmetal"] {
                 let played = 0u64
                 let pairs = 0u64
                 for round in 0..8u64 {
@@ -99,12 +99,13 @@ test "team duels match the full battle for all species at four CP limits" {
 test "two form changers can play a team duel against each other" {
     provide { std.sys.Host } {
         let g = load("data/gamemaster.json")?
+        let ids: [str; 3] = ["cramorant", "mimikyu", "morpeko_full_belly"]
         let played = 0u64
         let w = TeamDuel { team: [TeamSide {}] }
         for key in 0..400u64 {
             let pk: Vec<Fighter> = []
             for k in 0..2u64 {
-                let p = fighter(g, if (key >> k) % 2 == 0 { "cramorant" } else { "mimikyu" }, 1500, 50.0, true)?
+                let p = fighter(g, ids[(key / (1 + 2 * k)) % 3], 1500, 50.0, true)?
                 let pool = p.charged_pool.clone()
                 for slot in 0..2u64 {
                     select_move(g, mut p, .Charged, g.data.moves[pool[(key / 4 + key / 7 * k + slot) % pool.len()]].id, slot, true)?
@@ -125,14 +126,14 @@ test "forms with other rules and changed fighters use the full battle" {
         let g = load("data/gamemaster.json")?
         let k = TeamSide {}
         let work = vacant_side()
-        for id in ["aegislash_shield", "minior_core", "morpeko_full_belly"] {
+        for id in ["aegislash_shield", "minior_core"] {
             let p = fighter(g, id, 1500, 50.0, true)?
             prepare_team_side(g, mut p, mut work, mut k)
             assert !k.ready
         }
         let p = fighter(g, "mimikyu", 1500, 50.0, true)?
         prepare_team_side(g, mut p, mut work, mut k)
-        assert k.ready && k.form.shape == .Disguise && k.form.broken == [0i64, -1]
+        assert k.ready && k.forms[0].trigger == .Disguise && k.forms[1].native == [0i64, -1]
         k.inputs = .None
         p.name = "Renamed"
         prepare_team_side(g, mut p, mut work, mut k)

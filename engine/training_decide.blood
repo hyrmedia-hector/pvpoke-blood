@@ -160,7 +160,7 @@ priv fn overfarm_chance(g: Game, p: Side, o: Side, future_damage: i64) -> f64 fa
 // The first real-time decision can use base damage from a scenario venue.
 // Give the planner a private copy so the next move reset can recompute damage.
 priv fn decision_side(g: Game, mut table: DamageTable, a: Side, d: Side, mut copy: Side) {
-    copy_side(mut copy, a)
+    sync_side(mut copy, a)
     if a.attack == 0 && d.defense == 0 {
         copy.decision_damages[0] = damage_cached(g, mut table, a.index, a, d, a.fighter.fast)
         for i in 0..a.fighter.count {

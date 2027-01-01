@@ -17,6 +17,23 @@ priv struct DecisionValues {
     opponent: [i64; 3],
     turns_to_ko: f64,
     shared: bool = false,
+    own_asked: u8,
+    opponent_asked: u8,
+}
+
+// Choose also for the other answer to "does the side bait?". It counts when the
+// two choices or their values differ.
+@cold
+priv fn choose_bait<T: std.Eq>(a: Side, mut values: DecisionValues, choose: |bool, mut DecisionValues| -> T) -> T {
+    let bait = a.bait_shields != 0
+    let other = values
+    let choice = choose(bait, mut values)
+    let differs = choose(!bait, mut other) != choice || other.own != values.own ||
+        other.opponent != values.opponent || other.turns_to_ko != values.turns_to_ko
+    if differs { values.own_asked |= ASKED_BAIT }
+    values.own_asked |= other.own_asked
+    values.opponent_asked |= other.opponent_asked
+    move choice
 }
 
 priv fn decision_values(a: Side, d: Side) -> DecisionValues {
@@ -24,6 +41,8 @@ priv fn decision_values(a: Side, d: Side) -> DecisionValues {
         own: a.active.charged_damage,
         opponent: d.active.charged_damage,
         turns_to_ko: a.turns_to_ko,
+        own_asked: a.asked,
+        opponent_asked: d.asked,
     }
 }
 
@@ -60,6 +79,9 @@ priv fn set_decision_hit(mut values: DecisionValues, slot: u64, hit: i64, opposi
 priv fn predicts_shield(g: Game, a: Side, d: Side, slot: u64, mut values: DecisionValues, opposing: bool, mut table: DamageTable) -> bool {
     let result = shield_decision(g, a, d, slot, mut table, values.shared)
     set_decision_hit(mut values, slot, result.hit, opposing)
+    if result.baited {
+        if opposing { values.opponent_asked |= ASKED_ALWAYS } else { values.own_asked |= ASKED_ALWAYS }
+    }
     result.protect
 }
 
@@ -103,6 +125,8 @@ priv fn decide_in_battle(g: Game, mut sides: [Side; 2], actor: u64, mut planning
     let choice = decide_action(g, sides[actor], sides[other], mut values, mut planning, mut table)
     sides[actor].active.charged_damage = values.own
     sides[1 - actor].active.charged_damage = values.opponent
+    sides[1 - actor].asked = values.opponent_asked
+    sides[actor].asked = values.own_asked
     sides[actor].turns_to_ko = values.turns_to_ko
     choice
 }
@@ -113,15 +137,17 @@ priv fn decide_action(g: Game, a: Side, d: Side, mut values: DecisionValues, mut
     let lifetime_ms = ttl.turns * 500.0
     if ttl.limited && (lifetime_ms < fast.cooldown.to_f64() || (lifetime_ms == fast.cooldown.to_f64() &&
         (a.fighter.stats.atk < d.fighter.stats.atk || a.hp <= d.active.fast_damage))) {
-        if play_move(g, a, d, mut table) is .Some(slot) { return slot.to_i64() + 1 }
+        if play_move(g, a, d, mut values, mut table) is .Some(slot) { return slot.to_i64() + 1 }
         return most_damaging_move(g, a, d, mut table)
     }
     if d.shields == 0 && d.hp > a.active.fast_damage {
         for i in 0..a.fighter.count {
             let slot = a.active.order[i]
-            if (i == 0 || (i == 1 && a.bait_shields == 0)) && !a.active.debuff[slot] &&
+            let asks = i == 1 && values.own_asked & ASKED_BAIT == 0
+            if (i == 0 || asks || (i == 1 && a.bait_shields == 0)) && !a.active.debuff[slot] &&
                 a.energy >= charge_cost(g, a, slot) && d.hp <= cached_charge_hit(g, a, d, slot, mut table) {
-                return slot.to_i64() + 1
+                if asks { values.own_asked |= ASKED_BAIT }
+                if i == 0 || a.bait_shields == 0 { return slot.to_i64() + 1 }
             }
         }
     }
@@ -136,8 +162,9 @@ priv fn decide_action(g: Game, a: Side, d: Side, mut values: DecisionValues, mut
         return 0
     }
     if a.optimize_move_timing && optimize_timing(g, a, d, ttl, mut values, mut table) { return 0 }
+    values.own_asked |= ASKED_PLAY
     if a.play.is_some() {
-        if play_move(g, a, d, mut table) is .Some(slot) { return slot.to_i64() + 1 }
+        if play_move(g, a, d, mut values, mut table) is .Some(slot) { return slot.to_i64() + 1 }
         return 0
     }
     if is_cramorant_active(g, a) {
@@ -170,7 +197,8 @@ priv fn most_damaging_move(g: Game, a: Side, d: Side, mut table: DamageTable) ->
 
 // The ready move of the play: one that knocks out a target without shields,
 // else the one for the target's shields.
-priv fn play_move(g: Game, a: Side, d: Side, mut table: DamageTable) -> Option<u64> {
+priv fn play_move(g: Game, a: Side, d: Side, mut values: DecisionValues, mut table: DamageTable) -> Option<u64> {
+    values.own_asked |= ASKED_PLAY
     let .Some(play) = a.play else { return .None }
     if d.shields == 0 {
         for i in 0..a.fighter.count {
@@ -180,6 +208,7 @@ priv fn play_move(g: Game, a: Side, d: Side, mut table: DamageTable) -> Option<u
             }
         }
     }
+    values.own_asked |= if d.shields > 0 { ASKED_SHIELDED } else { ASKED_OPEN }
     let wanted = if d.shields > 0 { play.shielded } else { play.open }
     for i in 0..a.fighter.count {
         if a.fighter.slot_positions[i] == wanted && a.energy >= charge_cost(g, a, i) { return .Some(i) }
@@ -206,6 +235,11 @@ priv fn gulp_move(g: Game, a: Side, d: Side, values: DecisionValues) -> Option<u
 
 // None starts the plan search. Some(0) means that this rule chose the fast move.
 priv fn many_cycles_move(g: Game, a: Side, d: Side, mut values: DecisionValues, mut table: DamageTable) -> Option<i64> {
+    if values.own_asked & ASKED_BAIT != 0 { return many_cycles_choice(g, a, d, a.bait_shields != 0, mut values, mut table) }
+    choose_bait(a, mut values, { bait, mut v => many_cycles_choice(g, a, d, bait, mut v, mut table) })
+}
+
+priv fn many_cycles_choice(g: Game, a: Side, d: Side, bait: bool, mut values: DecisionValues, mut table: DamageTable) -> Option<i64> {
     let best = a.active.best
     let fastest = a.active.fastest
     let fast = g.data.moves[a.fighter.fast]
@@ -235,7 +269,7 @@ priv fn many_cycles_move(g: Game, a: Side, d: Side, mut values: DecisionValues, 
             if a.active.debuff[best] && !a.active.debuff[slot] && a.active.dpe[selected] / a.active.dpe[slot] < 2.0 {
                 selected = slot
             }
-            if a.bait_shields != 0 && d.shields > 0 && !a.active.debuff[first] && predicts_shield(g, a, d, slot, mut values, false, mut table) {
+            if bait && d.shields > 0 && !a.active.debuff[first] && predicts_shield(g, a, d, slot, mut values, false, mut table) {
                 selected = first
             }
         }

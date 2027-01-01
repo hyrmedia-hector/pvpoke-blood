@@ -50,10 +50,7 @@ priv fn duel_inputs(p: Fighter) -> DuelInputs {
 priv struct TeamSide {
     inputs: Option<DuelInputs> = .None,
     ready: bool = false,
-    profile: DuelProfile = DuelProfile {},
-    form: DuelForm = DuelForm {},
-    facts: [OrderedMove; 3] = [OrderedMove {}; 3],
-    native: [i64; 2] = [0, 0],
+    forms: Vec<DuelForm> = [],
     hp: i64 = 0,
     energy: i64 = 0,
     cooldown: i64 = 0,
@@ -122,18 +119,17 @@ priv fn prepare_team_side(g: Game, mut p: Fighter, mut s: Side, mut k: TeamSide)
     if k.inputs is .Some(last) && last == inputs { return }
     k.inputs = .Some(move inputs)
     k.ready = false
-    let native = g.data.pokemon[p.species].native_stat_buffs
     if p.species != p.original || !p.fast_selected || p.count > CHARGED_SLOTS || p.slot_count() != p.count || !p.marked.is_empty() ||
-        marks_moves(g, p) || !small_buffs(native) || g.data.settings.max_buff_stages != 4 { return }
+        marks_moves(g, p) || g.data.settings.max_buff_stages != 4 { return }
     for i in 0..p.count { if p.slot_positions[i] != i { return } }
-    let .Some(form) = duel_form(g, p) else { return }
-    k.form = move form
-    k.native = [native[0], native[1]]
-    for i in 0..p.count { k.facts[i] = ordered_move(g, g.data.moves[p.charged[i]], false, 0) }
     // Lend the fighter to the side.
     std.mem.swap(mut p, mut s.fighter)
-    restart_team_side(g, mut s, k.native)
-    k.ready = duel_start(s) && fill_profile(g, s, mut k.profile)
+    restart_team_side(g, mut s)
+    let seen: Vec<Fighter> = []
+    if duel_start(s) && duel_forms(g, mut s, mut seen) is .Some(forms) {
+        k.ready = forms_return(g, s, seen)
+        k.forms = move forms
+    }
     std.mem.swap(mut p, mut s.fighter)
     k.hp = s.hp
     k.energy = s.energy
@@ -142,8 +138,9 @@ priv fn prepare_team_side(g: Game, mut p: Fighter, mut s: Side, mut k: TeamSide)
     k.defense = s.defense
 }
 
-priv fn restart_team_side(g: Game, mut s: Side, native: [i64; 2]) {
+priv fn restart_team_side(g: Game, mut s: Side) {
     let p = s.fighter
+    let native = buff_pair(g.data.pokemon[p.species].native_stat_buffs)
     s.hp = p.start_hp ?? p.stats.hp
     s.energy = std.num.min(p.start_energy, 100)
     s.cooldown = p.start_cooldown
@@ -152,48 +149,38 @@ priv fn restart_team_side(g: Game, mut s: Side, native: [i64; 2]) {
     s.bait_shields = p.bait_shields
     s.optimize_move_timing = p.optimize_move_timing
     s.play = p.play
-    // The profile reads only these values of a reset. The fighter has no marked moves.
-    for i in 0..p.count {
-        let m = g.data.moves[p.charged[i]]
-        s.active.marked[i] = false
-        s.active.debuff[i] = debuffs(m)
-        s.active.boost[i] = boosts(m)
-        s.active.attack_debuff[i] = m.self_attack_debuffing
-        s.active.defense_debuff[i] = m.self_defense_debuffing
-    }
 }
 
-priv fn load_team_duel(mut duel: Duel, a: TeamSide, d: TeamSide) {
-    load_duelist(mut duel.left, a.profile, d.profile)
-    load_duelist(mut duel.right, d.profile, a.profile)
-    duel.left.form = a.form.clone()
-    duel.right.form = d.form.clone()
-    duel.state.priority = a.profile.atk != d.profile.atk || (a.form.cramorant && d.form.cramorant)
-    duel.state.forms = a.form.shape != .Plain || d.form.shape != .Plain
+// Lend the forms of both sides to the duel.
+priv fn load_team_duel(mut duel: Duel, mut a: TeamSide, mut d: TeamSide) {
+    load_duelist(mut duel.left, a.forms[0].profile, d.forms[0].profile)
+    load_duelist(mut duel.right, d.forms[0].profile, a.forms[0].profile)
+    duel.state.priority = uses_priority(a.forms[0], d.forms[0])
     duel.state.record = false
     duel.state.rng = .None
     duel.state.abandoned = false
-    duel.left.facts = a.facts
-    duel.right.facts = d.facts
-    duel.left.ordered = .None
-    duel.right.ordered = .None
     clear_duel_plans(mut duel.state.search)
+    let own = std.mem.take(mut a.forms)
+    let other = std.mem.take(mut d.forms)
+    set_duel_forms(mut duel.left, move own, other[0].profile)
+    set_duel_forms(mut duel.right, move other, duel.left.forms[0].profile)
 }
 
 // Select the move order and the base damage against a stage of the opponent's Defense.
-priv fn order_team_side(mut k: Duelist, attack: i64, defense: i64, mut search: DuelSearch, mut abandoned: bool) {
+priv fn order_team_side(mut k: Duelist, attack: i64, defense: i64, mut abandoned: bool) {
+    // The last battle can end in another form.
+    if k.form != 0 { load_duel_form(mut k, 0) }
     k.hits = duel_hits(mut k, attack, defense, mut abandoned)
-    order_by_hits(mut k, mut search)
+    order_duel_moves(mut k, k.forms[0].moves)
 }
 
 priv fn start_team_side(mut k: Duelist, s: TeamSide, shields: i64, defense: i64, mut state: DuelState) {
-    order_team_side(mut k, s.attack, defense, mut state.search, mut state.abandoned)
+    order_team_side(mut k, s.attack, defense, mut state.abandoned)
     k.hp = s.hp
     k.energy = s.energy
     k.shields = shields
     k.attack = s.attack
     k.defense = s.defense
-    k.form.shape = s.form.shape
     k.fast_damage = k.hits[0]
     k.charged_damage = [k.hits[1], k.hits[2], k.hits[3]]
     start_duel_turns(mut k, s.cooldown)
@@ -205,7 +192,7 @@ priv fn play_team_duel(mut duel: Duel, a: TeamSide, d: TeamSide, shields: [i64; 
     start_team_side(mut duel.left, a, shields[0], defense, mut duel.state)
     start_team_side(mut duel.right, d, shields[1], a.defense, mut duel.state)
     let unused: Vec<Action> = []
-    run_duel(mut duel, mut unused)
+    run_duel(mut duel.left, mut duel.right, mut duel.state, mut unused)
     !duel.state.abandoned
 }
 
@@ -236,41 +223,48 @@ priv fn duel_pair(
     r: TeamRanker, g: Game, mut pk: Vec<Fighter>, member: u64, opponent: u64, mut w: TeamDuel, n: u64,
     previous_defense: i64, ctx: TeamContext,
 ) -> Option<PairResult> {
-    let shields = [r.overrides[1].shields, r.overrides[0].shields]
-    if r.keep_timeline || !within(shields[0], 0, 100) || !within(shields[1], 0, 100) { return .None }
+    if r.keep_timeline || !within(r.overrides[0].shields, 0, 100) || !within(r.overrides[1].shields, 0, 100) { return .None }
     prepare_team_side(g, mut pk[opponent], mut w.work, mut w.team[n])
     if !w.team[n].ready { return .None }
     prepare_team_side(g, mut pk[member], mut w.work, mut w.row)
-    let x = w.row
-    let y = w.team[n]
-    if !x.ready || !can_duel(x.profile, y.profile) { return .None }
-    load_team_duel(mut w.duel, x, y)
-    let stage = clamp_stage(previous_defense + y.native[1])
+    if !w.row.ready || !can_duel(w.row.forms[0].profile, w.team[n].forms[0].profile) { return .None }
+    load_team_duel(mut w.duel, mut w.row, mut w.team[n])
+    let result = play_team_pair(r, mut w.duel, w.row, w.team[n], previous_defense, ctx)
+    if result.is_some() {
+        store_auto_moves(w.duel.left, mut pk[member])
+        store_auto_moves(w.duel.right, mut pk[opponent])
+    }
+    w.row.forms = std.mem.take(mut w.duel.left.forms)
+    w.team[n].forms = std.mem.take(mut w.duel.right.forms)
+    move result
+}
+
+priv fn play_team_pair(r: TeamRanker, mut duel: Duel, x: TeamSide, y: TeamSide, previous_defense: i64, ctx: TeamContext) -> Option<PairResult> {
+    let shields = [r.overrides[1].shields, r.overrides[0].shields]
+    let stage = clamp_stage(previous_defense + duel.right.forms[0].native[1])
     let zero: i64 = 0
     let other: i64 = 0
     if r.shield_mode == .Average {
-        if !play_team_duel(mut w.duel, x, y, [0, 0], stage) { return .None }
-        zero = duel_match_rating(w.duel.left, w.duel.right)
-        other = duel_match_rating(w.duel.right, w.duel.left)
-        stage = w.duel.right.defense
+        if !play_team_duel(mut duel, x, y, [0, 0], stage) { return .None }
+        zero = duel_match_rating(duel.left, duel.right)
+        other = duel_match_rating(duel.right, duel.left)
+        stage = duel.right.defense
         shields = [1, 1]
     }
-    if !play_team_duel(mut w.duel, x, y, shields, stage) { return .None }
-    let value = duel_match_rating(w.duel.left, w.duel.right)
-    let back = duel_match_rating(w.duel.right, w.duel.left)
+    if !play_team_duel(mut duel, x, y, shields, stage) { return .None }
+    let value = duel_match_rating(duel.left, duel.right)
+    let back = duel_match_rating(duel.right, duel.left)
     if r.shield_mode == .Average {
         value = average_shield_rating(zero, value)
         back = ((other + back).to_f64() / 2.0).floor().to_i64()
     }
-    let result = PairResult { value, back, energy: w.duel.right.energy, hp: w.duel.right.hp, time: w.duel.state.time }
+    let result = PairResult { value, back, energy: duel.right.energy, hp: duel.right.hp, time: duel.state.time }
     // See reset_team_pair. A matrix row resets the pair two times.
-    stage = if ctx == .Matrix { y.defense } else { w.duel.right.defense }
-    order_team_side(mut w.duel.left, x.attack, stage, mut w.duel.state.search, mut w.duel.state.abandoned)
-    order_team_side(mut w.duel.right, y.attack, x.defense, mut w.duel.state.search, mut w.duel.state.abandoned)
-    if w.duel.state.abandoned { return .None }
-    if ctx == .Matrix { result.matrix = .Some(duel_matrix(w.duel.left, w.duel.right, x, y)) }
-    store_auto_moves(w.duel.left, mut pk[member])
-    store_auto_moves(w.duel.right, mut pk[opponent])
+    stage = if ctx == .Matrix { y.defense } else { duel.right.defense }
+    order_team_side(mut duel.left, x.attack, stage, mut duel.state.abandoned)
+    order_team_side(mut duel.right, y.attack, x.defense, mut duel.state.abandoned)
+    if duel.state.abandoned { return .None }
+    if ctx == .Matrix { result.matrix = .Some(duel_matrix(duel.left, duel.right, x, y)) }
     .Some(move result)
 }
 
@@ -288,6 +282,6 @@ priv fn duel_matrix(left: Duelist, right: Duelist, a: TeamSide, d: TeamSide) -> 
         breakpoint_cm2: if left.count > 1 { .Some(duel_matrix_hit(left, a, d, 2)) } else { .None },
         bulkpoint_cm1: if right.count > 0 { .Some(duel_matrix_hit(right, d, a, 1)) } else { .None },
         bulkpoint_cm2: if right.count > 1 { .Some(duel_matrix_hit(right, d, a, 2)) } else { .None },
-        atk_differential: a.profile.atk - d.profile.atk,
+        atk_differential: left.forms[0].profile.atk - right.forms[0].profile.atk,
     }
 }

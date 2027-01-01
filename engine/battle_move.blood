@@ -41,7 +41,12 @@ priv fn shields_move(g: Game, mut b: Battle, a: u64, slot: u64, m: Move, hit: i6
         }
         let draw = b.random()
         random_shield_cached(g, b.sides[a], b.sides[d], choice, draw, mut b.damage_table, a == d)
-    } else { should_shield_cached(g, b.sides[a], b.sides[d], choice, mut b.damage_table, a == d) }
+    } else {
+        let baited = false
+        let result = should_shield_cached(g, b.sides[a], b.sides[d], choice, mut b.damage_table, a == d, mut baited)
+        if baited && shield_policy(b, true, a, m, hit) != shield_policy(b, false, a, m, hit) { b.sides[a].asked |= ASKED_ALWAYS }
+        result
+    }
     shield_policy(b, use, a, m, hit)
 }
 
