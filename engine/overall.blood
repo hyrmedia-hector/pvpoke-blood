@@ -61,8 +61,6 @@ priv fn overall_fighter(g: Game, row: Row, cp: i64, cap: f64) -> (Fighter, f64) 
     reinitialize(g, mut p, cp, cap, true, true) catch {
         Invalid { reason, .. } => fail Invalid { reason: "ranker: ${row.id}: $reason" }
     }
-    let marks: Set<u64> = Set.new()
-    consistency_marks(g, p, mut marks)
     for i in 0..std.num.min(4, row.moveset.len()) {
         let id = row.moveset[i]
         if id != "none" && !g.moves.contains(id) {
@@ -70,13 +68,11 @@ priv fn overall_fighter(g: Game, row: Row, cp: i64, cap: f64) -> (Fighter, f64) 
         }
         let slot: MoveSlot = if i == 0 { .Fast } else if i == 3 { .ExtraCharged } else { .Charged }
         let index = if i == 0 { 0 } else { i - 1 }
-        let custom = p.custom_moves.len()
         select_move(g, mut p, slot, id, index, false) catch {
             Invalid { reason, .. } => fail Invalid { reason: "ranker: ${row.id}: $reason" }
         }
-        if p.custom_moves.len() > custom { consistency_marks(g, p, mut marks) }
     }
-    let steady = consistency_with_marks(g, p, marks)
+    let steady = consistency(g, p)
     (move p, steady)
 }
 

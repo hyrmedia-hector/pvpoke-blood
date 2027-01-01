@@ -96,9 +96,12 @@ priv fn reset_order(g: Game, mut a: Side) {
     }
 }
 
+// An extra move is another copy of a pool move with the same id, so its mark is separate.
+priv fn mark_key(m: u64, extra: bool) -> u64 { m * 2 + (if extra { 1 } else { 0 }) }
+
 priv fn keep_marks(mut p: Fighter, active: Active) {
     for i in 0..p.count {
-        let m = p.charged[i]
+        let m = mark_key(p.charged[i], p.slot_positions[i] == 2)
         if active.marked[i] {
             if !p.marked.contains(m) { p.marked.push(m) }
         } else if p.marked.contains(m) { p.marked.retain { x => x != m } }
@@ -132,7 +135,7 @@ priv fn ordered_moves(g: Game, p: Fighter, prior: Active, quick: i64, hits: [i64
     active.deps = active.fast_dps * active.eps
     for i in 0..p.count {
         let m = g.data.moves[p.charged[i]]
-        active.marked[i] = p.marked.contains(p.charged[i])
+        active.marked[i] = !p.marked.is_empty() && p.marked.contains(mark_key(p.charged[i], p.slot_positions[i] == 2))
         active.debuff[i] = debuffs(m) || active.marked[i]
         active.boost[i] = boosts(m)
         active.attack_debuff[i] = m.self_attack_debuffing

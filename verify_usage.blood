@@ -26,6 +26,46 @@ priv fn check_alignment(g: pvpoke.Game, a: pvpoke.Side, d: pvpoke.Side, usage: p
     assert offset == values.len()
 }
 
+priv fn reset(g: pvpoke.Game, mut p: pvpoke.Fighter, opponent: Option<view pvpoke.Side>) {
+    let s = pvpoke.side(p, 0, 0)
+    pvpoke.reset_moves(g, mut s, opponent)
+    p = s.fighter.clone()
+}
+
+// A mark stays on a move that is no longer selected. An extra move with the same id has no mark.
+priv fn marked(g: pvpoke.Game, i: u64, n: u64, cp: i64) -> Option<str> fails { pvpoke.Invalid } {
+    let p = pvpoke.fighter(g, g.data.pokemon[i].id, cp, 50.0, false)?
+    let pair: Vec<str> = []
+    let others: Vec<str> = []
+    if pvpoke.knows_move(g, p, "FOCUS_BLAST") && pvpoke.knows_move(g, p, "ZAP_CANNON") {
+        pair = ["FOCUS_BLAST", "ZAP_CANNON"]
+    } else if g.data.pokemon[i].id == "aegislash_shield" {
+        for slot in 0..2u64 { pair.push(g.data.moves[p.charged_pool[slot]].id.clone()) }
+    } else { return .None }
+    for m in p.charged_pool {
+        let id = g.data.moves[m].id.clone()
+        if others.len() < 2 && !pair.contains(id) { others.push(move id) }
+    }
+    let j = (i * 53 + 110 + n * 197) % g.data.pokemon.len()
+    let d = pvpoke.fighter(g, g.data.pokemon[j].id, cp, 50.0, false)?
+    let enemy = pvpoke.side(d, 0, 0)
+    pvpoke.select_optional_moveset(g, mut p, .None, .Some(pair.clone()))?
+    let steady = "${pvpoke.consistency(g, p)}"
+    reset(g, mut p, .None)
+    steady.push(", ${pvpoke.consistency(g, p)}")
+    if n % 2 == 0 {
+        reset(g, mut p, .Some(enemy))
+        steady.push(", ${pvpoke.consistency(g, p)}")
+    }
+    if n % 3 > 0 { pvpoke.select_optional_moveset(g, mut p, .None, .Some(move others))? }
+    if n % 4 > 1 { pvpoke.select_move(g, mut p, .ExtraCharged, pair[0], 2, false)? }
+    steady.push(", ${pvpoke.consistency(g, p)}")
+    let u = if n % 5 > 2 { pvpoke.generate_move_usage(g, p, .None, 1.25)? }
+        else { pvpoke.generate_move_usage(g, p, .Some(d), 1.25)? }
+    let pools: Vec<Vec<pvpoke.MoveUse>> = [move u.fast, move u.charged, move u.extra]
+    .Some("[$steady] ${std.json.encode(pools)}")
+}
+
 // Compare move order, IDs, nulls and weighted shares for all three pools.
 pub fn main() fails { pvpoke.Invalid, pvpoke.JsonError, std.sys.IoError } {
     provide { std.sys.Host } {
@@ -53,6 +93,10 @@ pub fn main() fails { pvpoke.Invalid, pvpoke.JsonError, std.sys.IoError } {
                     let pools: Vec<Vec<pvpoke.MoveUse>> = [move u.fast, move u.charged, move u.extra]
                     let lists = std.json.encode(pools)
                     std.sys.Stdio.write_out("$cp $id $scenario $lists\n")?
+                }
+                for n in 0..30u64 {
+                    let .Some(line) = marked(g, i, n, cp)? else { break }
+                    std.sys.Stdio.write_out("$cp $id marked $n $line\n")?
                 }
             }
         }

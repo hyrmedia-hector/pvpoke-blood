@@ -19,8 +19,8 @@ The first command checks the tools and the game master. The second command runs 
 | Eligible species in order | [42 formats](../tests/formats.txt) |
 | Great League winner, HP, energy, ratings, and turn count | 19,200 of 19,200 battles |
 | Varied starting conditions, random decisions, and selected plays | 758,160 of 758,160 cases across both rulesets |
-| Alternate movesets, bait modes, and plays | 63,180 of 63,180 runs |
-| Move usage in pool order | 21,060 of 21,060 cases |
+| Alternate movesets, bait modes, and plays | 69,804 of 69,804 runs |
+| Move usage in pool order | 22,140 of 22,140 cases |
 | IVs for six sort keys | 116,260 spreads from 10,530 queries |
 | Seeded training battles | 150 of 150 battles |
 | JSON reads, including 8,314 error messages and 288 trimmed outputs | 10,647 of 10,647 inputs |

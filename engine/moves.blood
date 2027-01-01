@@ -32,7 +32,7 @@ pub struct Fighter {
     pub custom_moves: Vec<u64> = [],
     initial_pool_sizes: [u64; 3] = [0, 0, 0],
     // The moves that a reset marked as self-debuffing. A mark stays when the
-    // selection or the form changes.
+    // selection or the form changes. Each entry is a mark_key.
     marked: Vec<u64> = [],
     pub name: str = "",
     pub shadow_type: ShadowType = .Normal,
