@@ -26,17 +26,32 @@ fn marked(
         return Ok(None);
     };
     let others: Vec<&str> = pool.into_iter().filter(|id| !pair.contains(id)).collect();
-    let j = (i * 53 + 110 + n * 197) % g.pokemon.len();
+    // Gengar resists Focus Blast, so it can change the mark of a neutral reset.
+    let j = match g.pokemon.iter().position(|s| s.species_id == "gengar") {
+        Some(j) if n % 5 == 4 => j,
+        _ => (i * 53 + 110 + n * 197) % g.pokemon.len(),
+    };
     let mut other = Pokemon::new(g, &g.pokemon[j].species_id, 1, arena)?;
     other.initialize_at_cp(arena)?;
     let battle = arena.against(other.defender());
+    let mut pk = [p.clone(), other.clone()];
+    if n % 2 == 0 {
+        select_move(
+            &mut pk[0],
+            MoveSlot::ExtraCharged,
+            "POLTERGEIST",
+            2,
+            false,
+            arena,
+        )?;
+    }
+    select_moveset(&mut pk[0], None, Some(&pair), arena)?;
     select_moveset(&mut p, None, Some(&pair), arena)?;
     // A new CP resets the moves against the opponent.
-    let mut pk = [p.clone(), other.clone()];
     let mut b = Battle::new();
     b.cp = arena.cp;
-    b.set_new_pokemon(&mut pk, 0, 0)?;
     b.set_new_pokemon(&mut pk, 1, 1)?;
+    b.set_new_pokemon(&mut pk, 0, 0)?;
     b.set_cp(&mut pk, [1500, 2500, 10000][n % 3])?;
     let mut steady = vec![calculate_consistency(&pk[0]), calculate_consistency(&p)];
     p.reset_moves(arena);
@@ -53,6 +68,10 @@ fn marked(
         // The new copy of a move that is not selected has no mark.
         remove_move(&mut p, pair[0]);
         add_new_move(&mut p, pair[0], MoveSlot::Charged, false, 0, arena)?;
+    }
+    if n % 7 == 3 && n % 3 > 0 {
+        remove_move(&mut p, pair[0]);
+        select_move(&mut p, MoveSlot::Charged, pair[0], 0, true, arena)?;
     }
     if n % 4 > 1 {
         select_move(&mut p, MoveSlot::ExtraCharged, pair[0], 2, false, arena)?;

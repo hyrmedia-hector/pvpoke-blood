@@ -66,7 +66,10 @@ priv fn initialize_slots(g: Game, mut b: Battle, mut pk: Vec<Side>) fails { Inva
         if b.slots[slot] is .Some(i) {
             if i >= pk.len() { fail Invalid { reason: "invalid battle slot" } }
             let league = b.arena(pk, i)
+            // Only the reset against the opponent can change the marks.
+            let marked = pk[i].fighter.marked.clone()
             pk[i].fighter.initialize_at_cp(g, league.cp, league.level_cap)?
+            pk[i].fighter.marked = move marked
             pk[i].starting_hp = pk[i].fighter.stats.hp
             pk[i].hp = pk[i].starting_hp
             reset_entry(g, mut pk, i, league.opponent)?

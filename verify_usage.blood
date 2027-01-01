@@ -46,16 +46,20 @@ priv fn marked(g: pvpoke.Game, i: u64, n: u64, cp: i64) -> Option<str> fails { p
         let id = g.data.moves[m].id.clone()
         if others.len() < 2 && !pair.contains(id) { others.push(move id) }
     }
-    let j = (i * 53 + 110 + n * 197) % g.data.pokemon.len()
+    // Gengar resists Focus Blast, so it can change the mark of a neutral reset.
+    let j = if n % 5 == 4 { g.find("gengar")? } else { (i * 53 + 110 + n * 197) % g.data.pokemon.len() }
     let d = pvpoke.fighter(g, g.data.pokemon[j].id, cp, 50.0, false)?
     let enemy = pvpoke.side(d, 0, 0)
+    let entry = p.clone()
+    if n % 2 == 0 { pvpoke.select_move(g, mut entry, .ExtraCharged, "POLTERGEIST", 2, false)? }
+    pvpoke.select_optional_moveset(g, mut entry, .None, .Some(pair.clone()))?
     pvpoke.select_optional_moveset(g, mut p, .None, .Some(pair.clone()))?
     // A new CP resets the moves against the opponent.
-    let pk: Vec<pvpoke.Side> = [pvpoke.side(p, 0, 0), pvpoke.side(d, 0, 0)]
+    let pk: Vec<pvpoke.Side> = [pvpoke.side(entry, 0, 0), pvpoke.side(d, 0, 0)]
     let b = pvpoke.Battle.new()
     b.cp = cp
-    b.set_new_pokemon(g, mut pk, 0, 0)?
     b.set_new_pokemon(g, mut pk, 1, 1)?
+    b.set_new_pokemon(g, mut pk, 0, 0)?
     let caps: [i64; 3] = [1500, 2500, 10000]
     b.set_cp(g, mut pk, caps[n % 3])?
     let steady = "${pvpoke.consistency(g, pk[0].fighter)}, ${pvpoke.consistency(g, p)}"
@@ -70,6 +74,10 @@ priv fn marked(g: pvpoke.Game, i: u64, n: u64, cp: i64) -> Option<str> fails { p
         // The new copy of a move that is not selected has no mark.
         let _ = pvpoke.remove_move(g, mut p, pair[0])
         let _ = pvpoke.add_new_move(g, mut p, pair[0], .Charged, false, 0)?
+    }
+    if n % 7 == 3 && n % 3 > 0 {
+        let _ = pvpoke.remove_move(g, mut p, pair[0])
+        pvpoke.select_move(g, mut p, .Charged, pair[0], 0, true)?
     }
     if n % 4 > 1 { pvpoke.select_move(g, mut p, .ExtraCharged, pair[0], 2, false)? }
     steady.push(", ${pvpoke.consistency(g, p)}")

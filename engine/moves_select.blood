@@ -116,6 +116,11 @@ priv fn selection_move(g: Game, id: str) -> u64 fails { Invalid } {
     g.move_index(id) ?? fail Invalid { reason: "pokemon: select an unknown move id" }
 }
 
+// A new copy of a move has no mark from a removed one.
+priv fn clear_mark(g: Game, mut p: Fighter, id: str) {
+    if g.moves.lookup(id) is .Some(m) { p.marked.retain { x => x != mark_key(m, false) } }
+}
+
 pub fn select_move(g: Game, mut p: Fighter, request: MoveSlot, id: str, index: u64, disallow_custom_addition: bool) fails { Invalid } {
     let slot = slot_of(request, index)
     if slot != .Fast && index >= CHARGED_SLOTS { fail Invalid { reason: "pokemon: charged slot $index is past the third slot" } }
@@ -144,6 +149,7 @@ pub fn select_move(g: Game, mut p: Fighter, request: MoveSlot, id: str, index: u
     if !disallow_custom_addition {
         let _ = add_new_move(g, mut p, id, slot, true, index)?
     } else if slot != .ExtraCharged {
+        if slot == .Charged { clear_mark(g, mut p, id) }
         choose_slot(g, mut p, slot, index, selection_move(g, id)?)?
     }
 }
@@ -158,8 +164,7 @@ pub fn add_new_move(g: Game, mut p: Fighter, id: str, request: MoveSlot, select_
         return false
     }
     p.custom_moves.push(m)
-    // The new copy has no mark from a removed one.
-    if slot == .Charged { p.marked.retain { x => x != mark_key(m, false) } }
+    if slot == .Charged { clear_mark(g, mut p, id) }
     match slot {
         .Fast => p.fast_pool.push(m),
         .Charged => p.charged_pool.push(m),
