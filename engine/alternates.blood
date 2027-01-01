@@ -297,7 +297,7 @@ priv fn start_duels(g: Game, mut r: AlternateRunner) {
 priv fn profile_alternate(g: Game, mut r: AlternateRunner, slot: u64) -> bool {
     let at = r.at[slot]
     if !r.entries[at].profiled || !same_marks(r.entries[at].profile, r.battle.sides[slot].active) {
-        r.entries[at].profiled = fill_duel_profile(g, r.battle.sides[slot], mut r.entries[at].profile)
+        r.entries[at].profiled = fill_duel_profile(g, r.battle.sides[slot], 0, mut r.entries[at].profile)
     }
     r.entries[at].profiled
 }
@@ -321,7 +321,7 @@ priv fn duel_alternate(mut r: AlternateRunner, index: u64, choices: [AlternateCh
     choose_duelist(mut duels[0].left, r.starts[0], choices[0])
     choose_duelist(mut duels[0].right, r.starts[1], choices[1])
     duels[0].state.rng = r.battle.rng
-    run_duel(mut duels[0], mut r.battle.actions)
+    run_duel(mut duels[0].left, mut duels[0].right, mut duels[0].state, mut r.battle.actions)
     if duels[0].state.abandoned { return false }
     let ends = [duel_end(duels[0].left, duels[0].state, 0), duel_end(duels[0].right, duels[0].state, 1)]
     r.played[index].looped = false

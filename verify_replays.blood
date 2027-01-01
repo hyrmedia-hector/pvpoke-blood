@@ -24,7 +24,9 @@ priv fn prepared(g: pvpoke.Game, i: u64, key: u64, cp: i64) -> pvpoke.Side fails
     if key % 3 == 0 { p.start_stat_buffs = [n % 5 - 2, n % 7 - 3] }
     p.optimize_move_timing = key % 13 != 0
     if key % 9 > 4 { p.play = .Some(pvpoke.Play { shielded: key % 3, open: key / 3 % 3 }) }
-    pvpoke.side(p, n % 3, 0)
+    let s = pvpoke.side(p, n % 3, 0)
+    s.priority = n / 7 % 4
+    move s
 }
 
 priv fn same_alone(g: pvpoke.Game, battle: pvpoke.Battle, start: [pvpoke.Side], end: [pvpoke.Side]) -> bool {

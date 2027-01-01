@@ -1,0 +1,177 @@
+namespace pvpoke
+
+priv fn check_same_fighter(g: Game, x: Fighter, y: Fighter) {
+    assert duel_inputs(x) == duel_inputs(y) && move_choice(x) == move_choice(y)
+    assert x.name == y.name && x.pre_auto_best == y.pre_auto_best && x.pre_auto_fastest == y.pre_auto_fastest
+    assert x.marked == y.marked && x.overall == y.overall && moveset(g, x) == moveset(g, y)
+}
+
+// Play one pair both ways and compare the result and both fighters.
+priv fn check_team_pair(r: TeamRanker, g: Game, mut pk: Vec<Fighter>, mut w: TeamDuel, previous: i64, ctx: TeamContext) -> bool {
+    let full: Vec<Fighter> = [pk[0].clone(), pk[1].clone()]
+    let b = Battle.new()
+    w.row.inputs = .None
+    w.team[0].inputs = .None
+    let .Ok(expected) = try battle_pair(r, g, mut full, 0, 1, ctx, previous, mut b) else {
+        assert duel_pair(r, g, mut pk, 0, 1, mut w, 0, previous, ctx).is_none()
+        return false
+    }
+    let .Some(result) = duel_pair(r, g, mut pk, 0, 1, mut w, 0, previous, ctx) else { return false }
+    assert result.value == expected.value && result.back == expected.back && result.time == expected.time
+    assert result.energy == expected.energy && result.hp == expected.hp
+    assert std.json.encode(result.matrix) == std.json.encode(expected.matrix)
+    for i in 0..2u64 { check_same_fighter(g, pk[i], full[i]) }
+    true
+}
+
+priv fn vary_team_settings(key: u64) -> TeamSettings {
+    let n = key.to_i64()
+    TeamSettings {
+        shields: n % 3, bait: n / 3 % 3, start_hp: if key % 5 == 0 { 0.5 } else { 1.0 }, start_energy: n * 3 % 11,
+        start_cooldown: n % 4 / 2 * 500, optimize_move_timing: key % 7 != 0,
+        start_stat_buffs: if key % 3 == 0 { [n % 9 - 4, n / 9 % 9 - 4] } else { [0, 0] },
+    }
+}
+
+// Each species meets the member on both sides. Each round changes the moves and the
+// starts. Return the pairs that ran as a duel and all pairs.
+priv fn check_team_member(g: Game, id: str, cp: i64, step: u64, first: u64, round: u64) -> [u64; 2] fails { Invalid } {
+    let counts = [0u64, 0]
+    let w = TeamDuel { team: [TeamSide {}] }
+    let contexts: [TeamContext; 2] = [.TeamBuilder, .Matrix]
+    for i in 0..g.data.pokemon.len() {
+        if i % step != first { continue }
+        let key = i + round * 1009
+        let .Ok(p) = try fighter(g, g.data.pokemon[i].id, cp, 50.0, key % 2 == 0) else { continue }
+        let o = fighter(g, id, cp, 50.0, key % 4 < 2)?
+        // All pairs of charged moves occur, and some fighters have only one.
+        let pool = o.charged_pool.clone()
+        let a = pool[key % pool.len()]
+        let b = pool[(key / 3 + 1) % pool.len()]
+        select_move(g, mut o, .Charged, g.data.moves[a].id, 0, true)?
+        if b != a { select_move(g, mut o, .Charged, g.data.moves[b].id, 1, true)? }
+        else if key % 3 == 0 { select_move(g, mut o, .Charged, "none", 1, false)? }
+        let r = TeamRanker { overrides: [vary_team_settings(key * 7 + 1), vary_team_settings(key / 3)] }
+        if key % 2 == 0 { r.shield_mode = .Average }
+        let pk: Vec<Fighter> = if key / step % 2 == 0 { [move p, move o] } else { [move o, move p] }
+        for k in 0..2u64 { apply_settings_to_pokemon(g, r.overrides[1 - k], mut pk[k])? }
+        let previous = if key % 5 == 0 { (key % 9).to_i64() - 4 } else { pk[1].start_stat_buffs[1] }
+        counts[1] += 1
+        if check_team_pair(r, g, mut pk, mut w, previous, contexts[key % 2]) { counts[0] += 1 }
+    }
+    counts
+}
+
+test "a team duel gives the same result and fighters as the full battle" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        for id in ["mimikyu", "cramorant", "morpeko_full_belly"] {
+            for cp in [1500i64, 10000] {
+                let counts = check_team_member(g, id, cp, 3, if cp == 1500 { 0 } else { 1 }, 0)?
+                assert counts[1] > 400 && counts[0] * 10 > counts[1] * 9
+            }
+        }
+        let plain = check_team_member(g, "melmetal", 1500, 4, 1, 0)?
+        assert plain[1] > 300 && plain[0] * 10 > plain[1] * 9
+    }
+}
+
+// scripts/compare-duels.sh runs this test in release mode.
+@tag("wide")
+test "team duels match the full battle for all species at four CP limits" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        for cp in [500i64, 1500, 2500, 10000] {
+            for id in ["mimikyu", "cramorant", "morpeko_full_belly", "melmetal"] {
+                let played = 0u64
+                let pairs = 0u64
+                for round in 0..8u64 {
+                    let counts = check_team_member(g, id, cp, 1, 0, round)?
+                    played += counts[0]
+                    pairs += counts[1]
+                }
+                assert pairs > 4000 && played * 10 > pairs * 9
+            }
+        }
+    }
+}
+
+test "two form changers can play a team duel against each other" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let ids: [str; 3] = ["cramorant", "mimikyu", "morpeko_full_belly"]
+        let played = 0u64
+        let w = TeamDuel { team: [TeamSide {}] }
+        for key in 0..400u64 {
+            let pk: Vec<Fighter> = []
+            for k in 0..2u64 {
+                let p = fighter(g, ids[(key / (1 + 2 * k)) % 3], 1500, 50.0, true)?
+                let pool = p.charged_pool.clone()
+                for slot in 0..2u64 {
+                    select_move(g, mut p, .Charged, g.data.moves[pool[(key / 4 + key / 7 * k + slot) % pool.len()]].id, slot, true)?
+                }
+                pk.push(move p)
+            }
+            let r = TeamRanker { overrides: [vary_team_settings(key * 5), vary_team_settings(key)] }
+            if key % 3 == 0 { r.shield_mode = .Average }
+            for k in 0..2u64 { apply_settings_to_pokemon(g, r.overrides[1 - k], mut pk[k])? }
+            if check_team_pair(r, g, mut pk, mut w, 0, .Matrix) { played += 1 }
+        }
+        assert played > 360
+    }
+}
+
+test "forms with other rules and changed fighters use the full battle" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let k = TeamSide {}
+        let work = vacant_side()
+        for id in ["aegislash_shield", "minior_core"] {
+            let p = fighter(g, id, 1500, 50.0, true)?
+            prepare_team_side(g, mut p, mut work, mut k)
+            assert !k.ready
+        }
+        let p = fighter(g, "mimikyu", 1500, 50.0, true)?
+        prepare_team_side(g, mut p, mut work, mut k)
+        assert k.ready && k.forms[0].trigger == .Disguise && k.forms[1].native == [0i64, -1]
+        k.inputs = .None
+        p.name = "Renamed"
+        prepare_team_side(g, mut p, mut work, mut k)
+        assert !k.ready && p.name == "Renamed"
+    }
+}
+
+test "the indexed recommendation gives the same moves as a search for each candidate" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let rows = [
+            Entry { id: "medicham", score: 88.0, moveset: ["COUNTER", "ICE_PUNCH", "PSYCHIC"] },
+            Entry { id: "medicham", score: 1.0, moveset: ["PSYCHO_CUT"] },
+            Entry { id: "azumarill", score: 7.0, moveset: ["ROCK_SMASH", "PLAY_ROUGH", "PLAY_ROUGH"] },
+            Entry { id: "registeel", score: 5.0, moveset: ["LOCK_ON", "FOCUS_BLAST", "ZAP_CANNON"] },
+            Entry { id: "venusaur", score: 6.0, moveset: ["COUNTER", "none", "SLUDGE_BOMB"] },
+            Entry { id: "charizard" },
+        ]
+        let index = first_entries(rows)
+        assert index.lookup("medicham") == .Some(0)
+        for id in ["medicham", "azumarill", "registeel", "venusaur", "charizard", "blastoise"] {
+            let pk = prepare(g, [id.clone(), "swampert", "altaria", "azumarill"], 1500, 50.0)?
+            let plain = pk[0].clone()
+            let k = TeamSide {}
+            for turn in 0..7 {
+                let c = turn % 3 + 1
+                let opponent = pk[c].clone()
+                select_for_candidate(g, mut pk, 0, c, rows, index, mut k)?
+                select_recommended_against(g, mut plain, .Some(rows), .Some(opponent))?
+                check_same_fighter(g, pk[0], plain)
+                assert pk[0].custom_moves == plain.custom_moves && pk[0].charged_pool == plain.charged_pool
+                // A battle can leave other moves.
+                if turn == 4 {
+                    select_default_moves(mut pk[0])
+                    select_default_moves(mut plain)
+                }
+            }
+            assert k.settled.is_some() == (id != "registeel" && id != "blastoise")
+        }
+    }
+}

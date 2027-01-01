@@ -26,4 +26,5 @@ jobs:
           scripts/compare-duels.sh
           scripts/compare-ivs.sh
       - run: scripts/verify-replays.sh
+      - run: scripts/verify-training.sh
       - run: scripts/verify-rankings.sh

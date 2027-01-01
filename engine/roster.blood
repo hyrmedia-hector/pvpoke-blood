@@ -120,13 +120,16 @@ priv fn stat_floor(cp: i64) -> f64 {
 
 priv fn stat_exempt(s: Species, cup: Cup, cp: i64) -> bool {
     cup.low || s.tags.contains("mega") ||
-        ((cp == 1500 || cp == 2500 || cp == 10000) && s.tags.contains("include$cp"))
+        (cp == 1500 && s.tags.contains("include1500")) || (cp == 2500 && s.tags.contains("include2500")) ||
+        (cp == 10000 && s.tags.contains("include10000"))
 }
 
 // An upper bound lets us reject entries before they need a move pool.
 // Negative base stats or IVs make this bound inapplicable.
 priv fn can_reach_floor(s: Species, minimum: f64) -> bool {
     if !(s.base.atk >= 0.0 && s.base.def >= 0.0 && s.base.hp >= 0.0) { return true }
+    // Higher IVs can only increase the product.
+    if highest_product(s, 15.0) >= minimum { return true }
     let highest = 15.0
     for key in s.defaults.keys_view() {
         if s.defaults.get_view(key) is .Some(spread) {
@@ -136,9 +139,13 @@ priv fn can_reach_floor(s: Species, minimum: f64) -> bool {
             }
         }
     }
+    highest_product(s, highest) >= minimum
+}
+
+priv fn highest_product(s: Species, iv: f64) -> f64 {
     let m = CPMS[NUM_CPMS - 1]
-    let hp = std.num.max(10.0, (m * (s.base.hp + highest)).floor())
-    hp * (m * (s.base.atk + highest)) * (m * (s.base.def + highest)) / 1000.0 >= minimum
+    let hp = std.num.max(10.0, (m * (s.base.hp + iv)).floor())
+    hp * (m * (s.base.atk + iv)) * (m * (s.base.def + iv)) / 1000.0
 }
 
 priv fn low_shadow(s: Species, cp: i64, level: f64) -> bool {

@@ -146,9 +146,11 @@ priv fn better_side(a: Side, d: Side) -> Option<u64> {
     if own > other { .Some(0) } else { .Some(1) }
 }
 
-pub fn rating(a: Side, d: Side) -> i64 {
-    let health = a.hp.to_f64() / a.fighter.stats.hp.to_f64()
-    let lost = (d.fighter.stats.hp - d.hp).to_f64() / d.fighter.stats.hp.to_f64()
+pub fn rating(a: Side, d: Side) -> i64 { hp_rating(a.hp, a.fighter.stats.hp, d.hp, d.fighter.stats.hp) }
+
+priv fn hp_rating(hp: i64, max_hp: i64, other: i64, other_max: i64) -> i64 {
+    let health = hp.to_f64() / max_hp.to_f64()
+    let lost = (other_max - other).to_f64() / other_max.to_f64()
     (500.0 * lost + 500.0 * health).floor().to_i64()
 }
 

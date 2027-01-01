@@ -239,18 +239,23 @@ pub fn select_recommended_against(g: Game, mut p: Fighter, rankings: Option<[Ent
     let .Some(rows) = rankings else { return }
     for row in rows {
         if row.id != p.species_id(g) { continue }
-        let ids = row.moveset
-        let n = std.num.min(3, ids.len())
-        let charged = ids.slice(std.num.min(1, n), n)
-        select_optional_moveset(g, mut p, ids.get_cloned(0), .Some(move charged))?
-        if ids.len() > 3 { select_extra_move(g, mut p, ids[3])? }
+        select_entry_moves(g, mut p, row)?
         mark_moves(g, mut p, opponent)
-        p.pre_auto_best = .None
-        p.pre_auto_fastest = .None
-        p.overall = row.score
         return
     }
     auto_select_moves(g, mut p, 2, opponent)?
+}
+
+// The caller must mark the moves against the opponent.
+priv fn select_entry_moves(g: Game, mut p: Fighter, row: Entry) fails { Invalid } {
+    let ids = row.moveset
+    let n = std.num.min(3, ids.len())
+    if n > 0 { select_move(g, mut p, .Fast, ids[0], 0, false)? }
+    select_charged(g, mut p, ids[std.num.min(1, n)..n])?
+    if ids.len() > 3 { select_extra_move(g, mut p, ids[3])? }
+    p.pre_auto_best = .None
+    p.pre_auto_fastest = .None
+    p.overall = row.score
 }
 
 pub fn boost_move(g: Game, a: Side) -> Option<u64> {
