@@ -90,6 +90,10 @@ pub fn Battle.set_level_cap(mut b: Battle, g: Game, mut pk: Vec<Side>, cap: f64)
 }
 
 pub fn Battle.simulate_observed<O: Observer>(mut b: Battle, g: Game, mut pk: Vec<Side>, mut obs: O) fails { Invalid } {
+    simulate_list(g, mut b, mut pk, mut obs, .Loop)?
+}
+
+priv fn simulate_list<O: Observer>(g: Game, mut b: Battle, mut pk: Vec<Side>, mut obs: O, mode: PlayMode) fails { Invalid } {
     for slot in 0..2u64 {
         let .Some(i) = b.slots[slot] else { fail Invalid { reason: "battle: both pokemon slots must be set" } }
         if i >= pk.len() { fail Invalid { reason: "invalid battle slot" } }
@@ -112,10 +116,10 @@ pub fn Battle.simulate_observed<O: Observer>(mut b: Battle, g: Game, mut pk: Vec
             }
         }
     }
-    simulate_observed(g, mut b, mut obs)?
+    simulate_cached(g, mut b, mut obs, [false, false], mode)?
 }
 
 pub fn Battle.simulate(mut b: Battle, g: Game, mut pk: Vec<Side>) fails { Invalid } {
     let obs = NoObserver {}
-    b.simulate_observed(g, mut pk, mut obs)?
+    simulate_list(g, mut b, mut pk, mut obs, .Duel)?
 }

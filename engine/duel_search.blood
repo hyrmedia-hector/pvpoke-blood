@@ -1,0 +1,227 @@
+namespace pvpoke
+
+// The search of search_plan on whole numbers. Each turn has one bucket.
+priv const DUEL_TURNS: i64 = 256
+// A state that stacks a debuffing move with excess energy goes back in time.
+// The turns of such a search start here, so that they stay positive.
+priv const DUEL_ORIGIN: i64 = 64
+// A byte holds the index of a node. Zero ends a list. The turn loop plays a
+// battle that needs more nodes, so the limit of 500 steps has no effect here.
+priv const DUEL_NODES: u32 = 256
+
+// The path holds the distinct charged slots in the order of their first use,
+// each plus one in two bits. The choice after a search reads nothing else of a plan.
+@derive(Copy)
+priv struct DuelNode {
+    turn: i32 = 0,
+    energy: i32 = 0,
+    health: i32 = 0,
+    shields: i32 = 0,
+    buffs: i32 = 0,
+    debuffs: i32 = 0,
+    path: u32 = 0,
+    next: u8 = 0,
+}
+
+// One result of a pair. The damage of its moves stays the same in all scenarios.
+@derive(Copy)
+priv struct DuelPlan { key: u64 = 0, finish: i32 = 0, path: u32 = 0 }
+
+priv struct DuelSearch {
+    nodes: [DuelNode; 256] = [DuelNode {}; 256],
+    count: u32 = 1,
+    heads: [u8; 256] = [0; 256],
+    tails: [u8; 256] = [0; 256],
+    occupied: [u64; 4] = [0; 4],
+    // The first occupied turn.
+    front: i32 = 0,
+    best: i32 = 0,
+    path: u32 = 0,
+    plans: [DuelPlan; 64] = [DuelPlan {}; 64],
+}
+
+priv fn clear_duel_plans(mut q: DuelSearch) {
+    for i in 0..64u64 { q.plans[i].key = 0 }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn extend_path(path: u32, slot: u64) -> u32 {
+    let entry = slot.to_u32() + 1
+    if path == 0 { return entry }
+    if path & 3 == entry || (path >> 2) & 3 == entry || (path >> 4) & 3 == entry { return path }
+    if path < 4 { path | (entry << 2) } else { path | (entry << 4) }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn put_duel_node(mut q: DuelSearch, node: DuelNode, strict: bool) {
+    if node.health <= 0 && node.turn < q.best { q.best = node.turn }
+    let index = q.count.to_u8()
+    q.count += 1
+    let t = node.turn.to_u8().to_u64()
+    let bit = 1u64 << (t & 63)
+    q.nodes[index.to_u64()] = node
+    if q.occupied[t >> 6] & bit == 0 {
+        q.occupied[t >> 6] |= bit
+        q.heads[t] = index
+        q.tails[t] = index
+        if node.turn < q.front { q.front = node.turn }
+    } else if strict {
+        q.nodes[index.to_u64()].next = q.heads[t]
+        q.heads[t] = index
+    } else {
+        q.nodes[q.tails[t].to_u64()].next = index
+        q.tails[t] = index
+    }
+}
+
+@inline(always)
+priv fn find_duel_front(mut q: DuelSearch) {
+    for word in 0..4u64 {
+        if q.occupied[word] != 0 {
+            q.front = (word * 64 + q.occupied[word].trailing_zeros()).to_i32()
+            return
+        }
+    }
+    q.front = std.i32.MAX
+}
+
+// The rule of dedup_search_turn for a move that is ready on the next turn.
+@inline(always)
+priv fn drop_worse_nodes(mut q: DuelSearch, s: DuelNode) -> bool {
+    let t = s.turn.to_u8().to_u64()
+    let insert = true
+    let prev = 0u8
+    let index = q.heads[t]
+    while index != 0 {
+        let other = q.nodes[index.to_u64()]
+        if other.health == s.health && other.buffs == s.buffs {
+            if other.energy == s.energy && other.debuffs > s.debuffs {
+                if prev == 0 { q.heads[t] = other.next } else { q.nodes[prev.to_u64()].next = other.next }
+                if q.tails[t] == index { q.tails[t] = prev }
+                index = other.next
+                continue
+            }
+            insert = false
+        }
+        prev = index
+        index = other.next
+    }
+    if q.heads[t] == 0 {
+        q.occupied[t >> 6] &= ~(1u64 << (t & 63))
+        find_duel_front(mut q)
+    }
+    insert
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn ceil_div(a: i32, b: i32) -> i32 { (a + b - 1) / b }
+
+// All parts fit: see duel_start. A key is never zero.
+@overflow(wrap)
+@inline(always)
+priv fn duel_plan_key(a: Duelist, d: Duelist, second: bool) -> u64 {
+    let stages = (a.attack + 4) * 16 + d.defense + 4
+    let key = ((((d.hp * 128) + a.energy) * 128 + d.shields) * 256 + stages) * 2 + if second { 1i64 } else { 0i64 }
+    key.to_u64()
+}
+
+// Store the finish turn and the path of the first knockout in turn order.
+@overflow(wrap)
+priv fn find_duel_plan(mut a: Duelist, d: Duelist, second: bool, mut q: DuelSearch, mut abandoned: bool) -> bool {
+    let key = duel_plan_key(a, d, second)
+    let at = (key.wrapping_mul(0x9E3779B97F4A7C15u64)) >> 58
+    let plan = q.plans[at]
+    if plan.key == key {
+        q.best = plan.finish
+        q.path = plan.path
+        return true
+    }
+    if !search_duel(mut a, d, mut q, mut abandoned) { return false }
+    if !abandoned { q.plans[at] = DuelPlan { key, finish: q.best, path: q.path } }
+    true
+}
+
+@overflow(wrap)
+@inline(never)
+priv fn search_duel(mut a: Duelist, d: Duelist, mut q: DuelSearch, mut abandoned: bool) -> bool {
+    let gain = a.gain.to_i32()
+    let turns = a.turns.to_i32()
+    let origin = if a.stacks { DUEL_ORIGIN } else { 0i64 }
+    // The first state can always finish with fast moves. No later turn enters the queue.
+    if origin + (d.hp + a.hits[0] - 1) / a.hits[0] * a.turns >= DUEL_TURNS { abandoned = true; return false }
+    q.count = 1
+    q.occupied = [0; 4]
+    q.front = std.i32.MAX
+    q.best = std.i32.MAX
+    let hits = a.hits
+    let stage = 0i32
+    let cur = DuelNode { turn: origin.to_i32(), energy: a.energy.to_i32(), health: d.hp.to_i32(), shields: d.shields.to_i32() }
+    while cur.health > 0 {
+        cur.buffs = std.num.clamp(cur.buffs, -4, 4)
+        if cur.buffs != stage {
+            hits = duel_hits(mut a, clamp_stage(a.attack + cur.buffs.to_i64()), d.defense, mut abandoned)
+            stage = cur.buffs
+        }
+        if q.count + 7 > DUEL_NODES { abandoned = true; return false }
+        let fast = hits[0].to_i32()
+        let count = ceil_div(cur.health, fast)
+        let farm = cur.turn + count * turns
+        if farm <= q.best {
+            put_duel_node(mut q, DuelNode { turn: farm, energy: cur.energy + gain * count,
+                buffs: cur.buffs, debuffs: cur.debuffs, path: cur.path }, false)
+        }
+        for i in 0..a.count {
+            let slot = a.order[i]
+            let m = a.moves[slot]
+            let cost = m.cost.to_i32()
+            let hit = hits[slot + 1].to_i32()
+            let shielded = if cur.shields > 0 { 1i32 } else { hit }
+            let next = DuelNode { turn: cur.turn + 1, energy: cur.energy - cost, health: cur.health - shielded,
+                shields: std.num.max(0, cur.shields - 1), buffs: cur.buffs + m.attack_delta.to_i32(),
+                debuffs: cur.debuffs + m.debuff_delta.to_i32(), path: extend_path(cur.path, slot) }
+            let ready = cur.energy >= cost
+            if ready {
+                // Only the first turn of the queue can drop or block a state.
+                if next.turn <= q.best && (q.front != next.turn || drop_worse_nodes(mut q, next)) {
+                    put_duel_node(mut q, next, false)
+                }
+            } else {
+                let wait = ceil_div(cost - cur.energy, gain)
+                let later = next
+                later.turn += wait * turns
+                if later.turn <= q.best {
+                    later.energy += gain * wait
+                    later.health -= fast * wait
+                    put_duel_node(mut q, later, true)
+                }
+            }
+            if m.stackable {
+                // Save energy for two moves before the first one lowers Attack.
+                let needed = cost * 2 - cur.energy
+                let wait = if needed > 0 { ceil_div(needed, gain) } else { -(-needed / gain) }
+                let later = next
+                later.turn += wait * turns
+                if later.turn < 0 { abandoned = true; return false }
+                if !(ready && wait == 0) && later.turn <= q.best {
+                    later.energy += gain * wait
+                    later.health -= fast * wait
+                    put_duel_node(mut q, later, !ready)
+                }
+            }
+        }
+        // The fast finish of the first state keeps the queue occupied until a knockout.
+        let t = q.front.to_u8().to_u64()
+        cur = q.nodes[q.heads[t].to_u64()]
+        q.heads[t] = cur.next
+        if cur.next == 0 {
+            q.occupied[t >> 6] &= ~(1u64 << (t & 63))
+            find_duel_front(mut q)
+        }
+    }
+    q.best = cur.turn - origin.to_i32()
+    q.path = cur.path
+    true
+}

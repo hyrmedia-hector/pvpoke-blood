@@ -1,0 +1,89 @@
+namespace pvpoke
+
+priv fn same_use(x: f64, y: f64) -> bool { x == y || (x.is_nan() && y.is_nan()) }
+
+priv fn check_rank_pair(g: Game, shape: RankShape, team: [Fighter], i: u64, t: u64, mut worker: RankDuel) -> bool fails { Invalid } {
+    let left = team[i]
+    let right = team[t]
+    if shape.duels[i].is_none() || shape.duels[t].is_none() || !load_rank_duel(mut worker, shape, i, t) { return false }
+    let played = true
+    for sc in g.data.scenarios {
+        let b = Battle { cp: left.limit, level_cap: left.cap, slots: [.Some(0), .Some(1)], sides: [side(left, 0, 0), side(right, 0, 0)] }
+        for k in 0..2u64 {
+            check_moves(g, b.sides[k].fighter)?
+            b.sides[k].starting_shields = sc.shields[k]
+        }
+        let energy = scenario_energy(g, left, right, [sc.energy[0], sc.energy[1]])
+        for k in 0..2u64 { b.sides[k].start_energy = energy[k] }
+        let obs = NoObserver {}
+        simulate_cached(g, mut b, mut obs, [false, false], .Loop)?
+        if !play_rank_duel(mut worker, shape, i, t, sc) { played = false; continue }
+        for n in 0..2u64 {
+            let k = if n == 0 { worker.duel.left } else { worker.duel.right }
+            let s = b.sides[n]
+            for slot in 0..k.count { assert k.moves[slot].dpe == s.active.dpe[slot] && k.order[slot] == s.active.order[slot] }
+            assert k.best == s.active.best && k.fastest == s.active.fastest
+            assert k.hp == s.hp && k.energy == s.energy && k.shields == s.shields
+            assert k.attack == s.attack && k.defense == s.defense
+        }
+        let row = PlayedRow { totals: Vec.filled(shape.pools[i], 0.0) }
+        record_rank_duel(mut worker, shape, i, t, sc, true, mut row)
+        let expected: [Vec<f64>; 2] = [[], []]
+        generate_aligned_usage(g, b.sides[0], b.sides[1], right.weight, mut expected[0])?
+        generate_aligned_usage(g, b.sides[1], b.sides[0], left.weight, mut expected[1])?
+        let mine = if shape.whole { row.totals } else { row.mine }
+        assert mine.len() == expected[0].len() && row.theirs.len() == expected[1].len()
+        for k in 0..mine.len() { assert same_use(mine[k], expected[0][k]) }
+        for k in 0..row.theirs.len() { assert same_use(unpack_use(row.theirs[k], left.weight), expected[1][k]) }
+        let cell = rank_ratings(b, sc)
+        let kept = read_cell(row.cells, 0)
+        assert kept.rating == cell.rating && kept.opponent == cell.opponent
+        assert kept.adjusted == cell.adjusted && kept.op_adjusted == cell.op_adjusted
+    }
+    played
+}
+
+// One worker plays pairs of a ranking, as in the engine.
+priv fn compare_ranked(g: Game, cp: i64, step: u64, offset: u64) -> DuelCounts fails { Invalid } {
+    let n = g.data.pokemon.len()
+    let counts = DuelCounts {}
+    let team: Vec<Fighter> = []
+    for i in 0..n {
+        if i % step != 0 { continue }
+        for j in [i, if offset % 4 == 3 { i } else { (i * 53 + 17 + offset * 197) % n }] {
+            let .Ok(p) = try fighter(g, g.data.pokemon[j].id, cp, 50.0, (i + offset) % 2 == 0) else { continue }
+            // Whole weights go directly to the totals. Others keep each share.
+            p.weight = (if (cp == 500) == (offset % 2 == 0) { 1.3 } else { 1.0 }) + (i % 4).to_f64()
+            team.push(move p)
+        }
+    }
+    let shape = rank_shape(g, team, rank_indices(team.len()))?
+    let worker = RankDuel {}
+    for i in 1..team.len() {
+        if i % 2 == 0 { continue }
+        if check_rank_pair(g, shape, team, i - 1, i, mut worker)? { counts.duels += 1 }
+        counts.battles += 1
+    }
+    counts
+}
+
+test "a ranked duel gives the same order, battle, rating and usage as the turn loop" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        for cp in [500i64, 1500, 10000] {
+            let counts = compare_ranked(g, cp, 3, 0)?
+            assert counts.battles > 500 && counts.duels * 10 > counts.battles * 8
+        }
+    }
+}
+
+test "a ranked duel gives the same results as the turn loop with other game data" {
+    provide { std.sys.Host } {
+        for seed in 0..3u64 {
+            let g = load("data/gamemaster.json")?
+            change_moves(mut g, seed)
+            let c = compare_ranked(g, 1500, 1, seed)?
+            assert c.battles > 1500 && c.duels > 50 && c.duels < c.battles
+        }
+    }
+}

@@ -1,0 +1,194 @@
+namespace pvpoke
+
+// Every field that a battle can change and a caller can read.
+priv fn check_same_side(x: Side, y: Side) {
+    assert x.hp == y.hp && x.energy == y.energy && x.shields == y.shields
+    assert x.attack == y.attack && x.defense == y.defense && x.cooldown == y.cooldown
+    assert x.active.fast_damage == y.active.fast_damage && x.active.charged_damage == y.active.charged_damage
+    assert x.active.order == y.active.order && x.active.marked == y.active.marked
+    assert x.turn == y.turn && x.turns_to_ko == y.turns_to_ko && x.meters == y.meters
+    assert x.has_acted == y.has_acted && x.fainted_by_charged == y.fainted_by_charged
+    assert x.charged_moves_only == y.charged_moves_only && x.queued_fast_moves == y.queued_fast_moves
+    assert x.shields_used == y.shields_used && x.index == y.index && x.fighter.species == y.fighter.species
+}
+
+priv fn check_same_battle(x: Battle, y: Battle) {
+    for i in 0..2u64 { check_same_side(x.sides[i], y.sides[i]) }
+    assert x.turn == y.turn && x.turns == y.turns && x.last_processed_turn == y.last_processed_turn
+    assert x.time == y.time && x.duration == y.duration && x.display_time == y.display_time
+    assert x.turns_to_win == y.turns_to_win && x.battle_ratings == y.battle_ratings
+    assert x.charged_last_turn == y.charged_last_turn && x.use_priority == y.use_priority
+    assert x.round_charged_move_used == y.round_charged_move_used
+    assert x.round_shield_used == y.round_shield_used && x.round_form_animation == y.round_form_animation
+    assert x.result.slot == y.result.slot && x.result.rating == y.result.rating && x.result.shields == y.result.shields
+    assert x.result.hp == y.result.hp && x.result.energy == y.result.energy && x.result.buffs == y.result.buffs
+    assert x.rng == y.rng
+}
+
+priv fn vary_start(mut s: Side, key: i64, stages: bool) {
+    // Low HP makes the rules for the last turns more frequent.
+    if key % 11 < 4 { s.starting_hp = 1 + key * 7 % 40 }
+    s.starting_shields = key % 3
+    s.start_energy = key * 7 % 101
+    s.start_cooldown = key % 4 * 500
+    s.bait_shields = key / 3 % 3
+    s.optimize_move_timing = key % 5 != 0
+    s.farm_energy = key % 31 == 0
+    s.play = if key % 7 == 0 { .Some(Play { shielded: (key % 3).to_u64(), open: (key / 7 % 2).to_u64() }) } else { .None }
+    if stages {
+        s.start_attack = key % 9 - 4
+        s.start_defense = key / 9 % 9 - 4
+    }
+}
+
+priv fn run_mode(g: Game, mut b: Battle, mode: PlayMode) -> str {
+    let obs = NoObserver {}
+    simulate_cached(g, mut b, mut obs, [false, false], mode) catch {
+        Invalid { reason, .. } => return reason,
+    }
+    ""
+}
+
+// Return true if the duel played the battle. Play it in both modes and compare the results.
+priv fn compare_duel(g: Game, mut quick: Battle, mut full: Battle, a: Side, d: Side, seed: u64, mode: PlayMode) -> bool {
+    for b in [0u64, 1] {
+        let source = if b == 0 { a } else { d }
+        copy_side(mut quick.sides[b], source)
+        copy_side(mut full.sides[b], source)
+    }
+    quick.rng = .Some(Mulberry32.new(seed))
+    full.rng = quick.rng
+    let failure = run_mode(g, mut full, .Loop)
+    assert run_mode(g, mut quick, mode) == failure
+    if !failure.is_empty() { return false }
+    // A private duel skips dropped decisions, and no rule reads the turns that they leave.
+    if mode == .PrivateDuel { for i in 0..2u64 { quick.sides[i].turns_to_ko = full.sides[i].turns_to_ko } }
+    check_same_battle(quick, full)
+    if mode == .Duel {
+        assert quick.actions == full.actions && quick.queued == full.queued && quick.turn_actions == full.turn_actions
+        assert quick.action_index == full.action_index
+        for i in 0..2u64 {
+            let x = quick.damage_table.base_hits(g, i, quick.sides[i], quick.sides[1 - i])
+            let y = full.damage_table.base_hits(g, i, full.sides[i], full.sides[1 - i])
+            assert x.is_some() == y.is_some()
+        }
+    }
+    !quick.duels.is_empty() && !quick.duels[0].state.abandoned && quick.duels[0].state.turn == quick.turn
+}
+
+priv fn duel_battle() -> Battle {
+    Battle { sides: [vacant_side(), vacant_side()], slots: [.Some(0), .Some(1)] }
+}
+
+@derive(Copy)
+priv struct DuelCounts { battles: u64 = 0, duels: u64 = 0, mirrors: u64 = 0 }
+
+// A wide change can send all battles to the turn loop. The comparison then proves nothing.
+priv fn check_duel_counts(c: DuelCounts, least: u64) {
+    assert c.battles >= least && c.duels * 10 > c.battles * 7 && c.mirrors * 20 > c.battles
+}
+
+// Select other pool moves, and sometimes a third charged move. It can be a copy of one of the two.
+priv fn vary_moves(g: Game, mut p: Fighter, n: u64) fails { Invalid } {
+    p.fast = p.fast_pool[n % p.fast_pool.len()]
+    if p.charged_pool.len() < 3 { return }
+    let pool = p.charged_pool.clone()
+    for k in 0..2u64 { p.charged[k] = pool[(n + k) % pool.len()] }
+    if n % 2 == 0 {
+        let extra = g.data.moves[pool[(n + n / 2 % 3) % pool.len()]].id.clone()
+        select_move(g, mut p, .ExtraCharged, extra, 2, false)?
+    }
+}
+
+// Each species meets one opponent per round. Each sixth round is a mirror
+// match of two separate sides. The starts, moves and policies vary. Keep the
+// factors of the two keys: they make the values of the sides independent.
+priv fn compare_duels(g: Game, cp: i64, step: u64, rounds: u64, mode: PlayMode) -> DuelCounts fails { Invalid } {
+    let quick = duel_battle()
+    let full = duel_battle()
+    let counts = DuelCounts {}
+    let n = g.data.pokemon.len()
+    let rosters: [Vec<Option<Fighter>>; 2] = [[], []]
+    for k in 0..2u64 {
+        for s in g.data.pokemon { rosters[k].push((try fighter(g, s.id, cp, 50.0, k == 0)).ok()) }
+    }
+    for round in 0..rounds {
+        for i in 0..n {
+            if (i + round) % step != 0 { continue }
+            let mirror = round % 6 == 5
+            let j = if mirror { i } else { (i * 53 + round * 197 + 17) % n }
+            let .Some(p) = rosters[round % 2][i] else { continue }
+            let .Some(o) = rosters[if round % 3 == 0 { 0u64 } else { 1u64 }][j] else { continue }
+            let a = side(p, 0, 0)
+            let d = side(o, 0, 0)
+            if round % 3 == 1 { vary_moves(g, mut a.fighter, i + round)? }
+            if round % 4 > 1 { vary_moves(g, mut d.fighter, i + round / 2)? }
+            vary_start(mut a, (i * 17 + round * 73).to_i64(), mode == .PrivateDuel)
+            vary_start(mut d, (i * 34 + round * 37 + 43).to_i64(), mode == .PrivateDuel)
+            counts.battles += 1
+            if compare_duel(g, mut quick, mut full, a, d, i + round * 777, mode) {
+                counts.duels += 1
+                if mirror { counts.mirrors += 1 }
+            }
+        }
+    }
+    counts
+}
+
+// A caller can load other game data. Values inside the limits of a duel must
+// give the same battle, and all others must go to the turn loop.
+priv fn change_moves(mut g: Game, seed: u64) {
+    for i in 0..g.data.moves.len() {
+        let n = ((i * 7 + seed * 31) % 96).to_i64()
+        let m = g.data.moves[i].clone()
+        if m.charged {
+            match n % 12 {
+                0 => m.energy = [1i64, 7, 33, 99, 100, 101, 150, 200][(n / 12).to_u64()],
+                1 => m.power = [-20i64, 0, 1, 3, 500, 9999, 10001, 60000][(n / 12).to_u64()],
+                2 => if m.buffs.len() == 2 { m.buffs[(n / 48).to_u64()] = n / 12 * 5 % 19 - 9 },
+                3 => m.apply_chance = (n / 12).to_f64() / 7.0,
+                _ => {}
+            }
+        } else {
+            match n % 12 {
+                0 => m.cooldown = [250i64, 700, 750, 1000, 1250, 2000, 3000, 9000][(n / 12).to_u64()],
+                1 => m.gain = [1i64, 2, 3, 19, 50, 100, 101, 200][(n / 12).to_u64()],
+                2 => m.power = [-20i64, -2, 0, 1, 300, 9999, 10001, 60000][(n / 12).to_u64()],
+                3 => m.turns = n / 12 + 1,
+                4 => {
+                    // Much stored energy and a slow fast move take the plan search far back in time.
+                    m.turns = n / 12 + 8
+                    m.cooldown = m.turns * 500
+                    m.gain = 1
+                },
+                _ => {}
+            }
+        }
+        g.data.moves[i] = move m
+    }
+}
+
+test "a duel gives the same battle as the turn loop with other game data" {
+    provide { std.sys.Host } {
+        for seed in 0..3u64 {
+            let g = load("data/gamemaster.json")?
+            change_moves(mut g, seed)
+            let c = compare_duels(g, 1500, 5, 6, if seed == 1 { .Duel } else { .PrivateDuel })?
+            assert c.battles > 2000 && c.duels > 500 && c.duels < c.battles
+        }
+    }
+}
+
+test "a duel gives the same battle and actions as the turn loop" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        for cp in [500i64, 1500, 10000] { check_duel_counts(compare_duels(g, cp, 7, 6, .Duel)?, 1400) }
+    }
+}
+
+test "a duel gives the same battle as the turn loop from any stat stages" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        check_duel_counts(compare_duels(g, 1500, 5, 6, .PrivateDuel)?, 2000)
+    }
+}
