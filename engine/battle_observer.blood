@@ -26,11 +26,16 @@ priv fn send_events<O: Observer>(b: Battle, mut obs: O, mut cursor: u64) {
 }
 
 pub fn simulate_observed<O: Observer>(g: Game, mut b: Battle, mut obs: O) fails { Invalid } {
-    simulate_cached(g, mut b, mut obs, [false, false])?
+    simulate_cached(g, mut b, mut obs, [false, false], .Loop)?
 }
 
-priv fn simulate_cached<O: Observer>(g: Game, mut b: Battle, mut obs: O, cached: [bool; 2]) fails { Invalid } {
-    run_simulation(g, mut b, mut obs, cached) catch {
+// An observer needs the turn loop. A battle that stays inside the engine does
+// not keep its actions.
+@derive(Copy, std.Eq)
+priv enum PlayMode { Loop, Duel, PrivateDuel }
+
+priv fn simulate_cached<O: Observer>(g: Game, mut b: Battle, mut obs: O, cached: [bool; 2], mode: PlayMode) fails { Invalid } {
+    run_simulation(g, mut b, mut obs, cached, mode) catch {
         Invalid { reason, problems } => {
             if reason.starts_with("battle: ") { fail Invalid { reason, problems } }
             fail Invalid { reason: "battle: $reason", problems }
@@ -38,15 +43,17 @@ priv fn simulate_cached<O: Observer>(g: Game, mut b: Battle, mut obs: O, cached:
     }
 }
 
-priv fn run_simulation<O: Observer>(g: Game, mut b: Battle, mut obs: O, cached: [bool; 2]) fails { Invalid } {
+priv fn run_simulation<O: Observer>(g: Game, mut b: Battle, mut obs: O, cached: [bool; 2], mode: PlayMode) fails { Invalid } {
     begin_cached_pair(g, mut b, cached)?
     let shared = b.shared_slot()
     bind_damage_pair(g, mut b.damage_table, b.sides, shared)
     defer { b.damage_table.bound = false }
-    obs.start(b.sides[0], b.sides[1])
-    loop {
-        run_turn(g, mut b, .None, .None, mut obs)?
-        if b.done() { break }
+    if mode == .Loop || !play_duel(g, mut b, mode == .Duel) {
+        obs.start(b.sides[0], b.sides[1])
+        loop {
+            run_turn(g, mut b, .None, .None, mut obs)?
+            if b.done() { break }
+        }
     }
     finish_simulated(mut b)
 }

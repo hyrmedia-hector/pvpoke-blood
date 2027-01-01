@@ -9,15 +9,21 @@ priv struct RankShape {
     unique: Vec<bool> = [],
     no_form: Vec<bool> = [],
     reusable: Vec<bool> = [],
+    // The fighters that can rank through a duel.
+    duels: Vec<Option<RankedFighter>> = [],
+    yawn: [f64; 2] = [0.0, 0.0],
 }
 
 priv fn rank_shape(g: Game, team: [Fighter], targets: [u64]) -> RankShape fails { Invalid } {
-    let shape = RankShape {}
+    let shape = RankShape { yawn: usage_yawn(g) }
+    let fast: Vec<u64> = []
     for p in team {
         shape.ids.push(p.species_id(g).to_owned())
         shape.pools.push(pool_count(p))
-        shape.unique.push(has_unique_pool_ids(p))
+        let unique = has_unique_pool_ids(p)
+        shape.unique.push(unique)
         let no_form = current_form_change(g, p).is_none()
+        shape.duels.push(ranked_fighter(g, p, no_form, unique, mut fast))
         shape.no_form.push(no_form)
         let blast = false
         let cannon = false
@@ -146,11 +152,11 @@ priv fn record_uses(g: Game, shape: RankShape, i: u64, t: u64, a: Side, d: Side,
     }
 }
 
-priv fn play_rank_cell(g: Game, shape: RankShape, plan: RankPlan,
+// The full battle accepts all fighters. It uses the two sides of the battle.
+priv fn play_full_cell(g: Game, shape: RankShape, plan: RankPlan,
                        i: u64, j: u64, t: u64, sc: Scenario, auto: bool, cacheable: bool,
                        mut b: Battle, cached: [bool; 2], mut mine: RankCache, mut theirs: RankCache, mut out: PlayedRow) fails { Invalid } {
     let pos = i * shape.cols.len() + j
-    let reused = mirrored(shape, plan.symmetric, t, i)
     if auto {
         for k in 0..2u64 {
             try {
@@ -160,34 +166,29 @@ priv fn play_rank_cell(g: Game, shape: RankShape, plan: RankPlan,
                 Invalid { reason, problems } => fail Invalid { reason: "ranker: battle: $reason", problems },
             }
         }
+        out.cells.push(Cell { rating: 500, adjusted: 500.0, opponent: 500, op_adjusted: 500.0 })
     } else {
         play_scenario(g, mut b, sc, i == t, cached) catch {
             Invalid { reason, .. } => fail Invalid { reason: "ranker: $reason" },
         }
-    }
-    if auto {
-        out.cells.push(Cell { rating: 500, adjusted: 500.0, opponent: 500, op_adjusted: 500.0 })
-    } else {
         out.cells.push(rank_ratings(b, sc))
     }
     let row = b.sides[0]
     let target = b.sides[1]
     let reads_target = plan.before[t] == pos || (i != t && plan.last[t] == pos)
     record_uses(g, shape, i, t, row, target, cacheable && plan.last[i] != pos, mut mine, mut out.mine)?
-    if reused {
+    if mirrored(shape, plan.symmetric, t, i) {
         record_uses(g, shape, t, i, target, row, cacheable && !reads_target, mut theirs, mut out.theirs)?
     } else if t == i || reads_target {
         discard_usage(g, target, row, mut theirs.scratch)?
     }
-    if plan.before[t] == pos {
-        out.names.push(RankName { index: t, name: target.fighter.name.clone() })
-    }
-    if plan.last[i] == pos {
-        out.snapshots.push(RankSnapshot { index: i, readout: rank_readout(row.fighter) })
-    }
-    if t != i && plan.last[t] == pos {
-        out.snapshots.push(RankSnapshot { index: t, readout: rank_readout(target.fighter) })
-    }
+}
+
+priv fn record_rank_cell(shape: RankShape, plan: RankPlan, i: u64, j: u64, t: u64, row: Fighter, target: Fighter, mut out: PlayedRow) {
+    let pos = i * shape.cols.len() + j
+    if plan.before[t] == pos { out.names.push(RankName { index: t, name: target.name.clone() }) }
+    if plan.last[i] == pos { out.snapshots.push(RankSnapshot { index: i, readout: rank_readout(row) }) }
+    if t != i && plan.last[t] == pos { out.snapshots.push(RankSnapshot { index: t, readout: rank_readout(target) }) }
 }
 
 priv struct RankLine {
@@ -267,6 +268,7 @@ priv struct RankWorker {
     battle: Battle,
     mine: RankCache = RankCache {},
     theirs: RankCache = RankCache {},
+    ranked: RankDuel = RankDuel {},
 }
 
 priv fn rank_worker(team: [Fighter]) -> RankWorker {
@@ -302,9 +304,21 @@ priv fn play_rank_job(g: Game, team: [Fighter], targets: [u64], shape: RankShape
         worker.mine.valid = false
         worker.theirs.valid = false
         let loaded = false
+        let duels = !auto && i != t && shape.duels[i].is_some() && shape.duels[t].is_some()
+        let prepared = false
         let cached = [false, false]
         for k in 0..plans.len() {
             if outputs[k].error.is_some() || mirrored(shape, plans[k].symmetric, i, t) { continue }
+            if duels && !prepared {
+                duels = load_rank_duel(mut worker.ranked, shape, i, t)
+                prepared = true
+            }
+            if duels && play_rank_duel(mut worker.ranked, shape, i, t, scenarios[k]) {
+                record_rank_duel(mut worker.ranked, shape, i, t, scenarios[k], mirrored(shape, plans[k].symmetric, t, i), mut outputs[k])
+                if loaded { record_rank_cell(shape, plans[k], i, j, t, worker.battle.sides[0].fighter, worker.battle.sides[1].fighter, mut outputs[k]) }
+                else { record_rank_cell(shape, plans[k], i, j, t, worker.battle.sides[0].fighter, worker.sides[t].fighter, mut outputs[k]) }
+                continue
+            }
             if !loaded {
                 worker.battle.slots = [.Some(i), .Some(t)]
                 if i == t {
@@ -314,7 +328,7 @@ priv fn play_rank_job(g: Game, team: [Fighter], targets: [u64], shape: RankShape
                 } else { std.mem.swap(mut worker.sides[t], mut worker.battle.sides[1]) }
                 loaded = true
             }
-            play_rank_cell(g, shape, plans[k], i, j, t, scenarios[k], auto, plans.len() > 1,
+            play_full_cell(g, shape, plans[k], i, j, t, scenarios[k], auto, plans.len() > 1,
                            mut worker.battle, cached, mut worker.mine, mut worker.theirs, mut outputs[k]) catch {
                 Invalid { reason, problems } => {
                     outputs[k].error = .Some(Invalid { reason, problems })
@@ -323,6 +337,7 @@ priv fn play_rank_job(g: Game, team: [Fighter], targets: [u64], shape: RankShape
                     continue
                 },
             }
+            record_rank_cell(shape, plans[k], i, j, t, worker.battle.sides[0].fighter, worker.battle.sides[1].fighter, mut outputs[k])
             if i != t && !auto {
                 cached = [shape.reusable[i] && shape.no_form[t], shape.reusable[t] && shape.no_form[i]]
             }

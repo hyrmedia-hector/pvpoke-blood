@@ -64,25 +64,31 @@ priv fn play_scenario(g: Game, mut b: Battle, sc: Scenario, shared: bool, cached
         sync_shared_side(mut b)
     }
     let obs = NoObserver {}
-    simulate_cached(g, mut b, mut obs, cached)?
+    simulate_cached(g, mut b, mut obs, cached, .PrivateDuel)?
 }
 
-priv fn rank_rating(a: Side, d: Side) -> i64 {
-    let health = a.hp.to_f64() / a.fighter.stats.hp.to_f64()
-    let lost = (d.fighter.stats.hp - d.hp).to_f64() / d.fighter.stats.hp.to_f64()
+priv fn rank_rating(hp: i64, max: i64, other_hp: i64, other_max: i64) -> i64 {
+    let health = hp.to_f64() / max.to_f64()
+    let lost = (other_max - other_hp).to_f64() / other_max.to_f64()
     ((health + lost) * 500.0).floor().to_i64()
 }
 
 priv fn rank_ratings(b: Battle, sc: Scenario) -> Cell {
-    let value = rank_rating(b.sides[0], b.sides[1])
-    let opponent = rank_rating(b.sides[1], b.sides[0])
+    let a = b.sides[0]
+    let d = b.sides[1]
+    rank_cell([a.hp, d.hp], [a.fighter.stats.hp, d.fighter.stats.hp], [a.shields, d.shields], sc)
+}
+
+priv fn rank_cell(hp: [i64; 2], max: [i64; 2], shields: [i64; 2], sc: Scenario) -> Cell {
+    let value = rank_rating(hp[0], max[0], hp[1], max[1])
+    let opponent = rank_rating(hp[1], max[1], hp[0], max[0])
     let adj = value
     let op = opponent
     if value != 500 {
         if value > opponent {
-            adj += 100 * (sc.shields[1] - b.sides[1].shields + b.sides[0].shields)
+            adj += 100 * (sc.shields[1] - shields[1] + shields[0])
         } else {
-            op += 100 * (sc.shields[0] - b.sides[0].shields + b.sides[1].shields)
+            op += 100 * (sc.shields[0] - shields[0] + shields[1])
         }
     }
     Cell { rating: value, adjusted: adj.to_f64(), opponent, op_adjusted: op.to_f64() }

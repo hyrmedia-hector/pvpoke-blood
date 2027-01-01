@@ -1,0 +1,254 @@
+namespace pvpoke
+
+// The time limit ends every battle before this turn.
+priv const DUEL_LAST_TURN: i64 = 1000
+
+priv fn record_duel_action(mut actions: Vec<Action>, actor: u64, turn: i64, kind: ActionKind, priority: i64) -> u64 {
+    let index = actions.len()
+    actions.push(Action { kind, actor, priority, turn })
+    index
+}
+
+priv fn current_damage(a: Duelist) -> bool {
+    a.charged_damage[0] == a.hits[1] && a.charged_damage[1] == a.hits[2] && a.charged_damage[2] == a.hits[3]
+}
+
+// Both decisions of a turn read the waits from the start of the turn.
+@overflow(wrap)
+@inline(always)
+priv fn act_in_duel(mut a: Duelist, mut d: Duelist, mut k: DuelState, actor: u64, mut actions: Vec<Action>) {
+    k.acted[actor] = true
+    // Nothing reads a dropped action, and its decision can change only old damage values.
+    if k.drains && !k.record && current_damage(a) && current_damage(d) {
+        a.ready = k.turn + 1
+        return
+    }
+    let choice = decide_duel(mut a, mut d, actor == 1, k.turn, mut k.search, mut k.stack, mut k.abandoned)
+    let action = 0u64
+    if k.record {
+        action = if choice == 0 { record_duel_action(mut actions, actor, k.turn, .Fast, 0) }
+            else {
+                let slot = a.positions[choice.to_u64() - 1]
+                record_duel_action(mut actions, actor, k.turn, .Charged(.Slot(slot)), if a.faster { 11 } else { 10 })
+            }
+    }
+    // A turn after a charged move drops the new action. The side acts again on the next turn.
+    if k.drains {
+        a.ready = k.turn + 1
+    } else if choice == 0 {
+        a.ready = k.turn + a.turns
+        a.due = a.ready - 1
+        a.queued += 1
+        a.fast_action = action
+    } else {
+        a.ready = k.turn + 1
+        a.charge = choice
+        a.charged_action = action
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn land_fast_move(mut a: Duelist, mut d: Duelist, mut k: DuelState, mut actions: Vec<Action>) {
+    if a.due > k.turn { return }
+    a.due = NEVER
+    k.landed += 1
+    if d.hp < 1 || (a.hp < 1 && a.fainted) { return }
+    if k.record {
+        actions[a.fast_action].valid = true
+        actions[a.fast_action].processed = true
+    }
+    a.fast_damage = a.hits[0]
+    a.energy = std.num.min(100, a.energy + a.gain)
+    d.hp = std.num.max(0, d.hp - a.hits[0])
+    if d.hp <= 0 { d.fainted = false }
+}
+
+// See apply_move_buffs. True means that the stages of a side can differ.
+priv fn apply_duel_buffs(mut a: Duelist, mut d: Duelist, slot: u64, mut rng: Option<Mulberry32>) -> bool {
+    let m = a.moves[slot]
+    if !m.has_buffs && !m.marked { return false }
+    let roll = 0.0
+    if rng is .Some(source) {
+        let next = source
+        roll = next.next_f64()
+        rng = .Some(next)
+    }
+    roll -= 1.0
+    if m.certain { roll += 1.0 }
+    let meter = a.meters[slot]
+    if meter >= 0.0 && m.chance < 1.0 {
+        a.meters[slot] = meter + m.chance
+        if meter.floor() < a.meters[slot].floor() { roll += 2.0 }
+    }
+    if m.marked || !(m.certain || (m.has_buffs && roll > 1.0 - m.chance)) { return false }
+    a.attack = clamp_stage(a.attack + m.own[0])
+    a.defense = clamp_stage(a.defense + m.own[1])
+    d.attack = clamp_stage(d.attack + m.foe[0])
+    d.defense = clamp_stage(d.defense + m.foe[1])
+    true
+}
+
+priv fn refresh_duel_hits(mut a: Duelist, mut d: Duelist, mut abandoned: bool) {
+    a.hits = duel_hits(mut a, a.attack, d.defense, mut abandoned)
+    d.hits = duel_hits(mut d, d.attack, a.defense, mut abandoned)
+}
+
+priv fn land_charged_move(mut a: Duelist, mut d: Duelist, mut k: DuelState, mut actions: Vec<Action>) {
+    if a.charge == 0 { return }
+    let chosen = a.charge.to_u64() - 1
+    a.charge = 0
+    k.landed += 1
+    k.charged = true
+    if k.priority && a.hp < 1 && a.fainted { return }
+    if k.record {
+        actions[a.charged_action].valid = true
+        actions[a.charged_action].processed = true
+    }
+    let slot = a.moves[chosen].slot
+    let hit = a.hits[slot + 1]
+    a.charged_damage[slot] = hit
+    a.energy -= a.moves[slot].cost
+    if k.priority && k.charges > 0 && !k.shielded { k.time += MINIGAME_MS }
+    if d.shields > 0 && duel_shields(mut a, d, slot, mut k.abandoned) {
+        d.shields -= 1
+        k.shielded = true
+        if k.charges == 0 { k.time += MINIGAME_MS }
+        hit = 1
+    }
+    d.hp = std.num.max(0, d.hp - hit)
+    if apply_duel_buffs(mut a, mut d, slot, mut k.rng) { refresh_duel_hits(mut a, mut d, mut k.abandoned) }
+    if d.hp <= 0 { d.fainted = true }
+    k.charges += 1
+}
+
+// Nothing happens before the next decision or landing. The time limit can end the battle first.
+@overflow(wrap)
+@inline(always)
+priv fn skip_duel_turns(mut k: DuelState, next: i64) -> bool {
+    let count = std.num.min(next - k.turn - 1, (240000 - k.time) / 500 + 1)
+    if count <= 0 { return false }
+    k.turn += count
+    k.time += 500 * count
+    k.display_time += 500 * count
+    k.acted = [false, false]
+    k.landed = 0
+    k.charges = 0
+    k.shielded = false
+    k.charged = false
+    k.drains = false
+    k.time > 240000
+}
+
+priv fn run_duel(mut duel: Duel, mut actions: Vec<Action>) {
+    duel.state.turn = 0
+    duel.state.time = 0
+    duel.state.display_time = 0
+    duel.state.charged = false
+    duel.state.abandoned = false
+    refresh_duel_hits(mut duel.left, mut duel.right, mut duel.state.abandoned)
+    play_duel_turns(mut duel.left, mut duel.right, mut duel.state, mut actions)
+}
+
+// The turn on which a side can use its first charged move, if it uses only fast moves until then.
+@overflow(wrap)
+@inline(always)
+priv fn first_choice(a: Duelist) -> i64 {
+    if !a.can_choose { return DUEL_LAST_TURN }
+    // The pending move lands before the side is ready.
+    let energy = a.energy + if a.due == NEVER { 0 } else { a.gain }
+    if energy >= a.cheapest { return a.ready }
+    a.ready + (a.cheapest - energy + a.gain - 1) / a.gain * a.turns
+}
+
+// The fast moves that land before this turn.
+@overflow(wrap)
+@inline(always)
+priv fn fast_landings(a: Duelist, turn: i64) -> i64 {
+    (if a.due < turn { 1 } else { 0 }) + if a.ready < turn { (turn - a.ready) / a.turns } else { 0 }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn land_fast_moves(mut a: Duelist, mut d: Duelist, turn: i64, count: i64) {
+    if count > 0 {
+        a.fast_damage = a.hits[0]
+        a.energy = std.num.min(100, a.energy + a.gain * count)
+        d.hp -= a.hits[0] * count
+    }
+    if a.ready < turn {
+        let started = (turn - a.ready + a.turns - 1) / a.turns
+        a.ready += started * a.turns
+        a.due = if a.ready > turn { a.ready - 1 } else { NEVER }
+    } else if a.due < turn { a.due = NEVER }
+}
+
+// Go to the next turn on which a side can use a charged move. Each side repeats
+// its fast move until then, so the turns between need no decision. Stop before
+// a knockout and near the time limit.
+@overflow(wrap)
+@inline(always)
+priv fn skip_to_choice(mut a: Duelist, mut d: Duelist, mut k: DuelState) {
+    let turn = std.num.min(first_choice(a), first_choice(d))
+    let count = turn - k.turn - 1
+    if count <= 0 || k.time + 500 * count > 240000 { return }
+    let left = fast_landings(a, turn)
+    let right = fast_landings(d, turn)
+    if d.hp <= a.hits[0] * left || a.hp <= d.hits[0] * right { return }
+    land_fast_moves(mut a, mut d, turn, left)
+    land_fast_moves(mut d, mut a, turn, right)
+    k.turn += count
+    k.time += 500 * count
+    k.display_time += 500 * count
+    k.charged = false
+}
+
+@overflow(wrap)
+priv fn play_duel_turns(mut a: Duelist, mut d: Duelist, mut k: DuelState, mut actions: Vec<Action>) {
+    loop {
+        if !k.record && !k.charged { skip_to_choice(mut a, mut d, mut k) }
+        let next = std.num.min(std.num.min(a.ready, d.ready), std.num.min(a.due, d.due))
+        if next > k.turn + 1 && skip_duel_turns(mut k, next) {
+            a.queued = if a.due == NEVER { 0 } else { 1 }
+            d.queued = if d.due == NEVER { 0 } else { 1 }
+            return
+        }
+        k.turn += 1
+        k.drains = k.charged
+        k.landed = 0
+        k.charges = 0
+        k.shielded = false
+        k.charged = false
+        a.queued = if a.due == NEVER { 0 } else { 1 }
+        d.queued = if d.due == NEVER { 0 } else { 1 }
+        a.wait = a.ready - k.turn
+        d.wait = d.ready - k.turn
+        k.acted = [false, false]
+        if a.wait == 0 { act_in_duel(mut a, mut d, mut k, 0, mut actions) }
+        if d.wait == 0 { act_in_duel(mut d, mut a, mut k, 1, mut actions) }
+        if a.charge != 0 || d.charge != 0 {
+            if d.faster {
+                land_charged_move(mut d, mut a, mut k, mut actions)
+                land_charged_move(mut a, mut d, mut k, mut actions)
+            } else {
+                land_charged_move(mut a, mut d, mut k, mut actions)
+                land_charged_move(mut d, mut a, mut k, mut actions)
+            }
+        }
+        // Two fast moves on the same turn both land. Their order does not change the state.
+        land_fast_move(mut a, mut d, mut k, mut actions)
+        land_fast_move(mut d, mut a, mut k, mut actions)
+        if k.charges == 0 {
+            k.time += 500
+            k.display_time += 500
+        } else {
+            k.time += if k.shielded { 10000 * (k.charges - 1) } else { 10000 }
+            // Both sides act on the next turn, and the pending moves land on it.
+            a.ready = k.turn + 1
+            d.ready = a.ready
+            a.due = if a.due == NEVER { NEVER } else { a.ready }
+            d.due = if d.due == NEVER { NEVER } else { a.ready }
+        }
+        if a.hp <= 0 || d.hp <= 0 || k.time > 240000 || k.abandoned { return }
+    }
+}

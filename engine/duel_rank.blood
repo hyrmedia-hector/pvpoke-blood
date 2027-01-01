@@ -1,0 +1,363 @@
+namespace pvpoke
+
+// A ranked battle as a duel. One profile for each fighter of the list replaces
+// the resets, the move order and the move usage of the turn loop.
+
+@derive(Copy)
+priv struct UsageMove {
+    base: f64,
+    mega: f64,
+    kind: u64,
+    energy: i64,
+    cost4: f64,
+    // The square of the buff factor of charged_weight.
+    factor: f64,
+    // The factor of buffed_dpe. A selected move ignores its buffs.
+    scale: f64,
+}
+
+@derive(Copy)
+priv struct UsageFast {
+    base: f64,
+    mega: f64,
+    kind: u64,
+    // The place of the move in the fast moves of all fighters in the ranking.
+    place: u64,
+    turns: f64,
+    gain4: f64,
+    // The terms of calculate_cycle_dpt.
+    count: f64,
+    duration: f64,
+}
+
+@derive(Copy)
+priv struct WeightedMove { index: u64, damage: f64, dpe: f64, weight: f64 }
+
+priv struct RankedFighter {
+    profile: DuelProfile,
+    hp: i64,
+    cooldown: i64,
+    weight: f64,
+    fast: Vec<UsageFast> = [],
+    charged: Vec<UsageMove> = [],
+}
+
+priv fn usage_yawn(g: Game) -> [f64; 2] {
+    let .Some(index) = g.moves.lookup("YAWN") else { return [0.0, 0.0] }
+    let m = g.data.moves[index]
+    let count = 150.0 / m.gain.to_f64()
+    [count, count * (m.cooldown.to_f64() / 500.0) + 1.0]
+}
+
+// None means that the rank worker must use the full battle for this fighter.
+priv fn ranked_fighter(g: Game, p: Fighter, no_form: bool, unique: bool, mut fast: Vec<u64>) -> Option<RankedFighter> {
+    let native = g.data.pokemon[p.species].native_stat_buffs
+    if !no_form || !unique || !p.fast_selected || !p.marked.is_empty() || marks_moves(g, p) || !p.form_moves.is_empty() ||
+        p.charged_pool.is_empty() || native[0] != 0 || native[1] != 0 || p.start_stat_buffs != [0i64, 0] ||
+        g.data.settings.max_buff_stages != 4 || g.moves.lookup("YAWN").is_none() || (try check_moves(g, p)).is_err() { return .None }
+    let s = side(p, 0, 0)
+    if !duel_start(s) { return .None }
+    // The profile reads the effects of the selected moves from the last reset.
+    reset_neutral(g, mut s)
+    let profile = DuelProfile {}
+    if !fill_duel_profile(g, s, mut profile) { return .None }
+    let r = RankedFighter { profile: move profile, hp: s.hp, cooldown: s.cooldown, weight: p.weight }
+    for index in p.fast_pool {
+        let m = g.data.moves[index]
+        let .Some(strike) = strike_base(g, s, m) else { return .None }
+        if !within(m.gain, 1, 100) || m.cooldown <= 0 || m.gain != m.usage_power.gain || m.cooldown != m.usage_power.cooldown { return .None }
+        let turns = m.cooldown.to_f64() / 500.0
+        let count = 150.0 / m.gain.to_f64()
+        let place = fast.index_of(index) ?? fast.len()
+        if place == fast.len() { fast.push(index) }
+        r.fast.push(UsageFast { base: strike.power, mega: strike.mega, kind: strike.kind, place, turns,
+            gain4: m.usage_power.gain4, count, duration: count * turns + 1.0 })
+    }
+    for extra in [false, true] {
+        for index in if extra { p.extra_pool } else { p.charged_pool } {
+            let m = g.data.moves[index]
+            let .Some(strike) = strike_base(g, s, m) else { return .None }
+            if !within(m.energy, 1, 1000) || m.energy != m.usage_power.energy { return .None }
+            let factor = buff_factor(m)
+            let scale = dpe_scale(g, m)
+            for i in 0..p.count {
+                if p.charged[i] == index && extra == (p.slot_positions[i] == 2) { scale = 1.0 }
+            }
+            r.charged.push(UsageMove { base: strike.power, mega: strike.mega, kind: strike.kind, energy: m.energy,
+                cost4: m.usage_power.cost4, factor: factor * factor, scale })
+        }
+    }
+    .Some(move r)
+}
+
+// See ordered_moves. The fighters of a duel have no marked moves.
+priv fn order_duel_moves(mut k: Duelist) {
+    let hits = [k.hits[1], k.hits[2], k.hits[3]]
+    for i in 0..k.count {
+        let m = k.moves[i]
+        k.moves[i].dpe = hits[i].to_f64() / m.cost.to_f64() * m.scale
+        let j = i
+        while j > 0 && m.cost < k.moves[k.order[j - 1]].cost {
+            k.order[j] = k.order[j - 1]
+            j -= 1
+        }
+        k.order[j] = i
+    }
+    if k.count == 0 {
+        k.cheapest = NEVER
+        return
+    }
+    k.fastest = k.order[0]
+    k.cheapest = k.moves[k.fastest].cost
+    for i in 1..k.count { prefer_duel_move(mut k, i, hits) }
+    for i in 0..k.count { k.moves[i].dpe = hits[i].to_f64() / k.moves[i].cost.to_f64() }
+    k.best = best_duel_move(k)
+}
+
+// See prefer_move.
+priv fn prefer_duel_move(mut k: Duelist, i: u64, hits: [i64; 3]) {
+    for rule in 0..6 {
+        let first = k.order[0]
+        let next = k.order[i]
+        let m = k.moves[next]
+        let base = k.moves[first]
+        let delta = m.cost - base.cost
+        let rotate = match rule {
+            0 => delta == 0 && !m.debuff && (m.has_buffs || hits[next] > hits[first]),
+            1 => delta == 0 && !m.debuff && more_likely(m, base),
+            2 => delta <= 10 && !m.debuff && m.boost && base.dpe - m.dpe < 0.3,
+            3 => delta <= 10 && base.attack_debuff && !m.debuff,
+            4 => delta <= 10 && base.debuff && base.cost > 50 && !m.debuff,
+            _ => delta <= 5 && m.boost,
+        }
+        if rotate {
+            for j in 1..k.count { k.order[j - 1] = k.order[j] }
+            k.order[k.count - 1] = first
+        }
+    }
+}
+
+priv fn more_likely(a: DuelMove, b: DuelMove) -> bool { a.has_buffs && b.has_buffs && a.chance > b.chance }
+
+// See best_move.
+priv fn best_duel_move(k: Duelist) -> u64 {
+    let first = k.order[0]
+    let best = first
+    for i in 0..k.count {
+        let slot = k.order[i]
+        let m = k.moves[slot]
+        let top = k.moves[best]
+        let gain = m.dpe - top.dpe
+        if gain > 0.3 || (gain > 0.03 && !m.super_power && !top.boost) { best = slot }
+        if (m.dpe - k.moves[best].dpe).abs() < 0.03 && !m.debuff && more_likely(m, k.moves[best]) { best = slot }
+        if m.obstruct { best = slot }
+    }
+    let lead = k.moves[first]
+    if lead.obstruct && lead.cost - k.moves[best].cost <= 5 && lead.dpe / k.moves[best].dpe > 0.2 { return first }
+    best
+}
+
+// The move usage of one side of a pair, by its stages after the battle.
+priv struct DuelUses {
+    stages: Vec<i64> = [],
+    values: Vec<f64> = [],
+}
+
+// The roots are valid for one RankShape, so each ranking needs a new RankDuel.
+priv struct RankDuel {
+    duel: Duel = Duel {},
+    mine: DuelUses = DuelUses {},
+    theirs: DuelUses = DuelUses {},
+    usage: UsageWork = UsageWork {},
+}
+
+priv struct UsageWork {
+    items: Vec<WeightedMove> = [],
+    // The fifth roots of fast_weight by move and damage. Zero means that no fighter needed the value.
+    roots: Vec<f64> = [],
+}
+
+// Prepare both sides for all scenarios of a pair.
+priv fn load_rank_duel(mut r: RankDuel, shape: RankShape, i: u64, t: u64) -> bool {
+    let .Some(a) = shape.duels[i] else { return false }
+    let .Some(d) = shape.duels[t] else { return false }
+    if !can_duel(a.profile, d.profile) { return false }
+    r.mine.stages.clear()
+    r.mine.values.clear()
+    r.theirs.stages.clear()
+    r.theirs.values.clear()
+    load_duelist(mut r.duel.left, a.profile, d.profile)
+    load_duelist(mut r.duel.right, d.profile, a.profile)
+    r.duel.state.priority = a.profile.atk != d.profile.atk
+    r.duel.state.record = false
+    clear_duel_plans(mut r.duel.state.search)
+    r.duel.state.rng = .None
+    r.duel.state.abandoned = false
+    r.duel.left.hits = duel_hits(mut r.duel.left, 0, 0, mut r.duel.state.abandoned)
+    r.duel.right.hits = duel_hits(mut r.duel.right, 0, 0, mut r.duel.state.abandoned)
+    order_duel_moves(mut r.duel.left)
+    order_duel_moves(mut r.duel.right)
+    !r.duel.state.abandoned
+}
+
+priv fn start_ranked(mut k: Duelist, p: RankedFighter, shields: i64, energy: i64, hits: [i64; 4]) {
+    k.hp = p.hp
+    k.energy = energy
+    k.shields = shields
+    k.attack = 0
+    k.defense = 0
+    k.fast_damage = hits[0]
+    k.charged_damage = [hits[1], hits[2], hits[3]]
+    start_duel_turns(mut k, p.cooldown)
+}
+
+// See scenario_energy.
+priv fn duel_energy(a: RankedFighter, d: RankedFighter, sc: Scenario) -> [i64; 2] {
+    let first = a.profile
+    let count = std.num.max(1, sc.energy[0] / first.turns)
+    [if sc.energy[0] == 0 { 0 } else { std.num.min(100, first.gain * count) },
+        if sc.energy[1] == 0 { 0 } else { std.num.min(100, d.profile.gain * count) }]
+}
+
+// False means that the full battle must play this scenario.
+priv fn play_rank_duel(mut r: RankDuel, shape: RankShape, i: u64, t: u64, sc: Scenario) -> bool {
+    let .Some(a) = shape.duels[i] else { return false }
+    let .Some(d) = shape.duels[t] else { return false }
+    if !within(sc.shields[0], 0, 100) || !within(sc.shields[1], 0, 100) ||
+        !within(sc.energy[0], 0, 1000) || !within(sc.energy[1], 0, 1000) { return false }
+    let energy = duel_energy(a, d, sc)
+    let left = duel_hits(mut r.duel.left, 0, 0, mut r.duel.state.abandoned)
+    let right = duel_hits(mut r.duel.right, 0, 0, mut r.duel.state.abandoned)
+    start_ranked(mut r.duel.left, a, sc.shields[0], energy[0], left)
+    start_ranked(mut r.duel.right, d, sc.shields[1], energy[1], right)
+    let unused: Vec<Action> = []
+    run_duel(mut r.duel, mut unused)
+    !r.duel.state.abandoned
+}
+
+// The table has one row for each fast move. More damage is rare.
+priv const ROOT_HITS: u64 = 64
+
+// See fast_weight.
+priv fn usage_root(mut roots: Vec<f64>, m: UsageFast, hit: i64) -> f64 {
+    let column = hit.to_u64()
+    if column >= ROOT_HITS { return (hit.to_f64() / m.turns * m.gain4).pow(0.2) }
+    let at = m.place * ROOT_HITS + column
+    if at >= roots.len() {
+        let missing = (m.place + 1) * ROOT_HITS - roots.len()
+        roots.reserve(missing)
+        for _ in 0..missing { roots.push(0.0) }
+    }
+    if roots[at] == 0.0 { roots[at] = (hit.to_f64() / m.turns * m.gain4).pow(0.2) }
+    roots[at]
+}
+
+// See usage_pools. The items go by weight. Their order is the order of the sum.
+priv fn weigh_charged_moves(a: RankedFighter, ratio: f64, types: [f64; 18], mut items: Vec<WeightedMove>) -> f64 {
+    items.clear()
+    for i in 0..a.charged.len() {
+        let m = a.charged[i]
+        let damage = ((m.base * ratio * types[m.kind] * m.mega * 0.5 * BONUS).floor().to_i64() + 1).to_f64()
+        let item = WeightedMove { index: i, damage, dpe: damage / m.energy.to_f64() * m.scale,
+            weight: damage * damage / m.cost4 * m.factor }
+        items.push(item)
+        let j = i
+        while j > 0 && item.dpe > items[j - 1].dpe {
+            items[j] = items[j - 1]
+            j -= 1
+        }
+        items[j] = item
+    }
+    let highest = items[0].dpe
+    // Equal weights keep the order of the first sort.
+    for i in 1..items.len() {
+        let item = items[i]
+        let j = i
+        while j > 0 && item.weight > items[j - 1].weight {
+            items[j] = items[j - 1]
+            j -= 1
+        }
+        items[j] = item
+    }
+    for i in 1..items.len() {
+        let m = a.charged[items[i].index]
+        for j in 0..i {
+            let prior = a.charged[items[j].index]
+            if m.kind == prior.kind && m.energy >= prior.energy && items[i].dpe / items[j].dpe < 1.3 {
+                items[i].weight *= 0.5
+                break
+            }
+        }
+    }
+    highest
+}
+
+priv fn usage_share(weight: f64, sum: f64, scale: f64) -> f64 { (weight / sum * 100.0).round() * scale }
+
+// See append_aligned_usage. All weights are numbers here.
+priv fn append_ranked_usage(a: RankedFighter, d: RankedFighter, yawn: [f64; 2], attack: i64, defense: i64,
+                            mut work: UsageWork, mut out: Vec<f64>) {
+    let ratio = a.profile.attacks[(attack + 4).to_u64()] / d.profile.defenses[(defense + 4).to_u64()]
+    let types = d.profile.weakness
+    let highest = weigh_charged_moves(a, ratio, types, mut work.items)
+    if a.fast.len() == 1 {
+        out.push(100.0 * d.weight)
+    } else {
+        let top = work.items[0]
+        let extra = top.damage * (150.0 / a.charged[top.index].energy.to_f64() - 1.0)
+        let baseline = (yawn[0] * 1.0 + extra + 1.0) / yawn[1]
+        let exponent = if highest - 1.0 < 1.0 { 1.0 } else { highest - 1.0 }
+        let sum = 0.0
+        let at = out.len()
+        for m in a.fast {
+            let hit = (m.base * ratio * types[m.kind] * m.mega * 0.5 * BONUS).floor().to_i64() + 1
+            let benefit = (m.count * hit.to_f64() + extra + 1.0) / m.duration - baseline
+            let speed = usage_root(mut work.roots, m, hit)
+            if exponent != 1.0 { speed = speed.pow(exponent) }
+            let weight = (if benefit < 0.1 { 0.1 } else { benefit }) * speed
+            sum += weight
+            out.push(weight)
+        }
+        for k in at..out.len() { out[k] = usage_share(out[k], sum, d.weight) }
+    }
+    let sum = 0.0
+    for item in work.items { sum += item.weight }
+    let at = out.len()
+    for item in work.items { out.push(0.0) }
+    for item in work.items { out[at + item.index] = usage_share(item.weight, sum, d.weight) }
+}
+
+priv fn copy_uses(values: [f64], at: u64, width: u64, mut out: Vec<f64>) {
+    for i in at..at + width { out.push(values[i]) }
+}
+
+// The stages of a side and its opponent after the battle decide its move usage.
+priv fn record_duel_uses(a: RankedFighter, d: RankedFighter, yawn: [f64; 2], attack: i64, defense: i64,
+                         mut uses: DuelUses, mut work: UsageWork, mut out: Vec<f64>) {
+    let width = a.fast.len() + a.charged.len()
+    let key = attack * 16 + defense
+    for k in 0..uses.stages.len() {
+        if uses.stages[k] == key {
+            copy_uses(uses.values, k * width, width, mut out)
+            return
+        }
+    }
+    let at = uses.values.len()
+    append_ranked_usage(a, d, yawn, attack, defense, mut work, mut uses.values)
+    uses.stages.push(key)
+    copy_uses(uses.values, at, width, mut out)
+}
+
+priv fn duel_cell(duel: Duel, sc: Scenario) -> Cell {
+    rank_cell([duel.left.hp, duel.right.hp], [duel.left.max_hp, duel.right.max_hp], [duel.left.shields, duel.right.shields], sc)
+}
+
+priv fn record_rank_duel(mut r: RankDuel, shape: RankShape, i: u64, t: u64, sc: Scenario, reused: bool, mut out: PlayedRow) {
+    let .Some(a) = shape.duels[i] else { return }
+    let .Some(d) = shape.duels[t] else { return }
+    out.cells.push(duel_cell(r.duel, sc))
+    record_duel_uses(a, d, shape.yawn, r.duel.left.attack, r.duel.right.defense, mut r.mine, mut r.usage, mut out.mine)
+    if reused {
+        record_duel_uses(d, a, shape.yawn, r.duel.right.attack, r.duel.left.defense, mut r.theirs, mut r.usage, mut out.theirs)
+    }
+}
