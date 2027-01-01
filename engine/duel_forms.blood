@@ -16,6 +16,8 @@ priv enum DuelTrigger {
 priv struct DuelForm {
     fighter: Fighter,
     profile: DuelProfile,
+    // The facts for the move order, without the damage.
+    moves: [OrderedMove; 3] = [OrderedMove {}; 3],
     trigger: DuelTrigger = .None,
     next: u64 = 0,
     native: [i64; 2] = [0, 0],
@@ -52,7 +54,9 @@ priv fn duel_form(g: Game, mut s: Side, mut out: Vec<DuelForm>) -> Option<str> {
     let profile = DuelProfile {}
     if !fill_duel_profile(g, s, mut profile) { return .None }
     let native = buff_pair(g.data.pokemon[s.fighter.species].native_stat_buffs)
-    out.push(DuelForm { fighter: s.fighter.clone(), profile: move profile, trigger, native })
+    let form = DuelForm { fighter: s.fighter.clone(), profile: move profile, trigger, native }
+    for i in 0..s.fighter.count { form.moves[i] = ordered_move(g, g.data.moves[s.fighter.charged[i]], false, 0) }
+    out.push(move form)
     .Some(move change.1)
 }
 
@@ -114,7 +118,7 @@ priv fn change_duel_form(mut a: Duelist, mut d: Duelist, mut abandoned: bool) {
         a.charged_damage[i] = a.hits[i + 1]
         a.meters[i] = a.moves[i].meter
     }
-    order_duel_moves(mut a)
+    order_duel_moves(mut a, a.forms[next].moves)
 }
 
 // See decide_action. Without shields, the first rule after a sure knockout

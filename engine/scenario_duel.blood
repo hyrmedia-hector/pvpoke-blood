@@ -204,7 +204,7 @@ priv fn scenario_order(g: Game, mut m: ScenarioMember, mut k: Duelist, attack: i
 
 priv fn start_scenario_side(mut k: Duelist, active: Active, s: ScenarioStart, shields: i64, bait: i64) {
     if k.form != 0 { load_duel_form(mut k, 0) }
-    load_duel_order(mut k, active)
+    load_duel_order(mut k, active_order(active))
     k.hp = s.hp
     k.energy = s.energy
     k.shields = shields

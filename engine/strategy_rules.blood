@@ -1,0 +1,70 @@
+namespace pvpoke
+
+// The rules that choose between charged moves by cost, DPE and stat changes.
+// The turn loop and the duel both use them.
+
+@derive(Copy)
+priv struct ChoiceMove { cost: i64, hit: i64, dpe: f64, debuff: bool, boost: bool }
+
+priv trait ChoiceSide {
+    fn choice_move(a: Self, slot: u64) -> ChoiceMove
+    fn active_slots(a: Self) -> [u64; 3]
+    fn move_count(a: Self) -> u64
+    fn stored_energy(a: Self) -> i64
+    fn health(a: Self) -> f64
+}
+
+@inline(always)
+priv fn saves_energy_to_bait<S: ChoiceSide>(a: S, first: u64) -> bool {
+    let order = a.active_slots()
+    let lead = a.choice_move(order[0])
+    let plan = a.choice_move(first)
+    for i in 1..a.move_count() {
+        let m = a.choice_move(order[i])
+        if a.stored_energy() < m.cost && m.dpe > plan.dpe && !(m.dpe / lead.dpe <= 1.5 && lead.boost) { return true }
+    }
+    false
+}
+
+// Each preference can replace the planned move only with the first active move.
+@inline(always)
+priv fn prefer_first_move<S: ChoiceSide>(a: S, foe_hp: i64, foe_shields: i64, first: u64) -> u64 {
+    let active = a.active_slots()[0]
+    let lead = a.choice_move(active)
+    let plan = a.choice_move(first)
+    let better = lead.dpe > plan.dpe
+    let safe = !lead.debuff
+    if foe_shields > 0 && lead.cost <= plan.cost && better && safe { return active }
+    if foe_shields == 0 && plan.debuff && plan.cost > 50 && a.health() > 0.5 && foe_hp > 0 &&
+        plan.hit.to_f64() / foe_hp.to_f64() < 0.8 { return active }
+    if better {
+        if lead.cost == plan.cost && safe { return active }
+        if lead.cost - 10 <= plan.cost && plan.debuff && safe { return active }
+        if lead.cost - plan.cost <= 5 && lead.boost { return active }
+    }
+    first
+}
+
+@inline(always)
+priv fn avoid_debuffing_move<S: ChoiceSide>(a: S, foe_hp: i64, foe_shields: i64, initial: u64, bait: bool) -> u64 {
+    let first = initial
+    let order = a.active_slots()
+    let plan = a.choice_move(first)
+    if plan.debuff && (foe_shields == 0 || (bait && foe_shields > 0)) {
+        for i in 1..a.move_count() {
+            let m = a.choice_move(order[i])
+            if (foe_shields == 0 || (a.stored_energy() >= m.cost && plan.debuff)) && m.dpe > plan.dpe && !m.debuff {
+                first = order[i]
+                plan = m
+            }
+        }
+    }
+    let lead = a.choice_move(order[0])
+    if foe_shields > 0 && lead.debuff && (bait || foe_hp - lead.hit > 10) {
+        for i in 1..a.move_count() {
+            let m = a.choice_move(order[i])
+            if !m.debuff && m.cost - lead.cost <= 10 && m.dpe / lead.dpe > 0.7 { first = order[i] }
+        }
+    }
+    first
+}

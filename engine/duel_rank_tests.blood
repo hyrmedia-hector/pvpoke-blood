@@ -1,5 +1,7 @@
 namespace pvpoke
 
+priv fn same_use(x: f64, y: f64) -> bool { x == y || (x.is_nan() && y.is_nan()) }
+
 priv fn check_rank_pair(g: Game, shape: RankShape, team: [Fighter], i: u64, t: u64, mut worker: RankDuel) -> bool fails { Invalid } {
     let left = team[i]
     let right = team[t]
@@ -29,9 +31,10 @@ priv fn check_rank_pair(g: Game, shape: RankShape, team: [Fighter], i: u64, t: u
         let expected: [Vec<f64>; 2] = [[], []]
         generate_aligned_usage(g, b.sides[0], b.sides[1], right.weight, mut expected[0])?
         generate_aligned_usage(g, b.sides[1], b.sides[0], left.weight, mut expected[1])?
-        assert (if shape.whole { row.totals } else { row.mine }) == expected[0]
-        assert row.theirs.len() == expected[1].len()
-        for k in 0..row.theirs.len() { assert unpack_use(row.theirs[k], left.weight) == expected[1][k] }
+        let mine = if shape.whole { row.totals } else { row.mine }
+        assert mine.len() == expected[0].len() && row.theirs.len() == expected[1].len()
+        for k in 0..mine.len() { assert same_use(mine[k], expected[0][k]) }
+        for k in 0..row.theirs.len() { assert same_use(unpack_use(row.theirs[k], left.weight), expected[1][k]) }
         let cell = rank_ratings(b, sc)
         let kept = read_cell(row.cells, 0)
         assert kept.rating == cell.rating && kept.opponent == cell.opponent
@@ -40,32 +43,47 @@ priv fn check_rank_pair(g: Game, shape: RankShape, team: [Fighter], i: u64, t: u
     played
 }
 
+// One worker plays pairs of a ranking, as in the engine.
+priv fn compare_ranked(g: Game, cp: i64, step: u64, offset: u64) -> DuelCounts fails { Invalid } {
+    let n = g.data.pokemon.len()
+    let counts = DuelCounts {}
+    let team: Vec<Fighter> = []
+    for i in 0..n {
+        if i % step != 0 { continue }
+        for j in [i, if offset % 4 == 3 { i } else { (i * 53 + 17 + offset * 197) % n }] {
+            let .Ok(p) = try fighter(g, g.data.pokemon[j].id, cp, 50.0, (i + offset) % 2 == 0) else { continue }
+            // Whole weights go directly to the totals. Others keep each share.
+            p.weight = (if (cp == 500) == (offset % 2 == 0) { 1.3 } else { 1.0 }) + (i % 4).to_f64()
+            team.push(move p)
+        }
+    }
+    let shape = rank_shape(g, team, rank_indices(team.len()))?
+    let worker = RankDuel {}
+    for i in 1..team.len() {
+        if i % 2 == 0 { continue }
+        if check_rank_pair(g, shape, team, i - 1, i, mut worker)? { counts.duels += 1 }
+        counts.battles += 1
+    }
+    counts
+}
+
 test "a ranked duel gives the same order, battle, rating and usage as the turn loop" {
     provide { std.sys.Host } {
         let g = load("data/gamemaster.json")?
-        let n = g.data.pokemon.len()
-        let counts = [0u64, 0]
         for cp in [500i64, 1500, 10000] {
-            let team: Vec<Fighter> = []
-            for i in 0..n {
-                if i % 3 != 0 { continue }
-                for j in [i, (i * 53 + 17) % n] {
-                    let .Ok(p) = try fighter(g, g.data.pokemon[j].id, cp, 50.0, i % 2 == 0) else { continue }
-                    // Whole weights go directly to the totals. Others keep each share.
-                    p.weight = (if cp == 500 { 1.3 } else { 1.0 }) + (i % 4).to_f64()
-                    team.push(move p)
-                }
-            }
-            let targets: Vec<u64> = []
-            for i in 0..team.len() { targets.push(i) }
-            let shape = rank_shape(g, team, targets)?
-            let worker = RankDuel {}
-            for i in 1..team.len() {
-                if i % 2 == 0 { continue }
-                if check_rank_pair(g, shape, team, i - 1, i, mut worker)? { counts[0] += 1 }
-                counts[1] += 1
-            }
+            let counts = compare_ranked(g, cp, 3, 0)?
+            assert counts.battles > 500 && counts.duels * 10 > counts.battles * 8
         }
-        assert counts[1] > 1500 && counts[0] * 10 > counts[1] * 8
+    }
+}
+
+test "a ranked duel gives the same results as the turn loop with other game data" {
+    provide { std.sys.Host } {
+        for seed in 0..3u64 {
+            let g = load("data/gamemaster.json")?
+            change_moves(mut g, seed)
+            let c = compare_ranked(g, 1500, 1, seed)?
+            assert c.battles > 1500 && c.duels > 50 && c.duels < c.battles
+        }
     }
 }
