@@ -18,8 +18,6 @@ pub struct Active {
     pub attack_debuff: [bool; 3] = [false, false, false],
     pub defense_debuff: [bool; 3] = [false, false, false],
     pub marked: [bool; 3] = [false, false, false],
-    // The mark stays on a move when the fighter changes form.
-    selection: [u64; 3] = [0, 0, 0],
 }
 
 priv fn turns(m: Move) -> i64 { m.turns }
@@ -92,9 +90,33 @@ priv fn reset_for_battle_cached(g: Game, mut a: Side, hits: Option<(i64, [i64; 3
 
 priv fn reset_order(g: Game, mut a: Side) {
     a.active = ordered_moves(g, a.fighter, a.active, a.active.fast_damage, a.active.charged_damage)
+    keep_marks(mut a.fighter, a.active)
     for i in 0..a.fighter.count {
         a.meters[i + 1] = initial_meter(g.data.moves[a.fighter.charged[i]])
     }
+}
+
+priv fn keep_marks(mut p: Fighter, active: Active) {
+    for i in 0..p.count {
+        let m = p.charged[i]
+        if active.marked[i] {
+            if !p.marked.contains(m) { p.marked.push(m) }
+        } else if p.marked.contains(m) { p.marked.retain { x => x != m } }
+    }
+}
+
+// Only these selections can change a mark.
+priv fn marks_moves(g: Game, p: Fighter) -> bool {
+    p.count > 1 && (g.data.pokemon[p.species].id == "aegislash_shield" ||
+        (has_move(g, p, "FOCUS_BLAST") && has_move(g, p, "ZAP_CANNON")))
+}
+
+// Call this where the source engine resets the moves of a fighter outside a battle.
+priv fn mark_moves(g: Game, mut p: Fighter, opponent: Option<view Fighter>) {
+    if !marks_moves(g, p) { return }
+    let a = side(p, 0, 0)
+    if opponent is .Some(other) { reset_active(g, mut a, side(other, 0, 0)) } else { reset_neutral(g, mut a) }
+    p.marked = std.mem.take(mut a.fighter.marked)
 }
 
 // Rank usage reads the same preferences without copying or changing the battle side.
@@ -102,7 +124,6 @@ priv fn ordered_moves(g: Game, p: Fighter, prior: Active, quick: i64, hits: [i64
     let fast = g.data.moves[p.fast]
     let duration = fast.cooldown.to_f64() / 500.0
     let active = Active {
-        selection: p.charged,
         fast_damage: quick,
         fast_dps: quick.to_f64() / duration,
         eps: fast.gain.to_f64() / duration,
@@ -111,7 +132,7 @@ priv fn ordered_moves(g: Game, p: Fighter, prior: Active, quick: i64, hits: [i64
     active.deps = active.fast_dps * active.eps
     for i in 0..p.count {
         let m = g.data.moves[p.charged[i]]
-        active.marked[i] = prior.selection[i] == p.charged[i] && prior.marked[i]
+        active.marked[i] = p.marked.contains(p.charged[i])
         active.debuff[i] = debuffs(m) || active.marked[i]
         active.boost[i] = boosts(m)
         active.attack_debuff[i] = m.self_attack_debuffing

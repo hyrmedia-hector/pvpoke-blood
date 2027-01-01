@@ -74,9 +74,8 @@ priv fn consistency_factor(g: Game, fast: Move, fast_damage: f64, mut moves: Vec
 // A move reset can give a move the self-debuff flag and clear its stat changes.
 // A later selection from the same pool retains that mark.
 priv fn consistency_marks(g: Game, p: Fighter, mut marks: Set<u64>) {
-    if p.count < 2 { return }
-    if g.data.pokemon[p.species].id != "aegislash_shield" &&
-        !(has_move(g, p, "FOCUS_BLAST") && has_move(g, p, "ZAP_CANNON")) { return }
+    for m in p.marked { let _ = marks.insert(m) }
+    if !marks_moves(g, p) { return }
     let actor = side(p, 0, 0)
     reset_neutral(g, mut actor)
     for i in 0..p.count {

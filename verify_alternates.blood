@@ -1,17 +1,40 @@
 namespace pvpoke_cli.verify_alternates
 
+priv fn set_ids(g: pvpoke.Game, m: pvpoke.Moveset) -> Vec<str> {
+    let ids: Vec<str> = [g.data.moves[m.fast].id.clone()]
+    for c in m.charged { ids.push(g.data.moves[c].id.clone()) }
+    move ids
+}
+
+priv fn reset(g: pvpoke.Game, move p: pvpoke.Fighter) -> pvpoke.Fighter {
+    let s = pvpoke.side(p, 0, 0)
+    pvpoke.reset_moves(g, mut s, .None)
+    s.fighter.clone()
+}
+
 priv fn prepared(g: pvpoke.Game, i: u64, key: u64, cp: i64) -> pvpoke.Side fails { pvpoke.Invalid } {
     let p = pvpoke.fighter(g, g.data.pokemon[i].id, cp, 50.0, false)?
     let sets = pvpoke.movesets(g, p)
+    // An earlier selection can leave marks on the moves.
+    let early = key / 2 % 4
+    if early == 0 && p.charged_pool.contains(g.move_index("FOCUS_BLAST")?) && p.charged_pool.contains(g.move_index("ZAP_CANNON")?) {
+        pvpoke.select_optional_moveset(g, mut p, .None, .Some(["FOCUS_BLAST", "ZAP_CANNON"]))?
+        p = reset(g, move p)
+    } else if early == 1 {
+        pvpoke.auto_select_moves(g, mut p, 2, .None)?
+    } else if early == 2 && !sets.is_empty() {
+        pvpoke.select_moveset(g, mut p, set_ids(g, sets[key / 3 % sets.len()]))?
+        p = reset(g, move p)
+    }
     if !sets.is_empty() {
         let m = sets[key % sets.len()]
-        let ids: Vec<str> = [g.data.moves[m.fast].id.clone()]
-        for c in m.charged { ids.push(g.data.moves[c].id.clone()) }
+        let ids = set_ids(g, m)
         if key % 4 == 0 && ids.len() == 3 { ids.swap(1, 2) }
-        if key % 4 == 1 && g.data.pokemon[i].id != "aegislash_shield" { ids.truncate(2) }
+        if key % 4 == 1 { ids.truncate(2) }
         pvpoke.select_moveset(g, mut p, ids)?
         if key % 2 == 0 && g.data.pokemon[i].has_third_charged_move() && !p.extra_pool.is_empty() {
-            pvpoke.select_extra_move(g, mut p, g.data.moves[p.extra_pool[0]].id)?
+            let extra = if key % 6 == 0 { ids[1].clone() } else { g.data.moves[p.extra_pool[0]].id.clone() }
+            pvpoke.select_extra_move(g, mut p, extra)?
         }
     }
     let n = key.to_i64()
@@ -31,7 +54,8 @@ priv fn case_line(g: pvpoke.Game, i: u64, cp: i64, offset: u64) -> str fails { p
     let n = g.data.pokemon.len()
     let key = i * 31 + offset * 17
     let j = (i * 53 + 110 + offset * 197) % n
-    while key % 3 == 2 {
+    let size = key / 11 % 3
+    while size == 2 {
         let count = pvpoke.movesets(g, pvpoke.new_fighter(g, g.data.pokemon[j].id, cp, 50.0)?).len()
         if count >= 1 && count <= 6 { break }
         j = (j + 1) % n
@@ -46,7 +70,7 @@ priv fn case_line(g: pvpoke.Game, i: u64, cp: i64, offset: u64) -> str fails { p
     b.rng = .Some(pvpoke.Mulberry32.new(key))
     if key % 7 == 0 { b.decision_method = .Random }
     let limits: [u64; 3] = [0, 300, 1500]
-    let found = pvpoke.alternates(g, b, pair, limits[key % 3],
+    let found = pvpoke.alternates(g, b, pair, limits[size],
         { a, d => if key % 2 == 0 { pvpoke.rating(a, d) } else { pvpoke.team_match_rating(a, d) } },
         { slot, mut s =>
             let fast = g.data.moves[s.fighter.fast]

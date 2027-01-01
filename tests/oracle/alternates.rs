@@ -2,10 +2,15 @@ use pvpoke_rust::{
     alternates::{Outcome, movesets, run},
     battle::{Battle, DecisionMethod, Mulberry32, Policy, ShieldPolicy},
     gamemaster::{GameMaster, Rules},
-    pokemon::{Arena, Play, Pokemon, select_moveset, set_start_hp_fraction},
+    pokemon::{
+        Arena, MoveSlot, Play, Pokemon, auto_select_moves, select_move, select_moveset,
+        set_start_hp_fraction,
+    },
     teamranker,
 };
 use std::error::Error;
+
+const MARKING: [&str; 2] = ["FOCUS_BLAST", "ZAP_CANNON"];
 
 fn side<'g>(
     g: &'g GameMaster,
@@ -17,19 +22,35 @@ fn side<'g>(
     let mut p = Pokemon::new(g, &g.pokemon[i].species_id, k, a)?;
     p.initialize_at_cp(a)?;
     let sets: Vec<_> = movesets(&p).collect();
+    // An earlier selection can leave marks on the moves.
+    match key / 2 % 4 {
+        0 if sets.iter().any(|m| m.charged == MARKING) => {
+            select_moveset(&mut p, None, Some(&MARKING), a)?;
+            p.reset_moves(a);
+        }
+        1 => auto_select_moves(&mut p, 2, a)?,
+        2 if !sets.is_empty() => {
+            let m = &sets[key / 3 % sets.len()];
+            select_moveset(&mut p, Some(m.fast), Some(&m.charged), a)?;
+            p.reset_moves(a);
+        }
+        _ => {}
+    }
     if !sets.is_empty() {
         let mut m = sets[key % sets.len()].clone();
         match key % 4 {
             0 => m.charged.reverse(),
-            // Blood does not mark the only charged move of Aegislash. See docs/verification.md.
-            1 if p.species_id != "aegislash_shield" => m.charged.truncate(1),
+            1 => m.charged.truncate(1),
             _ => {}
         }
         select_moveset(&mut p, Some(m.fast), Some(&m.charged), a)?;
         let third = g.pokemon[i].has_third_charged_move() && !p.extra_charged_move_pool.is_empty();
         if key % 2 == 0 && third {
-            let extra = p.extra_charged_move_pool[0];
-            p.charged_moves.set(2, Some(extra));
+            let id = match key % 6 {
+                0 => m.charged[0],
+                _ => p.mv(p.extra_charged_move_pool[0]).id(),
+            };
+            select_move(&mut p, MoveSlot::ExtraCharged, id, 2, false, a)?;
         }
     }
     p.set_shields((key % 3) as i32);
@@ -61,7 +82,8 @@ fn case(g: &GameMaster, i: usize, cp: i32, offset: usize) -> Result<String, Box<
     let key = i * 31 + offset * 17;
     let mut j = (i * 53 + 110 + offset * 197) % g.pokemon.len();
     // Cross the movesets with an opponent that has few of them.
-    while key % 3 == 2 {
+    let size = key / 11 % 3;
+    while size == 2 {
         let p = Pokemon::new(g, &g.pokemon[j].species_id, 1, &a)?;
         if (1..=6).contains(&movesets(&p).count()) {
             break;
@@ -83,7 +105,7 @@ fn case(g: &GameMaster, i: usize, cp: i32, offset: usize) -> Result<String, Box<
         b.decision_method = DecisionMethod::Random;
     }
     let rate = [battle_rating, teamranker::rating][key % 2];
-    let found = run(&b, &pair, [0, 300, 1500][key % 3], rate, |k, p| {
+    let found = run(&b, &pair, [0, 300, 1500][size], rate, |k, p| {
         let fast = p.mv(p.fast_move.unwrap());
         let count = (keys[k] % 4 * 3) as i32 * 500 / fast.cooldown();
         p.start_energy = (count * fast.energy_gain()).min(100);

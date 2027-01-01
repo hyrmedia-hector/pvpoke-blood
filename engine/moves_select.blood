@@ -164,6 +164,7 @@ pub fn add_new_move(g: Game, mut p: Fighter, id: str, request: MoveSlot, select_
         .ExtraCharged => p.extra_pool.push(m),
     }
     if select_new_move { select_move(g, mut p, slot, id, index, true)? }
+    mark_moves(g, mut p, .None)
     p.pre_auto_best = .None
     p.pre_auto_fastest = .None
     true
@@ -236,6 +237,7 @@ pub fn select_recommended_against(g: Game, mut p: Fighter, rankings: Option<[Ent
         let charged = ids.slice(std.num.min(1, n), n)
         select_optional_moveset(g, mut p, ids.get_cloned(0), .Some(move charged))?
         if ids.len() > 3 { select_extra_move(g, mut p, ids[3])? }
+        mark_moves(g, mut p, opponent)
         p.pre_auto_best = .None
         p.pre_auto_fastest = .None
         p.overall = row.score

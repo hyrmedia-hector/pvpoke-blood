@@ -4,6 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if (( $# == 0 )); then set -- 0; fi
+total=0
 for offset in "$@"; do
   if [[ ! $offset =~ ^[0-9]{1,5}$ ]]; then
     echo "Usage: scripts/compare-alternates.sh [OFFSET ...]" >&2
@@ -28,8 +29,8 @@ for offset in "$@"; do
     jobs+=("$!")
   done
   for job in "${jobs[@]}"; do wait "$job"; done
+  count=$(cat "$work"/*-"$offset.rust" | awk 'END {print NR}')
+  test "$count" -eq 7020
+  total=$((total + count))
 done
-species=$(jq '.pokemon | length' data/gamemaster.json)
-total=$(cat "$work"/*.rust | awk 'END {print NR}')
-test "$total" -eq $((species * 4 * $#))
 echo "All $total alternates runs match Rust."

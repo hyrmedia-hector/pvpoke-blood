@@ -281,6 +281,7 @@ priv fn fighter_usage(g: Game, mut a: Side, opponent: Option<view Fighter>, weig
     if opponent is .Some(other) {
         let d = side(other, 0, 0)
         a.active = battle_pools(g, a, d, mut scratch)?
+        keep_marks(mut a.fighter, a.active)
     } else {
         reset_neutral(g, mut a)
         usage_pools(g, a, a.active, .None, .None, mut scratch)?
@@ -304,6 +305,7 @@ pub fn auto_select_moves(g: Game, mut p: Fighter, count: u64, opponent: Option<v
     let usage = MoveUsage {}
     fighter_usage(g, mut a, opponent, 1.0, mut usage)?
     if usage.fast.is_empty() || usage.charged.is_empty() { fail Invalid { reason: "pokemon: move usage without a fast or charged move" } }
+    p.marked = std.mem.take(mut a.fighter.marked)
     if p.count > 0 {
         p.pre_auto_best = .Some(p.charged[a.active.best])
         p.pre_auto_fastest = .Some(p.charged[a.active.fastest])

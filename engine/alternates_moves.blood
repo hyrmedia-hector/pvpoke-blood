@@ -70,7 +70,7 @@ priv fn count_sets(g: Game, p: Fighter) -> u64 {
     fast.len() * pairs + if listed { 0 } else { 1 }
 }
 
-// Start with no move marks and no play, as a new side does.
+// The moves keep their marks, as they do when the caller selects another moveset.
 priv fn with_set(p: Side, m: Moveset) -> Side {
     let s = p.clone()
     let slots = ChargedSlots.of(m.charged)
@@ -122,7 +122,8 @@ priv fn side_plays(p: Fighter, shields: i64) -> Vec<Option<Play>> {
     let seen: Vec<u64> = []
     for slot in 0..p.slot_count() {
         let .Some(m) = p.charged_slot(slot) else { continue }
-        if seen.contains(m) { continue }
+        // The extra move counts even when it is also a normal one.
+        if slot < 2 && seen.contains(m) { continue }
         seen.push(m)
         slots.push(slot)
     }

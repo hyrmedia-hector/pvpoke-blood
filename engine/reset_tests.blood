@@ -175,3 +175,35 @@ test "public resets restore the start values and recalculate moves for the new o
         assert a.active.fast_damage == initialize_move(g, a, p.fast, .None).damage
     }
 }
+
+test "the only charged move of Aegislash keeps the mark from its creation" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let ratings: [i64; 3] = [479, 557, 332]
+        for n in 0..3u64 {
+            let a = fighter(g, "aegislash_shield", 1500, 50.0, false)?
+            select_moveset(g, mut a, ["AEGISLASH_CHARGE_PSYCHO_CUT", "GYRO_BALL"])?
+            let d = fighter(g, "azumarill", 1500, 50.0, false)?
+            let b = Battle { sides: [side(a, n.to_i64(), 0), side(d, n.to_i64(), 0)] }
+            simulate(g, mut b)?
+            assert b.battle_ratings[0] == ratings[n]
+        }
+    }
+}
+
+test "a mark stays on a move after another selection" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "registeel", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["LOCK_ON", "FOCUS_BLAST", "ZAP_CANNON"])?
+        let s = side(p, 1, 0)
+        reset_moves(g, mut s, .None)
+        select_moveset(g, mut s.fighter, ["ROCK_SMASH", "FOCUS_BLAST", "HYPER_BEAM"])?
+        reset_moves(g, mut s, .None)
+        assert s.active.marked[0] && !s.active.marked[1]
+        select_moveset(g, mut p, ["ROCK_SMASH", "FOCUS_BLAST", "HYPER_BEAM"])?
+        let fresh = side(p, 1, 0)
+        reset_moves(g, mut fresh, .None)
+        assert !fresh.active.marked[0]
+    }
+}

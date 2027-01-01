@@ -30,10 +30,6 @@ The [Great League input](../tests/battle-input.json) contains the first 80 speci
 
 The [training tests](../training_tests.blood) replay [144 teams](../tests/training.json) across four AI levels. They check HP, shields, switches, faint order, turns, time, and random draws. The [engine tests](../engine/training_tests.blood) cover six more battles. The ranking runs include 75,257,285 battles.
 
-## Known difference
-
-Blood and Rust differ for Aegislash in Shield Form with one charged move. Rust marks the two default charged moves as debuffing when it creates the Pokémon, and keeps the mark. Blood marks the moves only when two or more are selected. In a test of 36 battles, 8 of the 12 with only Gyro Ball differ. The alternates test does not use this moveset.
-
 ## Compare JSON diagnostics
 
 Run `scripts/compare-json.sh` with rustup and Rust 1.100.1. The script [downloads the pinned Rust commit](../scripts/rust-reference.sh) and builds the [reference program](../tests/oracle/json.rs) with the locked Rust dependencies in a temporary directory. It also checks the [Unicode escape table](../engine/json_unicode.blood) against the pinned compiler. The Blood library and CLI do not need Rust.
