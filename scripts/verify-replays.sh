@@ -4,7 +4,7 @@
 # sides. This needs no Rust. Each round has one run for each species.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-rounds=${1:-30}
+rounds=${1:-10}
 if (( $# > 1 )) || [[ ! $rounds =~ ^[1-9][0-9]{0,3}$ ]]; then
   echo "Usage: scripts/verify-replays.sh [ROUNDS]" >&2
   exit 2

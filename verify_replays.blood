@@ -53,7 +53,9 @@ priv fn replay_run(g: pvpoke.Game, i: u64, cp: i64, offset: u64, mut battles: u6
     let calls: u64 = 0
     let starts: Vec<pvpoke.Side> = []
     let ends: Vec<pvpoke.Side> = []
-    let found = pvpoke.alternates(g, b, pair, if key % 19 == 0 { 300 } else { 0 },
+    // The limit decides how many movesets run: those of the selected moves, of one side at a time, or all pairs.
+    let limit = if key % 199 == 0 { 20000u64 } else { [0u64, 300, 1500, 0][key / 4 % 4] }
+    let found = pvpoke.alternates(g, b, pair, limit,
         { a, d =>
             ends.push(a.clone())
             ends.push(d.clone())
@@ -65,6 +67,8 @@ priv fn replay_run(g: pvpoke.Game, i: u64, cp: i64, offset: u64, mut battles: u6
             s.start_energy = (keys[slot] * (slot + 3) % 60).to_i64()
             if key % 23 == 0 && calls % 5 == 0 { s.start_energy = 50 }
             if key % 29 == 0 && calls % 7 == 0 { s.fighter.charged_pool.truncate(1) }
+            // The damage decides the marks of some moves, so an opponent can change them.
+            if key % 4 == 1 { s.fighter.stats.def *= 0.4 + (s.fighter.charged[0] % 9).to_f64() * 0.2 }
             starts.push(s.clone())
         })?
     battles += found.battles

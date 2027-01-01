@@ -359,20 +359,60 @@ test "a side with a slot of its own starts against the prepared opponent" {
     }
 }
 
-test "a run can use the turn loop after a duel of the same pair" {
+test "a side in a scenario starts against the opponent before prepare" {
     provide { std.sys.Host } {
         let g = load("data/gamemaster.json")?
-        // Without a play, the plan of slot 0 needs more room than a duel has.
-        let pair = [side(fighter(g, "basculegion_male", 10000, 50.0, true)?, 1, 0), side(fighter(g, "wynaut", 10000, 50.0, true)?, 1, 0)]
-        let plays: [Option<Play>; 2] = [.Some(Play { shielded: 0, open: 1 }), .None]
-        for play in plays {
+        let pair = best_pair(g, ["azumarill", "medicham"])?
+        pair[0].fighter.fast_pool.truncate(0)
+        pair[1].defense = 1
+        let battle = Battle.new()
+        battle.venues = Venues.live(2)
+        battle.venues.attach_scenario(0, [.Some(0), .Some(1)], [0])
+        let calls: i64 = 0
+        let found = alternates(g, battle, pair, 4000, { a, d => rating(a, d) }, { slot, mut s =>
+            if slot == 1 {
+                calls += 1
+                s.defense = calls / 3 % 5 - 2
+                return
+            }
+            let b = battle.clone()
+            let pk: Vec<Side> = [pair[0].clone(), pair[1].clone()]
+            let .Ok(_) = try reset_new_pokemon(g, mut b, mut pk, 0, 0) else { assert false; return }
+            assert s == pk[0]
+        })?
+        assert found.sides[0].rows.len() == 1 && found.sides[1].rows.len() > 5
+    }
+}
+
+test "a run can use the turn loop between duels of the same pair" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        // One play of slot 0 needs a plan with more room than a duel has.
+        let pair = [side(fighter(g, "clobbopus", 10000, 50.0, true)?, 1, 0), side(fighter(g, "ironbundle", 10000, 50.0, true)?, 1, 0)]
+        let plays: [Option<Play>; 3] = [.None, .Some(Play { shielded: 0, open: 1 }), .Some(Play { shielded: 1, open: 1 })]
+        for i in 0..3u64 {
             let b = Battle { sides: [pair[0].clone(), pair[1].clone()] }
-            b.sides[0].play = play
+            b.sides[0].play = plays[i]
             let obs = NoObserver {}
             simulate_cached(g, mut b, mut obs, [false, false], PlayMode.ExactDuel)?
-            assert b.duels[0].state.abandoned == play.is_none()
+            assert b.duels[0].state.abandoned == (i == 1)
         }
-        pair[0].play = plays[0]
-        assert replays_run(g, Battle.new(), pair, 0, { _, mut _ => })?
+        // The turn loop has the first battle of the pair or a later one.
+        for play in plays {
+            pair[0].play = play
+            assert replays_run(g, Battle.new(), pair, 0, { _, mut _ => })?
+        }
+    }
+}
+
+test "a run sees that an opponent changes the marks of a side" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "ampharos", 1500, 50.0, false)?
+        select_moveset(g, mut p, [g.data.moves[p.fast_pool[0]].id.clone(), "FOCUS_BLAST", "ZAP_CANNON"])?
+        let pair = [side(p, 1, 0), side(p, 1, 0)]
+        assert replays_run(g, Battle.new(), pair, 1500, { slot, mut s =>
+            if slot == 1 { s.fighter.stats.def *= 0.4 + (s.fighter.charged[0] % 9).to_f64() * 0.2 }
+        })?
     }
 }
