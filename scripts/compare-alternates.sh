@@ -30,7 +30,7 @@ for offset in "$@"; do
   done
   for job in "${jobs[@]}"; do wait "$job"; done
   count=$(cat "$work"/*-"$offset.rust" | awk 'END {print NR}')
-  test "$count" -eq 7020
+  test "$count" -eq 7756
   total=$((total + count))
 done
 echo "All $total alternates runs match Rust."

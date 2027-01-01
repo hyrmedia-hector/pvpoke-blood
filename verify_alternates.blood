@@ -12,12 +12,18 @@ priv fn reset(g: pvpoke.Game, move p: pvpoke.Fighter) -> pvpoke.Fighter {
     s.fighter.clone()
 }
 
+// Focus Blast keeps a mark after a selection together with Zap Cannon.
+priv fn keeps_mark(g: pvpoke.Game, i: u64) -> bool fails { pvpoke.Invalid } {
+    let p = pvpoke.new_fighter(g, g.data.pokemon[i].id, 1500, 50.0)?
+    p.charged_pool.contains(g.move_index("FOCUS_BLAST")?) && p.charged_pool.contains(g.move_index("ZAP_CANNON")?)
+}
+
 priv fn prepared(g: pvpoke.Game, i: u64, key: u64, cp: i64) -> pvpoke.Side fails { pvpoke.Invalid } {
     let p = pvpoke.fighter(g, g.data.pokemon[i].id, cp, 50.0, false)?
     let sets = pvpoke.movesets(g, p)
     // An earlier selection can leave marks on the moves.
     let early = key / 2 % 4
-    if early == 0 && p.charged_pool.contains(g.move_index("FOCUS_BLAST")?) && p.charged_pool.contains(g.move_index("ZAP_CANNON")?) {
+    if early != 1 && keeps_mark(g, i)? {
         pvpoke.select_optional_moveset(g, mut p, .None, .Some(["FOCUS_BLAST", "ZAP_CANNON"]))?
         p = reset(g, move p)
     } else if early == 1 {
@@ -96,7 +102,8 @@ priv fn case_line(g: pvpoke.Game, i: u64, cp: i64, offset: u64) -> str fails { p
     move line
 }
 
-// Print the full result of one alternates run for each species.
+// Print the full result of one alternates run for each species. A kept mark
+// changes few battles, so the species that can keep one get more runs.
 pub fn main() fails { pvpoke.Invalid, pvpoke.JsonError, std.sys.IoError, std.Malformed, std.Overflow } {
     provide { std.sys.Host } {
         let args = std.os.args()
@@ -105,10 +112,13 @@ pub fn main() fails { pvpoke.Invalid, pvpoke.JsonError, std.sys.IoError, std.Mal
         let offset = std.num.parse_u64(args[1])?
         let g = pvpoke.load("data/gamemaster.json")?
         for i in 0..g.data.pokemon.len() {
-            let line = case_line(g, i, cp, offset) catch {
-                pvpoke.Invalid { reason, .. } => "error: $reason",
+            let runs: u64 = if keeps_mark(g, i)? { 24 } else { 1 }
+            for n in 0..runs {
+                let line = case_line(g, i, cp, offset + n * 10007) catch {
+                    pvpoke.Invalid { reason, .. } => "error: $reason",
+                }
+                std.sys.Stdio.write_out("${g.data.pokemon[i].id} $line\n")?
             }
-            std.sys.Stdio.write_out("${g.data.pokemon[i].id} $line\n")?
         }
     }
 }

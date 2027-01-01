@@ -12,6 +12,13 @@ use std::error::Error;
 
 const MARKING: [&str; 2] = ["FOCUS_BLAST", "ZAP_CANNON"];
 
+// Focus Blast keeps a mark after a selection together with Zap Cannon.
+fn keeps_mark(g: &GameMaster, i: usize) -> bool {
+    let a = Arena::new(1500, 50.);
+    Pokemon::new(g, &g.pokemon[i].species_id, 0, &a)
+        .is_ok_and(|p| movesets(&p).any(|m| m.charged == MARKING))
+}
+
 fn side<'g>(
     g: &'g GameMaster,
     i: usize,
@@ -24,7 +31,7 @@ fn side<'g>(
     let sets: Vec<_> = movesets(&p).collect();
     // An earlier selection can leave marks on the moves.
     match key / 2 % 4 {
-        0 if sets.iter().any(|m| m.charged == MARKING) => {
+        0 | 2 | 3 if keeps_mark(g, i) => {
             select_moveset(&mut p, None, Some(&MARKING), a)?;
             p.reset_moves(a);
         }
@@ -140,10 +147,15 @@ fn case(g: &GameMaster, i: usize, cp: i32, offset: usize) -> Result<String, Box<
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let g = GameMaster::parse(&std::fs::read(&args[0])?, Rules::PvPoke)?;
-    let (cp, offset) = (args[1].parse()?, args[2].parse()?);
+    let (cp, offset): (i32, usize) = (args[1].parse()?, args[2].parse()?);
     for i in 0..g.pokemon.len() {
-        let line = case(&g, i, cp, offset).unwrap_or_else(|e| format!("error: {e}"));
-        println!("{} {line}", g.pokemon[i].species_id);
+        // A kept mark changes few battles, so these species get more runs.
+        let runs = if keeps_mark(&g, i) { 24 } else { 1 };
+        for n in 0..runs {
+            let line =
+                case(&g, i, cp, offset + n * 10007).unwrap_or_else(|e| format!("error: {e}"));
+            println!("{} {line}", g.pokemon[i].species_id);
+        }
     }
     Ok(())
 }
