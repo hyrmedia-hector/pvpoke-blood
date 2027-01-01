@@ -1,0 +1,341 @@
+namespace pvpoke
+
+// Read plain JSON in one pass. Stop at anything that is not plain: an escape, a
+// long or signed fraction, an exponent, null for a known field, or an error.
+// The full readers then start again and give the exact value or diagnostic.
+@derive(Copy)
+priv struct QuickStop {}
+
+priv const QUICK_MAX_DEPTH: u64 = 32
+priv const QUICK_MAX_DIGITS: u64 = 15
+priv const QUICK_SCALE: [f64; 16] = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15]
+
+@inline(always)
+priv fn quick_byte(text: [u8], at: u64) -> u8 {
+    // A zero byte is never valid outside a string.
+    if at < text.len() { text[at] } else { 0 }
+}
+
+// Most gaps are one space, or a line break and the indentation.
+@inline(always)
+@overflow(wrap)
+priv fn quick_space(text: [u8], mut at: u64) {
+    let c = quick_byte(text, at)
+    if c > ' ' { return }
+    if c == ' ' && quick_byte(text, at + 1) > ' ' { at += 1 }
+    else { quick_space_run(text, mut at) }
+}
+
+// Skip a line break and the indentation of the next item without a call.
+@inline(always)
+@overflow(wrap)
+priv fn quick_line(text: [u8], mut at: u64) {
+    if quick_byte(text, at) == '\n' && at + 17 <= text.len() {
+        let other = (std.simd.u8x16.load(text, at + 1) != ' ').bitmask()
+        if other != 0 { at += 1 + other.trailing_zeros().to_u64() }
+    }
+    quick_space(text, mut at)
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn quick_space_run(text: [u8], mut at: u64) {
+    let i = at
+    while i < text.len() {
+        let c = text[i]
+        if c != ' ' && c != '\n' && c != '\r' && c != '\t' { break }
+        i += 1
+        while i + 16 <= text.len() {
+            let other = (std.simd.u8x16.load(text, i) != ' ').bitmask()
+            if other != 0 { i += other.trailing_zeros().to_u64(); break }
+            i += 16
+        }
+    }
+    at = i
+}
+
+// Return the position of the document after an optional byte order mark.
+priv fn quick_start(text: str) -> u64 {
+    let at = if text.starts_with("\u{feff}") { 3u64 } else { 0u64 }
+    quick_space(text, mut at)
+    at
+}
+
+priv fn quick_finish(text: [u8], at: u64) fails { QuickStop } {
+    let end = at
+    quick_space(text, mut end)
+    if end < text.len() { fail QuickStop {} }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn quick_take(text: [u8], mut at: u64, c: u8) fails { QuickStop } {
+    if quick_byte(text, at) != c { fail QuickStop {} }
+    at += 1
+}
+
+// Enter a list or an object, and return false if it is empty.
+@inline(always)
+@overflow(wrap)
+priv fn quick_open(text: [u8], mut at: u64, open: u8, close: u8) -> bool fails { QuickStop } {
+    quick_take(text, mut at, open)?
+    quick_line(text, mut at)
+    if quick_byte(text, at) != close { return true }
+    at += 1
+    false
+}
+
+// Move to the next item, or past the closing byte. The reader of the next item
+// stops at a closing byte after a comma.
+@inline(always)
+@overflow(wrap)
+priv fn quick_next(text: [u8], mut at: u64, close: u8) -> bool fails { QuickStop } {
+    if quick_byte(text, at) != ',' {
+        quick_line(text, mut at)
+        if quick_byte(text, at) == close { at += 1; return false }
+    }
+    quick_take(text, mut at, ',')?
+    quick_line(text, mut at)
+    true
+}
+
+// Find the next quote, backslash or control byte, or the end of the text.
+@inline(always)
+@overflow(wrap)
+priv fn quick_special(text: [u8], from: u64) -> u64 {
+    let at = from
+    while at + 16 <= text.len() {
+        let block = std.simd.u8x16.load(text, at)
+        let mask = ((block == '"') | (block == '\\') | (block < 0x20)).bitmask()
+        if mask != 0 { return at + mask.trailing_zeros().to_u64() }
+        at += 16
+    }
+    while quick_byte(text, at) >= 0x20 && text[at] != '"' && text[at] != '\\' { at += 1 }
+    at
+}
+
+// Return the end of the string that starts with the quote at `at`.
+@inline(always)
+priv fn quick_quoted(text: [u8], at: u64) -> u64 fails { QuickStop } {
+    if quick_byte(text, at) != '"' { fail QuickStop {} }
+    let end = quick_special(text, at + 1)
+    if quick_byte(text, end) != '"' { fail QuickStop {} }
+    end
+}
+
+// Skip a string. Check the form of its escapes, but not the text they give.
+@inline(always)
+priv fn quick_ignored(text: [u8], mut at: u64) fails { QuickStop } {
+    quick_take(text, mut at, '"')?
+    at = quick_special(text, at)
+    while quick_byte(text, at) == '\\' { quick_escape(text, mut at)?; at = quick_special(text, at) }
+    quick_take(text, mut at, '"')?
+}
+
+@inline(never)
+priv fn quick_escape(text: [u8], mut at: u64) fails { QuickStop } {
+    let c = quick_byte(text, at + 1)
+    at += 2
+    match c {
+        '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' => {},
+        'u' => for _ in 0..4u64 {
+            let digit = quick_byte(text, at)
+            if !(digit >= '0' && digit <= '9' || digit >= 'a' && digit <= 'f' || digit >= 'A' && digit <= 'F') { fail QuickStop {} }
+            at += 1
+        },
+        _ => fail QuickStop {},
+    }
+}
+
+priv fn quick_string(text: str, mut at: u64) -> str fails { QuickStop } {
+    quick_word(text, mut at)?.to_owned()
+}
+
+// A plain `text[start..end]` makes an owned copy on its way to a `clone`.
+@inline(always)
+priv fn quick_copy(text: str, start: u64, end: u64) -> str {
+    let part: view str = text[start..end]
+    part.to_owned()
+}
+
+@inline(always)
+priv fn quick_word(text: str, mut at: u64) -> view str from { text } fails { QuickStop } {
+    let start = at + 1
+    let end = quick_quoted(text, at)?
+    at = end + 1
+    text[start..end]
+}
+
+@inline(always)
+priv fn quick_colon(text: [u8], mut at: u64) fails { QuickStop } {
+    quick_space(text, mut at)
+    quick_take(text, mut at, ':')?
+    quick_space(text, mut at)
+}
+
+@inline(always)
+priv fn quick_key(text: str, mut at: u64) -> view str from { text } fails { QuickStop } {
+    let name = quick_word(text, mut at)?
+    quick_colon(text, mut at)?
+    name
+}
+
+priv fn quick_literal(text: [u8], mut at: u64, word: str) fails { QuickStop } {
+    if !std.bytes.starts_with(text[at..text.len()], word) { fail QuickStop {} }
+    at += word.len()
+}
+
+// Read at most 15 digits, which an f64 and an i64 hold exactly. A wrong byte
+// after the number stops the next call of `quick_next`.
+@inline(always)
+@overflow(wrap)
+priv fn quick_digits(text: [u8], mut at: u64, mut value: u64) -> u64 fails { QuickStop } {
+    let start = at
+    while at < text.len() {
+        let digit = text[at] - '0'
+        if digit > 9 { break }
+        value = value * 10 + digit.to_u64()
+        at += 1
+    }
+    let count = at - start
+    if count == 0 || count > QUICK_MAX_DIGITS { fail QuickStop {} }
+    count
+}
+
+@inline(always)
+priv fn quick_whole(text: [u8], mut at: u64) -> u64 fails { QuickStop } {
+    let value = 0u64
+    let zero = quick_byte(text, at) == '0'
+    if quick_digits(text, mut at, mut value)? > 1 && zero { fail QuickStop {} }
+    value
+}
+
+priv fn quick_int(text: [u8], mut at: u64) -> i64 fails { QuickStop } {
+    let negative = quick_byte(text, at) == '-'
+    if negative { at += 1 }
+    let value = quick_whole(text, mut at)?.to_i64()
+    if value > 2147483647 || (negative && value == 0) { fail QuickStop {} }
+    if negative { -value } else { value }
+}
+
+// Both parts of the quotient are exact, so the quotient is correctly rounded.
+priv fn quick_float(text: [u8], mut at: u64) -> f64 fails { QuickStop } {
+    let start = at
+    let value = quick_whole(text, mut at)?
+    if quick_byte(text, at) != '.' { return value.to_f64() }
+    at += 1
+    let places = quick_digits(text, mut at, mut value)?
+    if at - start > QUICK_MAX_DIGITS + 1 { fail QuickStop {} }
+    value.to_f64() / QUICK_SCALE[places]
+}
+
+priv fn quick_bool(text: [u8], mut at: u64) -> bool fails { QuickStop } {
+    let value = quick_byte(text, at) == 't'
+    quick_literal(text, mut at, if value { "true" } else { "false" })?
+    value
+}
+
+priv fn quick_flag(text: [u8], mut at: u64) -> bool fails { QuickStop } {
+    let c = quick_byte(text, at)
+    if c == 't' || c == 'f' { return quick_bool(text, mut at)? }
+    quick_float(text, mut at)? != 0.0
+}
+
+// Check and skip a value of any type.
+priv fn quick_skip(text: [u8], mut at: u64, depth: u64) fails { QuickStop } {
+    let c = quick_byte(text, at)
+    match c {
+        '"' => quick_ignored(text, mut at)?,
+        't' => quick_literal(text, mut at, "true")?,
+        'f' => quick_literal(text, mut at, "false")?,
+        'n' => quick_literal(text, mut at, "null")?,
+        '[' | '{' => {
+            if depth == QUICK_MAX_DEPTH { fail QuickStop {} }
+            let close = if c == '[' { ']' } else { '}' }
+            let more = quick_open(text, mut at, c, close)?
+            while more {
+                if c == '{' {
+                    quick_ignored(text, mut at)?
+                    quick_colon(text, mut at)?
+                }
+                // Most items of a list are strings.
+                if quick_byte(text, at) == '"' { quick_ignored(text, mut at)? }
+                else { quick_skip(text, mut at, depth + 1)? }
+                more = quick_next(text, mut at, close)?
+            }
+        },
+        _ => {
+            if c == '-' { at += 1 }
+            let _ = quick_float(text, mut at)?
+        },
+    }
+}
+
+// Keep the exact text of a value. Only the full reader checks what an escape gives.
+priv fn quick_raw(text: str, mut at: u64) -> str fails { QuickStop } {
+    let start = at
+    quick_skip(text, mut at, 0)?
+    if std.bytes.find_byte(text, start, at, '\\') < at { fail QuickStop {} }
+    quick_copy(text, start, at)
+}
+
+priv fn quick_scalar(text: str, mut at: u64) -> str fails { QuickStop } {
+    let c = quick_byte(text, at)
+    if c == 't' || c == 'f' { return if quick_bool(text, mut at)? { "true" } else { "false" } }
+    let start = at
+    let _ = quick_float(text, mut at)?
+    quick_copy(text, start, at)
+}
+
+priv fn quick_strings(text: str, mut at: u64) -> Vec<str> fails { QuickStop } {
+    let more = quick_open(text, mut at, '[', ']')?
+    if !more { return [] }
+    // Guess the length of a list of short strings, to reserve its memory once.
+    let end = std.bytes.find_byte(text, at, text.len(), ']')
+    let values: Vec<str> = Vec.with_capacity(1 + std.bytes.count_byte(text[at..end], ','))
+    while more {
+        values.push(quick_word(text, mut at)?.to_owned())
+        more = quick_next(text, mut at, ']')?
+    }
+    move values
+}
+
+priv fn quick_ints(text: [u8], mut at: u64) -> Vec<i64> fails { QuickStop } {
+    let values: Vec<i64> = Vec.with_capacity(2)
+    let more = quick_open(text, mut at, '[', ']')?
+    while more {
+        values.push(quick_int(text, mut at)?)
+        more = quick_next(text, mut at, ']')?
+    }
+    move values
+}
+
+priv fn quick_floats(text: [u8], mut at: u64) -> Vec<f64> fails { QuickStop } {
+    let values: Vec<f64> = []
+    let more = quick_open(text, mut at, '[', ']')?
+    while more {
+        values.push(quick_float(text, mut at)?)
+        more = quick_next(text, mut at, ']')?
+    }
+    move values
+}
+
+priv fn quick_pair(text: [u8], mut at: u64) -> Vec<i64> fails { QuickStop } {
+    let values = quick_ints(text, mut at)?
+    if values.len() != 2 { fail QuickStop {} }
+    move values
+}
+
+priv trait QuickItem {
+    fn read(text: str, mut at: u64) -> Self from {} fails { QuickStop }
+}
+
+priv fn quick_list<T: QuickItem>(text: str, mut at: u64, expected: u64) -> Vec<T> from {} fails { QuickStop } {
+    let values: Vec<T> = Vec.with_capacity(expected)
+    let more = quick_open(text, mut at, '[', ']')?
+    while more {
+        values.push(QuickItem.read(text, mut at)?)
+        more = quick_next(text, mut at, ']')?
+    }
+    move values
+}
