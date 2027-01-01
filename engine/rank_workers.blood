@@ -304,8 +304,8 @@ priv fn load_rank_side(mut worker: RankWorker, team: [Fighter], index: u64, slot
     else { prepare_side(mut worker.battle.sides[slot], team[index], 0, 0) }
 }
 
-priv fn keep_rank_side(mut worker: RankWorker, shape: RankShape, index: u64, slot: u64) {
-    if shape.reusable[index] { return }
+priv fn keep_rank_side(mut worker: RankWorker, shape: RankShape, team: [Fighter], index: u64, slot: u64) {
+    if shape.reusable[index] && worker.battle.sides[slot].fighter.marked == team[index].marked { return }
     let _ = worker.kept.insert(index, std.mem.replace(mut worker.battle.sides[slot], vacant_side()))
 }
 
@@ -363,9 +363,9 @@ priv fn play_rank_job(g: Game, team: [Fighter], targets: [u64], shape: RankShape
                 cached = [shape.reusable[i] && shape.no_form[t], shape.reusable[t] && shape.no_form[i]]
             }
         }
-        if loaded && i != t { keep_rank_side(mut worker, shape, t, 1) }
+        if loaded && i != t { keep_rank_side(mut worker, shape, team, t, 1) }
     }
-    keep_rank_side(mut worker, shape, i, 0)
+    keep_rank_side(mut worker, shape, team, i, 0)
     move outputs
 }
 
