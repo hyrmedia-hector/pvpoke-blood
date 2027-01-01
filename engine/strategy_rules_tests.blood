@@ -18,6 +18,8 @@ test "a debuffing plan goes to the best safe move only if the target has no shie
     assert avoid_debuffing_move(s, 100, 0, 0, true) == 2
     // The safe moves cost too much more for the last rule.
     assert avoid_debuffing_move(s, 100, 1, 0, true) == 1
+    // A caller can set a negative count.
+    assert avoid_debuffing_move(s, 100, -1, 0, true) == 0
     s.energy = 50
     assert avoid_debuffing_move(s, 100, 1, 0, true) == 0
     assert avoid_debuffing_move(s, 100, 1, 0, false) == 0
