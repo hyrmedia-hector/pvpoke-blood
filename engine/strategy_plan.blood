@@ -55,9 +55,8 @@ priv fn prefer_first_move(g: Game, a: Side, d: Side, first: u64, values: Decisio
     first
 }
 
-priv fn avoid_debuffing_move(g: Game, a: Side, d: Side, initial: u64, values: DecisionValues) -> u64 {
+priv fn avoid_debuffing_move(g: Game, a: Side, d: Side, initial: u64, bait: bool, values: DecisionValues) -> u64 {
     let first = initial
-    let bait = a.bait_shields != 0
     if bait && d.shields > 0 {
         for i in 1..a.fighter.count {
             let slot = a.active.order[i]
@@ -91,7 +90,7 @@ priv fn defers_debuffing_move(g: Game, a: Side, d: Side, first: u64, mut values:
         !a.active.boost[a.active.order[0]]
 }
 
-priv fn stack_debuffing_move(g: Game, a: Side, d: Side, first: u64, mut values: DecisionValues, mut table: DamageTable) -> Option<u64> {
+priv fn stack_debuffing_move(g: Game, a: Side, d: Side, first: u64, bait: bool, mut values: DecisionValues, mut table: DamageTable) -> Option<u64> {
     let cost = charge_cost(g, a, first)
     if a.energy.to_f64() < (100.0 / cost.to_f64()).floor() * cost.to_f64() {
         if (d.hp > cached_charge_hit(g, a, d, first, mut table) || d.shields != 0) &&
@@ -101,7 +100,7 @@ priv fn stack_debuffing_move(g: Game, a: Side, d: Side, first: u64, mut values: 
         return .Some(first)
     }
     let active = a.active.order[0]
-    if a.bait_shields != 0 && d.shields > 0 && charge_cost(g, a, active) - cost <= 10 &&
+    if bait && d.shields > 0 && charge_cost(g, a, active) - cost <= 10 &&
         !a.active.debuff[active] && (a.active.boost[active] || predicts_shield(g, a, d, first, mut values, false, mut table)) {
         return .Some(active)
     }
@@ -109,8 +108,12 @@ priv fn stack_debuffing_move(g: Game, a: Side, d: Side, first: u64, mut values: 
 }
 
 priv fn select_from_plan(g: Game, a: Side, d: Side, plan: [u64], mut values: DecisionValues, mut table: DamageTable) -> i64 {
+    if values.own_asked & ASKED_BAIT != 0 { return plan_choice(g, a, d, plan, a.bait_shields != 0, mut values, mut table) }
+    choose_bait(a, mut values, { bait, mut v => plan_choice(g, a, d, plan, bait, mut v, mut table) })
+}
+
+priv fn plan_choice(g: Game, a: Side, d: Side, plan: [u64], bait: bool, mut values: DecisionValues, mut table: DamageTable) -> i64 {
     let first = if plan.is_empty() { plan_boost(g, a) ?? return 0 } else { plan[0] }
-    let bait = a.bait_shields != 0
     let many = a.fighter.count > 1
     let debuffing = a.active.debuff[first]
     for slot in plan {
@@ -134,11 +137,11 @@ priv fn select_from_plan(g: Game, a: Side, d: Side, plan: [u64], mut values: Dec
     }
     if many {
         first = prefer_first_move(g, a, d, first, values)
-        first = avoid_debuffing_move(g, a, d, first, values)
+        first = avoid_debuffing_move(g, a, d, first, bait, values)
     }
     if defers_debuffing_move(g, a, d, first, mut values, mut table) { return 0 }
     if a.active.debuff[first] || is_cramorant_gulp(g, d) {
-        first = stack_debuffing_move(g, a, d, first, mut values, mut table) ?? return 0
+        first = stack_debuffing_move(g, a, d, first, bait, mut values, mut table) ?? return 0
     }
     if a.energy < charge_cost(g, a, first) { return 0 }
     if is_aegislash_shield(g, a) && a.energy.to_f64() < 100.0 - g.data.moves[a.fighter.fast].gain.to_f64() / 2.0 &&

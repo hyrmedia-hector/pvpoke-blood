@@ -30,16 +30,21 @@ pub fn simulate_observed<O: Observer>(g: Game, mut b: Battle, mut obs: O) fails 
 }
 
 priv fn simulate_cached<O: Observer>(g: Game, mut b: Battle, mut obs: O, cached: [bool; 2]) fails { Invalid } {
-    run_simulation(g, mut b, mut obs, cached) catch {
-        Invalid { reason, problems } => {
-            if reason.starts_with("battle: ") { fail Invalid { reason, problems } }
-            fail Invalid { reason: "battle: $reason", problems }
-        },
+    try {
+        begin_cached_pair(g, mut b, cached)?
+        play_started(g, mut b, mut obs)?
+    } catch {
+        Invalid { reason, problems } => fail battle_error(move reason, move problems),
     }
 }
 
-priv fn run_simulation<O: Observer>(g: Game, mut b: Battle, mut obs: O, cached: [bool; 2]) fails { Invalid } {
-    begin_cached_pair(g, mut b, cached)?
+priv fn battle_error(move reason: str, move problems: Vec<str>) -> Invalid {
+    if reason.starts_with("battle: ") { return Invalid { reason, problems } }
+    Invalid { reason: "battle: $reason", problems }
+}
+
+// Play from the first turn to the end.
+priv fn play_started<O: Observer>(g: Game, mut b: Battle, mut obs: O) fails { Invalid } {
     let shared = b.shared_slot()
     bind_damage_pair(g, mut b.damage_table, b.sides, shared)
     defer { b.damage_table.bound = false }

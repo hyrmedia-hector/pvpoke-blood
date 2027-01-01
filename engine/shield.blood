@@ -5,6 +5,8 @@ priv struct ShieldDecision {
     protect: bool,
     weight: f64,
     hit: i64,
+    // Protect is the answer to "does each bait work?".
+    baited: bool = false,
 }
 
 // The attacker receives both temporary stages on an Attack increase.
@@ -55,15 +57,17 @@ priv fn shield_decision(g: Game, a: Side, d: Side, slot: u64, mut table: DamageT
         protect = true
         weight = 4.0
     }
-    if !a.real_time && a.bait_shields == 2 { protect = true }
+    let baited = !protect && !a.real_time
+    if baited { protect = a.bait_shields == 2 }
     if reserve_for_form(g, d, hit.to_f64()) || (is_minior_meteor(g, d) && hit.to_f64() * 2.0 < hp) {
         protect = false
+        baited = false
     }
     if is_cramorant(g, a) {
-        if hit != 0 && hp > 0.0 && hit.to_f64() / hp < 0.33 { protect = false }
-        if m.id == "DIVE" && hit > d.hp { protect = false }
+        if hit != 0 && hp > 0.0 && hit.to_f64() / hp < 0.33 { protect = false; baited = false }
+        if m.id == "DIVE" && hit > d.hp { protect = false; baited = false }
     }
-    ShieldDecision { protect, weight, hit }
+    ShieldDecision { protect, weight, hit, baited }
 }
 
 priv fn improves_attack(m: Move) -> bool {
@@ -93,15 +97,22 @@ priv fn reserve_before_debuff(g: Game, a: Side, d: Side) -> bool {
 }
 
 // At impact the default is to shield. Only these cases defer to the prediction.
-priv fn should_shield_cached(g: Game, a: Side, d: Side, choice: i64, mut table: DamageTable, shared: bool) -> bool {
+// Baited tells whether the result is the answer to "does each bait work?".
+priv fn should_shield_cached(g: Game, a: Side, d: Side, choice: i64, mut table: DamageTable, shared: bool, mut baited: bool) -> bool {
     if choice <= 0 || d.shields <= 0 { return false }
     let slot = choice.to_u64() - 1
     let decision = shield_decision(g, a, d, slot, mut table, shared)
-    if decision.protect { return true }
+    if decision.protect && !decision.baited { return true }
+    let usual = shields_by_default(g, a, d, slot, decision.hit)
+    baited = decision.baited && !usual
+    decision.protect || usual
+}
+
+priv fn shields_by_default(g: Game, a: Side, d: Side, slot: u64, hit: i64) -> bool {
     let m = g.data.moves[a.fighter.charged[slot]]
     if a.active.boost[slot] && !a.active.marked[slot] && improves_attack(m) { return false }
-    if reserve_before_debuff(g, a, d) || reserve_for_form(g, d, decision.hit.to_f64()) { return false }
-    !(is_cramorant(g, a) && d.hp > 0 && decision.hit.to_f64() / d.hp.to_f64() < 0.33)
+    if reserve_before_debuff(g, a, d) || reserve_for_form(g, d, hit.to_f64()) { return false }
+    !(is_cramorant(g, a) && d.hp > 0 && hit.to_f64() / d.hp.to_f64() < 0.33)
 }
 
 // Random mode uses the first two selected slots, independent of the

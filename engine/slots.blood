@@ -51,6 +51,17 @@ pub struct Play {
     pub open: u64,
 }
 
+// The questions that a battle asked about the bait mode and the play of a side,
+// each one only when its answer could change the battle. Two battles with the
+// same start and the same answers are the same battle. A side starts with all
+// of them, so a battle that nobody compares does no work to find out.
+priv const ASKED_BAIT: u8 = 1     // Does the side bait?
+priv const ASKED_ALWAYS: u8 = 2   // Does each bait work?
+priv const ASKED_PLAY: u8 = 4     // Does the side have a play?
+priv const ASKED_SHIELDED: u8 = 8 // Which slot does the play use against shields?
+priv const ASKED_OPEN: u8 = 16    // Which slot does it use after that?
+priv const ASKED_ALL: u8 = 31
+
 pub fn Fighter.charged_slots(p: Fighter) -> ChargedSlots {
     ChargedSlots { length: p.slot_count(), values: [p.charged_slot(0), p.charged_slot(1), p.charged_slot(2)] }
 }

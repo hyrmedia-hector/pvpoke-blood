@@ -44,6 +44,12 @@ priv fn reset_entry(g: Game, mut pk: Vec<Side>, index: u64, opponent: Option<u64
 }
 
 pub fn Battle.set_new_pokemon(mut b: Battle, g: Game, mut pk: Vec<Side>, index: u64, slot: u64) fails { Invalid } {
+    reset_new_pokemon(g, mut b, mut pk, index, slot)?
+    copy_side(mut b.sides[slot], pk[index])
+}
+
+// This does not copy the side to the battle.
+priv fn reset_new_pokemon(g: Game, mut b: Battle, mut pk: Vec<Side>, index: u64, slot: u64) fails { Invalid } {
     if index >= pk.len() || slot > 1 { fail Invalid { reason: "invalid battle slot" } }
     let arena = b.arena(pk, index)
     pk[index].fighter.set_level_cap(b.level_cap)
@@ -57,7 +63,6 @@ pub fn Battle.set_new_pokemon(mut b: Battle, g: Game, mut pk: Vec<Side>, index: 
     pk[index].index = slot
     b.list_mode = true
     b.slots[slot] = .Some(index)
-    copy_side(mut b.sides[slot], pk[index])
     b.damage_table.clear()
 }
 

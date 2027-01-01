@@ -7,7 +7,8 @@ priv fn would_shield(g: Game, a: Side, d: Side, slot: u64) -> bool {
 
 priv fn should_shield(g: Game, a: Side, d: Side, choice: i64) -> bool {
     let table = DamageTable {}
-    should_shield_cached(g, a, d, choice, mut table, false)
+    let baited = false
+    should_shield_cached(g, a, d, choice, mut table, false, mut baited)
 }
 
 priv fn random_shield(g: Game, a: Side, d: Side, choice: i64, draw: f64) -> bool {

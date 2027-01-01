@@ -2,6 +2,7 @@ namespace pvpoke
 
 // Each index names a slot in Fighter.charged. Only order changes when the
 // battle logic selects a bait move. The first fighter.count entries are valid.
+@derive(Eq)
 pub struct Active {
     pub order: [u64; 3] = [0, 1, 2],
     pub fastest: u64 = 0,

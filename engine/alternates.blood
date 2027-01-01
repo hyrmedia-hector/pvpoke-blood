@@ -3,6 +3,9 @@ namespace pvpoke
 // The alternate results of one matchup. This module adds no battle rule. Each
 // result is the one of Battle.simulate for that moveset, bait mode and play.
 // The level, the start values, the shields and the policy do not change.
+// A battle records which questions about the bait mode and the play could change
+// it. A later one with the same answers is the same battle, so it is not played
+// again. It still counts, and it still calls prepare and rate.
 
 /// The bait modes of Side.bait_shields: 0 is off, 1 is selective and 2 is
 /// always. Mode 2 also makes the opponent shield, so it shows the result when
@@ -62,7 +65,7 @@ pub struct Alternates {
     /// The results with the selected movesets, by the bait mode of slot 0 and then of slot 1.
     pub baits: [[Outcome; 3]; 3],
     pub sides: [AlternateSide; 2],
-    /// The number of battles of the run.
+    /// The number of battles of the run, with the ones whose result was known.
     pub battles: u64,
 }
 
@@ -99,32 +102,144 @@ priv fn AlternateTally.include(mut t: AlternateTally, rating: i64) {
     t.highest = std.num.max(t.highest, rating)
 }
 
+// The bait mode and the play of one side.
+@derive(Copy)
+priv struct AlternateChoice { bait: i64, play: Option<Play> }
+
+// Do both choices give the same answer to each question that a battle asked?
+priv fn same_answers(asked: u8, x: AlternateChoice, y: AlternateChoice) -> bool {
+    if asked & ASKED_BAIT != 0 && (x.bait == 0) != (y.bait == 0) { return false }
+    if asked & ASKED_ALWAYS != 0 && (x.bait == 2) != (y.bait == 2) { return false }
+    if asked & ASKED_PLAY != 0 && x.play.is_some() != y.play.is_some() { return false }
+    let .Some(p) = x.play else { return true }
+    let .Some(q) = y.play else { return true }
+    (asked & ASKED_SHIELDED == 0 || p.shielded == q.shielded) && (asked & ASKED_OPEN == 0 || p.open == q.open)
+}
+
+// A finished battle. The sides have their state at the end.
+priv struct AlternateBattle {
+    sides: [Side; 2],
+    choices: [AlternateChoice; 2],
+    winner: Option<u64>,
+}
+
 priv struct AlternateRunner {
     battle: Battle,
     pk: Vec<Side>,
     battles: u64 = 0,
+    // The state of each side before and after prepare, and the number of slots
+    // from slot 0 where these belong to the current movesets.
+    known: u64 = 0,
+    fresh: [Side; 2],
+    ready: [Side; 2],
+    // Prepare did not change the fighter and the active moves.
+    steady: [bool; 2] = [false, false],
+    // The ready sides at the first turn.
+    started: [Side; 2],
+    // The battles that started from the ready sides. The other entries are spare buffers.
+    played: Vec<AlternateBattle> = [],
+    count: u64 = 0,
 }
 
 // Start from a copy of both sides and an empty battle. A battle can change the
-// form and the moves of a side for the next one.
+// form and the moves of a side for the next one. The caller can see each call
+// of prepare, so call it for each battle, also when the result is known.
+priv fn prepare_alternate(
+    g: Game, mut r: AlternateRunner, a: Side, d: Side, prepare: |u64, mut Side| -> () fails E,
+) fails { Invalid, E } {
+    let known = r.known
+    let first = known == 0
+    if first {
+        copy_side(mut r.pk[0], a)
+        copy_side(mut r.pk[1], d)
+    }
+    for slot in 0..2u64 {
+        if slot >= known {
+            if !first { copy_side(mut r.pk[slot], d) }
+            for later in slot..2 { r.battle.slots[later] = .None }
+            reset_new_pokemon(g, mut r.battle, mut r.pk, slot, slot)?
+            copy_side(mut r.fresh[slot], r.pk[slot])
+        } else if r.steady[slot] { copy_state(mut r.pk[slot], r.fresh[slot]) }
+        else { copy_side(mut r.pk[slot], r.fresh[slot]) }
+        prepare(slot, mut r.pk[slot])?
+        if slot >= known || r.pk[slot] != r.ready[slot] {
+            // The reset of slot 1 can read the prepared slot 0.
+            known = std.num.min(known, slot)
+            r.count = 0
+            copy_side(mut r.ready[slot], r.pk[slot])
+            r.steady[slot] = r.fresh[slot].fighter == r.ready[slot].fighter && r.fresh[slot].active == r.ready[slot].active
+        }
+    }
+    r.known = 2
+}
+
+// Find a battle that is the same with these choices.
+priv fn known_battle(r: AlternateRunner, choices: [AlternateChoice; 2]) -> Option<u64> {
+    for i in 0..r.count {
+        let b = r.played[i]
+        if same_answers(b.sides[0].asked, b.choices[0], choices[0]) &&
+            same_answers(b.sides[1].asked, b.choices[1], choices[1]) { return .Some(i) }
+    }
+    .None
+}
+
+// The start of a battle does not depend on the choices. The damage table has
+// values of this pair only, so it stays for the next battle.
+priv fn start_alternate(g: Game, mut r: AlternateRunner) fails { Invalid } {
+    if r.count > 0 {
+        for slot in 0..2u64 { copy_side(mut r.battle.sides[slot], r.started[slot]) }
+        clear_progress(mut r.battle)
+        return
+    }
+    for slot in 0..2u64 { copy_side(mut r.battle.sides[slot], r.ready[slot]) }
+    begin_pair(g, mut r.battle)?
+    for slot in 0..2u64 { copy_side(mut r.started[slot], r.battle.sides[slot]) }
+}
+
+// Play from the ready sides and keep the battle as the next entry.
+priv fn play_ready(g: Game, mut r: AlternateRunner, choices: [AlternateChoice; 2]) -> u64 fails { Invalid } {
+    let index = r.count
+    if index == r.played.len() {
+        r.played.push(AlternateBattle { sides: [vacant_side(), vacant_side()], choices, winner: .None })
+    }
+    let rng = r.battle.rng
+    let obs = NoObserver {}
+    try {
+        start_alternate(g, mut r)?
+        for slot in 0..2u64 {
+            r.battle.sides[slot].bait_shields = choices[slot].bait
+            r.battle.sides[slot].play = choices[slot].play
+            r.battle.sides[slot].asked = 0
+        }
+        play_started(g, mut r.battle, mut obs)?
+    } catch {
+        Invalid { reason, problems } => fail battle_error(move reason, move problems),
+    }
+    for slot in 0..2u64 { std.mem.swap(mut r.battle.sides[slot], mut r.played[index].sides[slot]) }
+    r.battle.rng = rng
+    r.played[index].choices = choices
+    r.played[index].winner = r.battle.result.slot
+    r.count += 1
+    index
+}
+
 priv fn play_alternate(
     g: Game, mut r: AlternateRunner, a: Side, d: Side, baits: [u64; 2], plays: [Option<Play>; 2],
     rate: |Side, Side| -> i64, prepare: |u64, mut Side| -> () fails E,
 ) -> Outcome fails { Invalid, E } {
-    let rng = r.battle.rng
-    copy_side(mut r.pk[0], a)
-    copy_side(mut r.pk[1], d)
-    r.battle.clear_pokemon()
-    for slot in 0..2u64 {
-        r.battle.set_new_pokemon(g, mut r.pk, slot, slot)?
-        prepare(slot, mut r.pk[slot])?
-        r.pk[slot].bait_shields = baits[slot].to_i64()
-        r.pk[slot].play = plays[slot]
-    }
-    r.battle.simulate(g, mut r.pk)?
-    r.battle.rng = rng
+    prepare_alternate(g, mut r, a, d, prepare)?
+    let choices = [
+        AlternateChoice { bait: baits[0].to_i64(), play: plays[0] },
+        AlternateChoice { bait: baits[1].to_i64(), play: plays[1] },
+    ]
+    let index = known_battle(r, choices) ?? play_ready(g, mut r, choices)?
     r.battles += 1
-    Outcome { rating: rate(r.pk[0], r.pk[1]), winner: r.battle.result.slot }
+    for slot in 0..2u64 {
+        r.played[index].sides[slot].bait_shields = choices[slot].bait
+        r.played[index].sides[slot].play = choices[slot].play
+    }
+    let b = r.played[index]
+    Outcome { rating: rate(b.sides[0], b.sides[1]), winner: b.winner }
 }
 
 // The sort keys put the best result for the slot first.
@@ -140,11 +255,10 @@ priv fn charged_of(p: Fighter, play: Play) -> Option<[u64; 2]> {
 
 // Play all plays of one slot against the selected play of the other.
 priv fn alternate_plays(
-    g: Game, mut r: AlternateRunner, a: Side, d: Side, slot: u64, baits: [u64; 2], known: Outcome,
+    g: Game, mut r: AlternateRunner, a: Side, d: Side, slot: u64, fighter: Fighter, baits: [u64; 2], known: Outcome,
     rate: |Side, Side| -> i64, prepare: |u64, mut Side| -> () fails E,
 ) -> Vec<PlayRow> fails { Invalid, E } {
     let rows: Vec<PlayRow> = []
-    let fighter = if slot == 0 { a.fighter } else { d.fighter }
     let shields = if slot == 0 { d.starting_shields } else { a.starting_shields }
     let own = [a.play, d.play]
     for play in side_plays(fighter, shields) {
@@ -222,15 +336,24 @@ pub fn alternates(
     ]
     let chosen: [[Outcome; 3]; 3] = [[Outcome {}; 3]; 3]
     let ways: [Vec<PlayRow>; 2] = [[], []]
-    let r = AlternateRunner { battle: battle.clone(), pk: [pair[0].clone(), pair[1].clone()] }
+    let r = AlternateRunner {
+        battle: battle.clone(), pk: [pair[0].clone(), pair[1].clone()],
+        fresh: [vacant_side(), vacant_side()], ready: [vacant_side(), vacant_side()],
+        started: [vacant_side(), vacant_side()],
+    }
+    r.battle.clear_pokemon()
 
+    // A venue of the battle can make the reset of slot 0 read slot 1.
+    let kept: u64 = if r.battle.venues.scenario_slots(0).is_some() { 0 } else { 1 }
     for i in 0..builds[0].sides.len() {
+        r.known = 0
         for j in 0..builds[1].sides.len() {
             let first = i == builds[0].selected
             let second = j == builds[1].selected
             if !plan.crossed && !first && !second { continue }
             let a = builds[0].sides[i]
             let d = builds[1].sides[j]
+            r.known = std.num.min(r.known, kept)
             let played: [[Outcome; 3]; 3] = [[Outcome {}; 3]; 3]
             for x in 0..BAIT_MODES {
                 for y in 0..BAIT_MODES {
@@ -243,8 +366,8 @@ pub fn alternates(
             if !first && !second { continue }
 
             let plays = [
-                alternate_plays(g, mut r, a, d, 0, baits, outcome, rate, prepare)?,
-                alternate_plays(g, mut r, a, d, 1, baits, outcome, rate, prepare)?,
+                alternate_plays(g, mut r, a, d, 0, a.fighter, baits, outcome, rate, prepare)?,
+                alternate_plays(g, mut r, a, d, 1, d.fighter, baits, outcome, rate, prepare)?,
             ]
             let t = AlternateTally { outcome, lowest: outcome.rating, highest: outcome.rating }
             for row in played { for o in row { t.include(o.rating) } }

@@ -1,5 +1,6 @@
 namespace pvpoke
 
+@derive(Eq)
 pub struct Side {
     pub fighter: Fighter,
     pub hp: i64,
@@ -33,6 +34,7 @@ pub struct Side {
     pub has_acted: bool = false,
     pub fainted_by_charged: bool = false,
     meters: [f64; 4] = [-1.0, -1.0, -1.0, -1.0],
+    asked: u8 = ASKED_ALL,
 }
 
 pub fn side(p: Fighter, shields: i64, energy: i64) -> Side {
