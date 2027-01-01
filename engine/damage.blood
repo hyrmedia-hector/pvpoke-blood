@@ -127,7 +127,13 @@ priv fn charge_multiplier(charge: f64, fast: bool, ai: bool) -> f64 {
 
 // The two formulas use different multiplication orders. Retain the order for each floor.
 pub fn default_damage(power: i64, stab: f64, attack: f64, defense: f64, eff: f64, charge: f64, mega: f64) -> i64 {
-    (power.to_f64() * stab * (attack / defense) * eff * charge * mega * 0.5 * BONUS).floor().to_i64() + 1
+    scaled_damage(power.to_f64() * stab, attack / defense, eff, charge, mega)
+}
+
+// A duel keeps the base and the ratio for many hits.
+@inline(always)
+priv fn scaled_damage(base: f64, ratio: f64, eff: f64, charge: f64, mega: f64) -> i64 {
+    (base * ratio * eff * charge * mega * 0.5 * BONUS).floor().to_i64() + 1
 }
 
 pub fn damage_by_stats(power: i64, stab: f64, attack: f64, defense: f64, mega: f64, eff: f64) -> i64 {

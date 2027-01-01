@@ -30,7 +30,9 @@ The [Great League input](../tests/battle-input.json) contains the first 80 speci
 
 The [training tests](../training_tests.blood) replay [144 teams](../tests/training.json) across four AI levels. They check HP, shields, switches, faint order, turns, time, and random draws. The [engine tests](../engine/training_tests.blood) cover six more battles. The ranking runs include 75,257,285 battles.
 
-Most battles run as a [duel](../engine/duel.blood), which is a compact form of the turn loop. The turn loop runs all other battles. The [duel tests](../engine/duel_tests.blood) play varied battles both ways and compare the full state, the actions, and the move queue. The [ranked duel tests](../engine/duel_rank_tests.blood) also compare the move order, ratings, and move usage. The team ranker also plays Mimikyu and Cramorant as [duels with forms](../engine/duel_forms.blood). The [team duel tests](../engine/teamrank_duel_tests.blood) compare each result, both fighters, and the recommended moves with the full battle.
+Most battles run as a [duel](../engine/duel.blood), which is a compact form of the turn loop. The turn loop runs all other battles. Both use the same functions for the [damage](../engine/damage.blood), the [move order](../engine/reset.blood), the [choice between planned moves](../engine/strategy_rules.blood), and the [shield limits](../engine/shield.blood). The other rules exist two times, so a change to one of them must go into both. The [duel tests](../engine/duel_tests.blood) play varied battles both ways and compare the full state, the actions, and the move queue. The [ranked duel tests](../engine/duel_rank_tests.blood) also compare the move order, ratings, and move usage. Both also use changed game data with values outside the limits of a duel, which must go to the turn loop. The team ranker also plays Mimikyu and Cramorant as [duels with forms](../engine/duel_forms.blood). The [team duel tests](../engine/teamrank_duel_tests.blood) compare each result, both fighters, and the recommended moves with the full battle.
+
+Run `scripts/compare-duels.sh` after a change to a battle rule. It plays 1,346,560 battles with all species at the four CP limits in less than one minute. The starts vary the shields, energy, cooldowns, stat stages, bait modes, plays, and movesets, and include mirror matches. The script also compares 55,031 ranked pairs in all scenarios. It fails if fewer than 70% of the battles run as duels. It does not use Rust. `scripts/verify.sh` skips these tests.
 
 ## Known difference
 
@@ -55,6 +57,7 @@ scripts/verify-rankings.sh "$head"
 scripts/compare-varied.sh --both 0 1 2 3 4 5 6 7 8
 scripts/compare-alternates.sh 0 1 2 3 4 5 6 7 8
 scripts/compare-usage.sh
+scripts/compare-duels.sh
 scripts/compare-ivs.sh
 ```
 

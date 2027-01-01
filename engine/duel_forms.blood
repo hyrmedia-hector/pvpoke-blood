@@ -200,7 +200,7 @@ priv fn form_select(mut a: Duelist, mut d: Duelist, path: u32, mut abandoned: bo
     let first = if path == 0 { a.boosting ?? return 0 } else { (path & 3).to_u64() - 1 }
     let bait = a.bait != 0
     if bait && d.shields > 0 && a.count > 1 {
-        if duel_saves_energy(a, first) { return 0 }
+        if saves_energy_to_bait(a, first) { return 0 }
         first = form_skips_bait(mut a, d, first, mut abandoned)
     }
     let debuffing = false
@@ -219,8 +219,8 @@ priv fn form_select(mut a: Duelist, mut d: Duelist, path: u32, mut abandoned: bo
         }
     }
     if a.count > 1 {
-        first = duel_prefers(a, d, first)
-        first = duel_avoids(a, d, first, bait)
+        first = prefer_first_move(a, d.hp, d.shields, first)
+        first = avoid_debuffing_move(a, d.hp, d.shields, first, bait)
     }
     if d.count > 0 && a.moves[first].debuff && a.shields == 0 && a.energy < 100 && d.energy >= d.moves[d.best].cost &&
         !form_predicts(mut d, a, d.best, mut abandoned) && !a.moves[a.order[0]].boost { return 0 }
@@ -263,7 +263,9 @@ priv fn decide_form_duel(mut a: Duelist, mut d: Duelist, second: bool, mut k: Du
 priv fn order_by_hits(mut k: Duelist, mut search: DuelSearch) {
     if k.ordered == .Some(k.hits) { return }
     let order = k.order
-    order_duel_moves(mut k)
+    let facts = k.facts
+    for i in 0..k.count { facts[i].hit = k.hits[i + 1] }
+    load_duel_order(mut k, order_moves(mut facts, k.count, false))
     k.ordered = .Some(k.hits)
     if k.order != order { clear_duel_plans(mut search) }
 }

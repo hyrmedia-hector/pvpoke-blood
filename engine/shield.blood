@@ -27,6 +27,20 @@ priv fn reserve_for_form(g: Game, d: Side, hit: f64) -> bool {
         (is_cramorant_gulp(g, d) && hit * 2.2 < d.hp.to_f64())
 }
 
+// The damage of the fast moves before the next charged move, for all shields of the target.
+@inline(always)
+priv fn shield_cycle_hit(cost: i64, energy: i64, gain: i64, quick: f64, shields: i64) -> f64 {
+    let needed = cost - std.num.max(0, energy - cost)
+    let attacks = (needed.to_f64() / gain.to_f64()).ceil() + 1.0
+    (attacks * quick + 1.0) * shields.to_f64()
+}
+
+// A charged move with this damage is a reason to shield.
+@inline(always)
+priv fn threatens(hit: f64, hp: f64, per_turn: f64, cycle_hit: f64) -> bool {
+    (hit >= hp / 1.4 && per_turn > 1.5) || hit >= hp - cycle_hit
+}
+
 // The planner asks before the energy deduction. At impact the caller
 // has already paid for the move. Both use the energy available now.
 priv fn shield_decision(g: Game, a: Side, d: Side, slot: u64, mut table: DamageTable, shared: bool) -> ShieldDecision {
@@ -34,9 +48,7 @@ priv fn shield_decision(g: Game, a: Side, d: Side, slot: u64, mut table: DamageT
     let hit = cached_charge_hit(g, a, d, slot, mut table)
     let fast = g.data.moves[a.fighter.fast]
     let quick = shield_fast_hit(g, a, d, slot, m, mut table, shared).to_f64()
-    let needed = m.energy - std.num.max(0, a.energy - m.energy)
-    let attacks = (needed.to_f64() / fast.gain.to_f64()).ceil() + 1.0
-    let cycle_hit = (attacks * quick + 1.0) * d.shields.to_f64()
+    let cycle_hit = shield_cycle_hit(m.energy, a.energy, fast.gain, quick, d.shields)
     let hp = d.hp.to_f64()
     let protect = (d.hp - hit).to_f64() <= cycle_hit
     let weight: f64 = if protect { 2.0 } else { 1.0 }
@@ -44,7 +56,7 @@ priv fn shield_decision(g: Game, a: Side, d: Side, slot: u64, mut table: DamageT
     if a.energy >= 0 {
         for i in 0..a.fighter.count {
             let threat = if i == slot { hit } else { cached_charge_hit(g, a, d, i, mut table) }
-            if (threat.to_f64() >= hp / 1.4 && per_turn > 1.5) || threat.to_f64() >= hp - cycle_hit {
+            if threatens(threat.to_f64(), hp, per_turn, cycle_hit) {
                 protect = true
                 weight = 4.0
             }

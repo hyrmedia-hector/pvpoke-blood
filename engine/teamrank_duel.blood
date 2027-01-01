@@ -52,6 +52,7 @@ priv struct TeamSide {
     ready: bool = false,
     profile: DuelProfile = DuelProfile {},
     form: DuelForm = DuelForm {},
+    facts: [OrderedMove; 3] = [OrderedMove {}; 3],
     native: [i64; 2] = [0, 0],
     hp: i64 = 0,
     energy: i64 = 0,
@@ -128,6 +129,7 @@ priv fn prepare_team_side(g: Game, mut p: Fighter, mut s: Side, mut k: TeamSide)
     let .Some(form) = duel_form(g, p) else { return }
     k.form = move form
     k.native = [native[0], native[1]]
+    for i in 0..p.count { k.facts[i] = ordered_move(g, g.data.moves[p.charged[i]], false, 0) }
     // Lend the fighter to the side.
     std.mem.swap(mut p, mut s.fighter)
     restart_team_side(g, mut s, k.native)
@@ -171,6 +173,8 @@ priv fn load_team_duel(mut duel: Duel, a: TeamSide, d: TeamSide) {
     duel.state.record = false
     duel.state.rng = .None
     duel.state.abandoned = false
+    duel.left.facts = a.facts
+    duel.right.facts = d.facts
     duel.left.ordered = .None
     duel.right.ordered = .None
     clear_duel_plans(mut duel.state.search)
