@@ -34,6 +34,15 @@ pub fn Battle.arena(b: Battle, pk: [Side], index: u64) -> Arena {
     Arena { cp: b.cp, level_cap: b.level_cap, opponent: slots[other] }
 }
 
+priv fn reset_entry(g: Game, mut pk: Vec<Side>, index: u64, opponent: Option<u64>) fails { Invalid } {
+    let .Some(other) = opponent else { reset_neutral(g, mut pk[index]); return }
+    if other >= pk.len() { fail Invalid { reason: "invalid opponent" } }
+    let (fast, charged) = selected_hits(g, pk[index], pk[other])
+    pk[index].active.fast_damage = fast
+    pk[index].active.charged_damage = charged
+    reset_order(g, mut pk[index])
+}
+
 pub fn Battle.set_new_pokemon(mut b: Battle, g: Game, mut pk: Vec<Side>, index: u64, slot: u64) fails { Invalid } {
     if index >= pk.len() || slot > 1 { fail Invalid { reason: "invalid battle slot" } }
     let arena = b.arena(pk, index)
@@ -44,13 +53,7 @@ pub fn Battle.set_new_pokemon(mut b: Battle, g: Game, mut pk: Vec<Side>, index: 
     } catch {
         Invalid { reason, problems } => fail Invalid { reason: "battle: $reason", problems },
     }
-    if arena.opponent is .Some(other) {
-        if other >= pk.len() { fail Invalid { reason: "invalid opponent" } }
-        let (fast, charged) = selected_hits(g, pk[index], pk[other])
-        pk[index].active.fast_damage = fast
-        pk[index].active.charged_damage = charged
-        reset_order(g, mut pk[index])
-    } else { reset_neutral(g, mut pk[index]) }
+    reset_entry(g, mut pk, index, arena.opponent)?
     pk[index].index = slot
     b.list_mode = true
     b.slots[slot] = .Some(index)
@@ -63,9 +66,13 @@ priv fn initialize_slots(g: Game, mut b: Battle, mut pk: Vec<Side>) fails { Inva
         if b.slots[slot] is .Some(i) {
             if i >= pk.len() { fail Invalid { reason: "invalid battle slot" } }
             let league = b.arena(pk, i)
+            // Only the reset against the opponent can change the marks.
+            let marked = pk[i].fighter.marked.clone()
             pk[i].fighter.initialize_at_cp(g, league.cp, league.level_cap)?
+            pk[i].fighter.marked = move marked
             pk[i].starting_hp = pk[i].fighter.stats.hp
             pk[i].hp = pk[i].starting_hp
+            reset_entry(g, mut pk, i, league.opponent)?
             copy_side(mut b.sides[slot], pk[i])
         }
     }

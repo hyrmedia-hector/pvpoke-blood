@@ -1,7 +1,7 @@
 use pvpoke_rust::{
     battle::{Battle, DecisionMethod, Mulberry32},
     gamemaster::{GameMaster, Rules},
-    pokemon::{Arena, Pokemon},
+    pokemon::{Arena, Play, Pokemon},
 };
 use std::error::Error;
 fn run(
@@ -33,6 +33,12 @@ fn run(
         p[member].start_stat_buffs = [(key % 5) - 2, (key % 7) - 3];
         p[member].bait_shields = key % 3;
         p[member].optimize_move_timing = key % 4 != 0;
+        if mode == 2 {
+            p[member].play = Some(Play {
+                shielded: key as usize % 3,
+                open: key as usize / 3 % 2,
+            });
+        }
     }
     b.rng = Some(Mulberry32::new(i as u32 + 777 + offset as u32 * 13457));
     if mode == 1 {
@@ -64,7 +70,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let g = GameMaster::parse(&input, rules)?;
     for cp in [500, 1500, 2500, 10000] {
-        for mode in 0..2 {
+        for mode in 0..3 {
             for i in 0..g.pokemon.len() {
                 println!(
                     "{} {} {} {}",

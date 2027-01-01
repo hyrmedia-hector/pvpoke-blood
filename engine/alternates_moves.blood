@@ -1,0 +1,146 @@
+namespace pvpoke
+
+/// The fast move and the charged moves, by move index. The extra charged move
+/// of a Mega is not here because it does not change.
+@derive(Eq)
+pub struct Moveset {
+    pub fast: u64,
+    pub charged: Vec<u64> = [],
+}
+
+priv fn add_usable(mut out: Vec<u64>, index: u64, usable: bool) {
+    if usable && !out.contains(index) { out.push(index) }
+}
+
+// check_moves refuses a fast move without energy gain, such as Transform.
+priv fn usable_fast(g: Game, p: Fighter) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for i in p.fast_pool { add_usable(mut ids, i, g.data.moves[i].gain != 0) }
+    move ids
+}
+
+priv fn usable_charged(g: Game, p: Fighter) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for i in p.charged_pool { add_usable(mut ids, i, g.data.moves[i].energy != 0) }
+    move ids
+}
+
+/// Each fast move with each two charged moves of the pools, or with the only charged move.
+pub fn movesets(g: Game, p: Fighter) -> Vec<Moveset> {
+    let charged = usable_charged(g, p)
+    let sets: Vec<Moveset> = []
+    for fast in usable_fast(g, p) {
+        if charged.len() == 1 { sets.push(Moveset { fast, charged: charged.clone() }) }
+        for i in 0..charged.len() {
+            for j in (i + 1)..charged.len() {
+                sets.push(Moveset { fast, charged: [charged[i], charged[j]] })
+            }
+        }
+    }
+    move sets
+}
+
+priv fn selected_set(p: Fighter) -> Moveset {
+    let own = Moveset { fast: p.fast }
+    for slot in 0..2u64 {
+        if p.charged_slot(slot) is .Some(m) { own.charged.push(m) }
+    }
+    move own
+}
+
+// The order of the charged moves does not make another moveset.
+priv fn same_set(a: Moveset, b: Moveset) -> bool {
+    if a.fast != b.fast || a.charged.len() != b.charged.len() { return false }
+    for m in a.charged { if !b.charged.contains(m) { return false } }
+    true
+}
+
+// Count the movesets without building them. Include the selected one when it
+// is not in the pools.
+priv fn count_sets(g: Game, p: Fighter) -> u64 {
+    let fast = usable_fast(g, p)
+    let charged = usable_charged(g, p)
+    let n = charged.len()
+    let pairs = if n < 2 { n } else { n * (n - 1) / 2 }
+    let own = selected_set(p)
+    let picked: u64 = 0
+    for m in charged { if own.charged.contains(m) { picked += 1 } }
+    let listed = pairs > 0 && fast.contains(own.fast) &&
+        picked == std.num.min(2, n) && picked == own.charged.len()
+    fast.len() * pairs + if listed { 0 } else { 1 }
+}
+
+// The moves keep their marks, as they do when the caller selects another moveset.
+priv fn with_set(p: Side, m: Moveset) -> Side {
+    let s = p.clone()
+    let slots = ChargedSlots.of(m.charged)
+    if s.fighter.charged_slot(2) is .Some(extra) { slots.set(2, .Some(extra)) }
+    s.fighter.fast = m.fast
+    s.fighter.fast_selected = true
+    set_charged_slots(mut s.fighter, slots)
+    s.active = Active {}
+    s.play = .None
+    move s
+}
+
+// The sides of one slot, one for each of its movesets.
+priv struct SetSides {
+    sides: Vec<Side> = [],
+    selected: u64 = 0,
+}
+
+priv fn set_sides(g: Game, p: Side, varies: bool) -> SetSides {
+    let out = SetSides {}
+    let own = selected_set(p.fighter)
+    let found = false
+    if varies {
+        for m in movesets(g, p.fighter) {
+            if same_set(m, own) {
+                found = true
+                out.selected = out.sides.len()
+                out.sides.push(p.clone())
+            } else { out.sides.push(with_set(p, m)) }
+        }
+    }
+    if !found {
+        out.selected = out.sides.len()
+        out.sides.push(p.clone())
+    }
+    move out
+}
+
+// Against no shields, only the second move of a play counts.
+priv fn effective_play(play: Option<Play>, shields: i64) -> Option<Play> {
+    let .Some(p) = play else { return .None }
+    .Some(Play { shielded: if shields > 0 { p.shielded } else { p.open }, open: p.open })
+}
+
+// The choice of the battle logic, then with two or more charged moves each one
+// while the shields are up with each one after that.
+priv fn side_plays(p: Fighter, shields: i64) -> Vec<Option<Play>> {
+    let slots: Vec<u64> = []
+    let seen: Vec<u64> = []
+    for slot in 0..p.slot_count() {
+        let .Some(m) = p.charged_slot(slot) else { continue }
+        // The extra move counts even when it is also a normal one.
+        if slot < 2 && seen.contains(m) { continue }
+        seen.push(m)
+        slots.push(slot)
+    }
+    let plays: Vec<Option<Play>> = [.None]
+    if slots.len() < 2 { return move plays }
+    for open in slots {
+        for shielded in slots {
+            if shields > 0 || shielded == open { plays.push(.Some(Play { shielded, open })) }
+        }
+    }
+    move plays
+}
+
+// The most battles for the plays of one side. The result of the selected play is known.
+priv fn most_plays(g: Game, p: Fighter, shields: i64) -> u64 {
+    let extra: u64 = if p.charged_slot(2).is_some() { 1 } else { 0 }
+    let n = std.num.max(p.count, std.num.min(2, usable_charged(g, p).len()) + extra)
+    if n < 2 { return 0 }
+    if shields > 0 { n * n } else { n }
+}

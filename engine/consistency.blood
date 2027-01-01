@@ -71,26 +71,8 @@ priv fn consistency_factor(g: Game, fast: Move, fast_damage: f64, mut moves: Vec
     factor * (chance / moves.len().to_f64())
 }
 
-// A move reset can give a move the self-debuff flag and clear its stat changes.
-// A later selection from the same pool retains that mark.
-priv fn consistency_marks(g: Game, p: Fighter, mut marks: Set<u64>) {
-    if p.count < 2 { return }
-    if g.data.pokemon[p.species].id != "aegislash_shield" &&
-        !(has_move(g, p, "FOCUS_BLAST") && has_move(g, p, "ZAP_CANNON")) { return }
-    let actor = side(p, 0, 0)
-    reset_neutral(g, mut actor)
-    for i in 0..p.count {
-        if actor.active.marked[i] { let _ = marks.insert(p.charged[i]) }
-    }
-}
-
+// A move that a reset marked as self-debuffing has no stat changes.
 pub fn consistency(g: Game, p: Fighter) -> f64 {
-    let marks: Set<u64> = Set.new()
-    consistency_marks(g, p, mut marks)
-    consistency_with_marks(g, p, marks)
-}
-
-priv fn consistency_with_marks(g: Game, p: Fighter, marks: Set<u64>) -> f64 {
     let score = 1.0
     if p.count > 1 {
         let s = g.data.pokemon[p.species]
@@ -102,7 +84,7 @@ priv fn consistency_with_marks(g: Game, p: Fighter, marks: Set<u64>) -> f64 {
             let m = g.data.moves[index]
             let element = move_type(g, p, m).to_owned()
             let damage = m.power.to_f64() * (if s.types.contains(element) { STAB } else { 1.0 })
-            let marked = marks.contains(index)
+            let marked = p.marked.contains(mark_key(index, p.slot_positions[i] == 2))
             moves.push(CycleMove {
                 index, element: move element, damage, marked, base_dpe: damage / m.energy.to_f64(),
                 chance: if marked { 1.0 } else { chance_factor(m, damage) },

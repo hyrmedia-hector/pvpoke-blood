@@ -16,6 +16,10 @@ priv fn write_slot(mut p: Fighter, index: u64, value: Option<u64>) {
     if value.is_some() || slots.len() == CHARGED_SLOTS {
         slots.set(index, value)
     } else if index < slots.len() { slots.remove(index) }
+    set_charged_slots(mut p, slots)
+}
+
+priv fn set_charged_slots(mut p: Fighter, slots: ChargedSlots) {
     p.slot_len = slots.len()
     p.count = 0
     p.charged = [0, 0, 0]
@@ -112,6 +116,11 @@ priv fn selection_move(g: Game, id: str) -> u64 fails { Invalid } {
     g.move_index(id) ?? fail Invalid { reason: "pokemon: select an unknown move id" }
 }
 
+// A new copy of a move has no mark from a removed one.
+priv fn clear_mark(g: Game, mut p: Fighter, id: str) {
+    if g.moves.lookup(id) is .Some(m) { p.marked.retain { x => x != mark_key(m, false) } }
+}
+
 pub fn select_move(g: Game, mut p: Fighter, request: MoveSlot, id: str, index: u64, disallow_custom_addition: bool) fails { Invalid } {
     let slot = slot_of(request, index)
     if slot != .Fast && index >= CHARGED_SLOTS { fail Invalid { reason: "pokemon: charged slot $index is past the third slot" } }
@@ -140,6 +149,7 @@ pub fn select_move(g: Game, mut p: Fighter, request: MoveSlot, id: str, index: u
     if !disallow_custom_addition {
         let _ = add_new_move(g, mut p, id, slot, true, index)?
     } else if slot != .ExtraCharged {
+        if slot == .Charged { clear_mark(g, mut p, id) }
         choose_slot(g, mut p, slot, index, selection_move(g, id)?)?
     }
 }
@@ -154,12 +164,14 @@ pub fn add_new_move(g: Game, mut p: Fighter, id: str, request: MoveSlot, select_
         return false
     }
     p.custom_moves.push(m)
+    if slot == .Charged { clear_mark(g, mut p, id) }
     match slot {
         .Fast => p.fast_pool.push(m),
         .Charged => p.charged_pool.push(m),
         .ExtraCharged => p.extra_pool.push(m),
     }
     if select_new_move { select_move(g, mut p, slot, id, index, true)? }
+    mark_moves(g, mut p, .None)
     p.pre_auto_best = .None
     p.pre_auto_fastest = .None
     true
@@ -232,6 +244,7 @@ pub fn select_recommended_against(g: Game, mut p: Fighter, rankings: Option<[Ent
         let charged = ids.slice(std.num.min(1, n), n)
         select_optional_moveset(g, mut p, ids.get_cloned(0), .Some(move charged))?
         if ids.len() > 3 { select_extra_move(g, mut p, ids[3])? }
+        mark_moves(g, mut p, opponent)
         p.pre_auto_best = .None
         p.pre_auto_fastest = .None
         p.overall = row.score

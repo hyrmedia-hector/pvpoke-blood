@@ -31,6 +31,9 @@ pub struct Fighter {
     pub form_source: Option<u64> = .None,
     pub custom_moves: Vec<u64> = [],
     initial_pool_sizes: [u64; 3] = [0, 0, 0],
+    // The moves that a reset marked as self-debuffing. A mark stays when the
+    // selection or the form changes. Each entry is a mark_key.
+    marked: Vec<u64> = [],
     pub name: str = "",
     pub shadow_type: ShadowType = .Normal,
     pub shadow_eligible: bool = false,
@@ -48,6 +51,7 @@ pub struct Fighter {
     pub start_stat_buffs: [i64; 2] = [0, 0],
     pub bait_shields: i64 = 1,
     pub optimize_move_timing: bool = true,
+    pub play: Option<Play> = .None,
     pub pre_auto_best: Option<u64> = .None,
     pub pre_auto_fastest: Option<u64> = .None,
 }

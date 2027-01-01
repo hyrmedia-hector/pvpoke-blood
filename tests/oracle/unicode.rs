@@ -1,5 +1,5 @@
 //! Generate the Unicode escape boundaries for Rust string diagnostics.
-//! Use the toolchain from the Rust fork point.
+//! Use the toolchain from the pinned Rust commit.
 fn main() {
     let mut edges = Vec::new();
     let mut escaped = false;

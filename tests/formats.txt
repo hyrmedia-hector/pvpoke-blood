@@ -3,6 +3,7 @@ all/1500
 all/2500
 all/500
 battlefrontiermaster/10000
+bushido/1500
 catch/1500
 cauldron/2500
 chrysalis/1500
@@ -16,6 +17,7 @@ coupedusillage/10000
 euic2027/1500
 fable/1500
 fantasy/1500
+fighting/1500
 gymbreakers/1500
 halloweenmega/1500
 holiday/1500
@@ -36,4 +38,5 @@ retro/1500
 spectral/1500
 trail/1500
 tsuki/1500
+untapped/10000
 willpower/1500

@@ -37,17 +37,17 @@ test "move usage reports the Rust errors and clears prior results" {
     provide { std.sys.Host } {
         let g = load("data/gamemaster.json")?
         let p = fighter(g, "swampert", 1500, 50.0, false)?
-        let dst = generate_move_usage(g, p, .None, 1.0)?
+        let dst = generate_move_usage(g, mut p, .None, 1.0)?
         let empty = p.clone()
         empty.fast_pool.clear()
         let .Err(no_moves) = try auto_select_moves(g, mut empty, 2, .None) else { assert false; return }
         assert no_moves.reason == "pokemon: move usage without a fast or charged move"
         let _ = g.moves.remove("YAWN")
-        let .Err(no_yawn) = try generate_move_usage_into(g, p, .None, 1.0, mut dst) else { assert false; return }
+        let .Err(no_yawn) = try generate_move_usage_into(g, mut p, .None, 1.0, mut dst) else { assert false; return }
         assert no_yawn.reason == "pokemon: move usage needs the YAWN move"
         assert dst.charged.is_empty() && dst.fast.is_empty()
         p.charged_pool.clear()
-        let .Err(no_charged) = try generate_move_usage(g, p, .None, 1.0) else { assert false; return }
+        let .Err(no_charged) = try generate_move_usage(g, mut p, .None, 1.0) else { assert false; return }
         assert no_charged.reason == "pokemon: move usage with empty charged move pools"
         let a = side(p, 0, 0)
         let scratch = UsageScratch {}

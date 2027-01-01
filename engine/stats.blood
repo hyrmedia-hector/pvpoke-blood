@@ -164,6 +164,7 @@ priv fn reinitialize(g: Game, mut p: Fighter, cp: i64, cap: f64, defaults: bool,
     p.start_hp = .Some(p.stats.hp)
     if data.has_tag("shadow") { set_shadow_type(g, mut p, .Shadow)? }
     if !p.fast_selected { select_default_moves(mut p) }
+    mark_moves(g, mut p, .None)
     p.pre_auto_best = .None
     p.pre_auto_fastest = .None
 }

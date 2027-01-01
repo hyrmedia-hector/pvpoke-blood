@@ -18,17 +18,7 @@ for offset in "$@"; do
 done
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-base=2419423a84657426c4c47f61d2dabcf6bd6e3835
-git archive "$base" | tar -x -C "$work"
-mkdir -p "$work/src/bin"
-cp tests/oracle/varied.rs "$work/src/bin/varied.rs"
-channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$work/rust-toolchain.toml")
-(
-  cd "$work"
-  RUSTC=$(rustup which --toolchain "$channel" rustc)
-  export RUSTC
-  rustup run "$channel" cargo build --release --quiet --locked --bin varied --target-dir "$work/target"
-)
+scripts/rust-reference.sh "$work" varied
 blood build --release pvpoke_cli.reference.main -o "$work/reference"
 total=0
 for rule in "${rules[@]}"; do
@@ -39,7 +29,7 @@ for rule in "${rules[@]}"; do
       "$work/reference" "$kind" "$offset" "$rule" > "$work/blood.txt"
       cmp "$work/rust.txt" "$work/blood.txt"
       count=$(awk 'END {print NR}' "$work/rust.txt")
-      test "$count" -eq 14040
+      test "$count" -eq 21060
       total=$((total + count))
     done
   done

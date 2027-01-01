@@ -8,7 +8,7 @@ test "move usage uses the Yawn baseline and preserves ties" {
         assert std.text.join(moveset(g, a), " ") == "VINE_WHIP FRENZY_PLANT SLUDGE"
         assert std.text.join(moveset(g, b), " ") == "DRAGON_BREATH BLAST_BURN AIR_CUTTER"
         let p = fighter(g, "swampert", 1500, 50.0, false)?
-        let u = generate_move_usage(g, p, .None, 2.0)?
+        let u = generate_move_usage(g, mut p, .None, 2.0)?
         assert u.fast[0].id == "MUD_SHOT" && (u.fast[0].uses ?? 0.0) == 128.0
         assert u.charged[0].id == "HYDRO_CANNON" && (u.charged[0].uses ?? 0.0) == 76.0
         let items: Vec<MoveUse> = [
@@ -48,14 +48,14 @@ test "a free charged move removes the fast move share" {
     provide { std.sys.Host } {
         let g = load("data/gamemaster.json")?
         let p = fighter(g, "cramorant", 1500, 50.0, false)?
-        let u = generate_move_usage(g, p, .None, 1.0)?
+        let u = generate_move_usage(g, mut p, .None, 1.0)?
         assert u.extra.len() == 2 && u.extra[0].uses.is_none() && u.fast[0].uses.is_none()
         assert (u.charged[0].uses ?? -1.0) == 0.0
         assert std.json.encode(u).contains("\"uses\":null")
         assert (try select_move(g, mut p, .Charged, "GULP_MISSILE_PIKACHU", 0, true)).is_err()
         assert (try select_move(g, mut p, .Fast, "TRANSFORM", 0, false)).is_err()
         let shield = fighter(g, "aegislash_shield", 1500, 50.0, false)?
-        generate_move_usage_into(g, shield, .None, 1.0, mut u)?
+        generate_move_usage_into(g, mut shield, .None, 1.0, mut u)?
         assert u.extra.is_empty() && u.charged[0].uses.is_none()
     }
 }

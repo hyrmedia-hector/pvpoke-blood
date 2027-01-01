@@ -137,33 +137,32 @@ priv fn pool_damage(g: Game, a: Side, opponent: Option<view Side>, inputs: Optio
     neutral(g.data.pokemon[a.fighter.species], m).to_i64()
 }
 
+// A custom extra can duplicate a pool move. Only the first copy is selected.
+priv fn repeated(p: Fighter, index: u64, position: u64) -> bool {
+    let split = p.charged_pool.len()
+    let earlier = if position < split { p.charged_pool[0..position] } else { p.extra_pool[0..(position - split)] }
+    for m in earlier { if m == index { return true } }
+    false
+}
+
 // Reset rewrites the DPE of a selected move. For other moves the DPE includes stat changes.
 priv fn charged_item(g: Game, a: Side, active: Active, opponent: Option<view Side>,
                      inputs: Option<view DamageInputs>, index: u64, position: u64) -> UsageItem {
     let m = g.data.moves[index]
-    let split = a.fighter.charged_pool.len()
-    let extra = position >= split
+    let extra = position >= a.fighter.charged_pool.len()
     for i in 0..a.fighter.count {
         if index != a.fighter.charged[i] || extra != (a.fighter.slot_positions[i] == 2) { continue }
-        // A custom extra can duplicate a pool move. Only the selected copy has plain DPE.
-        let selected = true
-        if extra {
-            for j in 0..(position - split) {
-                if a.fighter.extra_pool[j] == index { selected = false; break }
-            }
-        } else {
-            for j in 0..position {
-                if a.fighter.charged_pool[j] == index { selected = false; break }
-            }
-        }
-        if selected {
+        if !repeated(a.fighter, index, position) {
             let hit = active.charged_damage[i].to_f64()
             return UsageItem { index, position, damage: hit, dpe: active.dpe[i], raw: charged_weight(m, hit, active.marked[i]) }
         }
     }
     let hit = pool_damage(g, a, opponent, inputs, m)
-    let dpe = if m.energy > 0 { buffed_dpe(g, m, hit) } else { 0.0 }
-    UsageItem { index, position, damage: hit.to_f64(), dpe, raw: charged_weight(m, hit.to_f64(), false) }
+    // A marked move keeps its mark when it is no longer selected.
+    let marked = !a.fighter.marked.is_empty() && a.fighter.marked.contains(mark_key(index, extra)) &&
+        !repeated(a.fighter, index, position)
+    let dpe = if m.energy == 0 { 0.0 } else if marked { hit.to_f64() / m.energy.to_f64() } else { buffed_dpe(g, m, hit) }
+    UsageItem { index, position, damage: hit.to_f64(), dpe, raw: charged_weight(m, hit.to_f64(), marked) }
 }
 
 // Keep the work lists for all battles of one worker. The aligned path does
@@ -281,6 +280,7 @@ priv fn fighter_usage(g: Game, mut a: Side, opponent: Option<view Fighter>, weig
     if opponent is .Some(other) {
         let d = side(other, 0, 0)
         a.active = battle_pools(g, a, d, mut scratch)?
+        keep_marks(mut a.fighter, a.active)
     } else {
         reset_neutral(g, mut a)
         usage_pools(g, a, a.active, .None, .None, mut scratch)?
@@ -288,14 +288,16 @@ priv fn fighter_usage(g: Game, mut a: Side, opponent: Option<view Fighter>, weig
     collect_usage(g, a, scratch.fast, scratch.charged, weight, mut dst)
 }
 
-pub fn generate_move_usage_into(g: Game, p: Fighter, opponent: Option<view Fighter>, weight_modifier: f64, mut dst: MoveUsage) fails { Invalid } {
+// This resets the moves of the fighter, which can change their marks.
+pub fn generate_move_usage_into(g: Game, mut p: Fighter, opponent: Option<view Fighter>, weight_modifier: f64, mut dst: MoveUsage) fails { Invalid } {
     let a = side(p, 0, 0)
     fighter_usage(g, mut a, opponent, weight_modifier, mut dst)?
+    p.marked = std.mem.take(mut a.fighter.marked)
 }
 
-pub fn generate_move_usage(g: Game, p: Fighter, opponent: Option<view Fighter>, weight_modifier: f64) -> MoveUsage fails { Invalid } {
+pub fn generate_move_usage(g: Game, mut p: Fighter, opponent: Option<view Fighter>, weight_modifier: f64) -> MoveUsage fails { Invalid } {
     let dst = MoveUsage {}
-    generate_move_usage_into(g, p, opponent, weight_modifier, mut dst)?
+    generate_move_usage_into(g, mut p, opponent, weight_modifier, mut dst)?
     move dst
 }
 
@@ -304,6 +306,7 @@ pub fn auto_select_moves(g: Game, mut p: Fighter, count: u64, opponent: Option<v
     let usage = MoveUsage {}
     fighter_usage(g, mut a, opponent, 1.0, mut usage)?
     if usage.fast.is_empty() || usage.charged.is_empty() { fail Invalid { reason: "pokemon: move usage without a fast or charged move" } }
+    p.marked = std.mem.take(mut a.fighter.marked)
     if p.count > 0 {
         p.pre_auto_best = .Some(p.charged[a.active.best])
         p.pre_auto_fastest = .Some(p.charged[a.active.fastest])
