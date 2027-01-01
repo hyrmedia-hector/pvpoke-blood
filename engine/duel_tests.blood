@@ -26,6 +26,8 @@ priv fn check_same_battle(x: Battle, y: Battle) {
 }
 
 priv fn vary_start(mut s: Side, key: i64, stages: bool) {
+    // Low HP makes the rules for the last turns more frequent.
+    if key % 11 < 4 { s.starting_hp = 1 + key * 7 % 40 }
     s.starting_shields = key % 3
     s.start_energy = key * 7 % 101
     s.start_cooldown = key % 4 * 500
@@ -91,59 +93,123 @@ priv fn duel_battle() -> Battle {
     Battle { sides: [vacant_side(), vacant_side()], slots: [.Some(0), .Some(1)] }
 }
 
-// Each species meets one opponent per round. The starts, moves and policies vary.
-priv fn compare_duels(g: Game, cp: i64, step: u64, rounds: u64, mode: PlayMode) -> [u64; 2] {
+@derive(Copy)
+priv struct DuelCounts { battles: u64 = 0, duels: u64 = 0, mirrors: u64 = 0 }
+
+// A wide change can send all battles to the turn loop. The comparison then proves nothing.
+priv fn check_duel_counts(c: DuelCounts, least: u64) {
+    assert c.battles >= least && c.duels * 10 > c.battles * 7 && c.mirrors * 20 > c.battles
+}
+
+// Select other pool moves, and sometimes a third charged move. It can be a copy of one of the two.
+priv fn vary_moves(g: Game, mut p: Fighter, n: u64) fails { Invalid } {
+    p.fast = p.fast_pool[n % p.fast_pool.len()]
+    if p.charged_pool.len() < 3 { return }
+    let pool = p.charged_pool.clone()
+    for k in 0..2u64 { p.charged[k] = pool[(n + k) % pool.len()] }
+    if n % 2 == 0 {
+        let extra = g.data.moves[pool[(n + n / 2 % 3) % pool.len()]].id.clone()
+        select_move(g, mut p, .ExtraCharged, extra, 2, false)?
+    }
+}
+
+// Each species meets one opponent per round. Each sixth round is a mirror
+// match of two separate sides. The starts, moves and policies vary. Keep the
+// factors of the two keys: they make the values of the sides independent.
+priv fn compare_duels(g: Game, cp: i64, step: u64, rounds: u64, mode: PlayMode) -> DuelCounts fails { Invalid } {
     let quick = duel_battle()
     let full = duel_battle()
-    let played = 0u64
-    let total = 0u64
+    let counts = DuelCounts {}
     let n = g.data.pokemon.len()
+    let rosters: [Vec<Option<Fighter>>; 2] = [[], []]
+    for k in 0..2u64 {
+        for s in g.data.pokemon { rosters[k].push((try fighter(g, s.id, cp, 50.0, k == 0)).ok()) }
+    }
     for round in 0..rounds {
         for i in 0..n {
             if (i + round) % step != 0 { continue }
-            let j = (i * 53 + round * 197 + 17) % n
-            let .Ok(p) = try fighter(g, g.data.pokemon[i].id, cp, 50.0, round % 2 == 0) else { continue }
-            let .Ok(o) = try fighter(g, g.data.pokemon[j].id, cp, 50.0, round % 3 == 0) else { continue }
+            let mirror = round % 6 == 5
+            let j = if mirror { i } else { (i * 53 + round * 197 + 17) % n }
+            let .Some(p) = rosters[round % 2][i] else { continue }
+            let .Some(o) = rosters[if round % 3 == 0 { 0u64 } else { 1u64 }][j] else { continue }
             let a = side(p, 0, 0)
             let d = side(o, 0, 0)
-            let key = (i * 17 + round * 73).to_i64()
-            if round % 3 == 1 && a.fighter.charged_pool.len() > 2 {
-                let pool = a.fighter.charged_pool.clone()
-                for k in 0..2u64 { a.fighter.charged[k] = pool[(i + round + k) % pool.len()] }
+            if round % 3 == 1 { vary_moves(g, mut a.fighter, i + round)? }
+            if round % 4 > 1 { vary_moves(g, mut d.fighter, i + round / 2)? }
+            vary_start(mut a, (i * 17 + round * 73).to_i64(), mode != .Duel)
+            vary_start(mut d, (i * 34 + round * 37 + 43).to_i64(), mode != .Duel)
+            counts.battles += 1
+            if compare_duel(g, mut quick, mut full, a, d, i + round * 777, mode) {
+                counts.duels += 1
+                if mirror { counts.mirrors += 1 }
             }
-            vary_start(mut a, key, mode != .Duel)
-            vary_start(mut d, key * 3 + 43, mode != .Duel)
-            if compare_duel(g, mut quick, mut full, a, d, i + round * 777, mode) { played += 1 }
-            total += 1
         }
     }
-    [played, total]
+    counts
+}
+
+// A caller can load other game data. Values inside the limits of a duel must
+// give the same battle, and all others must go to the turn loop.
+priv fn change_moves(mut g: Game, seed: u64) {
+    for i in 0..g.data.moves.len() {
+        let n = ((i * 7 + seed * 31) % 96).to_i64()
+        let m = g.data.moves[i].clone()
+        if m.charged {
+            match n % 12 {
+                0 => m.energy = [1i64, 7, 33, 99, 100, 101, 150, 200][(n / 12).to_u64()],
+                1 => m.power = [-20i64, 0, 1, 3, 500, 9999, 10001, 60000][(n / 12).to_u64()],
+                2 => if m.buffs.len() == 2 { m.buffs[(n / 48).to_u64()] = n / 12 * 5 % 19 - 9 },
+                3 => m.apply_chance = (n / 12).to_f64() / 7.0,
+                _ => {}
+            }
+        } else {
+            match n % 12 {
+                0 => m.cooldown = [250i64, 700, 750, 1000, 1250, 2000, 3000, 9000][(n / 12).to_u64()],
+                1 => m.gain = [1i64, 2, 3, 19, 50, 100, 101, 200][(n / 12).to_u64()],
+                2 => m.power = [-20i64, -2, 0, 1, 300, 9999, 10001, 60000][(n / 12).to_u64()],
+                3 => m.turns = n / 12 + 1,
+                4 => {
+                    // Much stored energy and a slow fast move take the plan search far back in time.
+                    m.turns = n / 12 + 8
+                    m.cooldown = m.turns * 500
+                    m.gain = 1
+                },
+                _ => {}
+            }
+        }
+        g.data.moves[i] = move m
+    }
+}
+
+test "a duel gives the same battle as the turn loop with other game data" {
+    provide { std.sys.Host } {
+        for seed in 0..3u64 {
+            let g = load("data/gamemaster.json")?
+            change_moves(mut g, seed)
+            let modes = [PlayMode.PrivateDuel, PlayMode.Duel, PlayMode.ExactDuel]
+            let c = compare_duels(g, 1500, 5, 6, modes[seed])?
+            assert c.battles > 2000 && c.duels > 500 && c.duels < c.battles
+        }
+    }
 }
 
 test "a duel gives the same battle and actions as the turn loop" {
     provide { std.sys.Host } {
         let g = load("data/gamemaster.json")?
-        for cp in [500i64, 1500, 10000] {
-            let counts = compare_duels(g, cp, 7, 4, .Duel)
-            assert counts[1] > 900 && counts[0] * 10 > counts[1] * 7
-        }
+        for cp in [500i64, 1500, 10000] { check_duel_counts(compare_duels(g, cp, 7, 6, .Duel)?, 1400) }
     }
 }
 
 test "a duel gives the same battle as the turn loop from any stat stages" {
     provide { std.sys.Host } {
         let g = load("data/gamemaster.json")?
-        let counts = compare_duels(g, 1500, 5, 6, .PrivateDuel)
-        assert counts[1] > 2000 && counts[0] * 10 > counts[1] * 7
+        check_duel_counts(compare_duels(g, 1500, 5, 6, .PrivateDuel)?, 2000)
     }
 }
 
 test "a duel asks the same questions as the turn loop" {
     provide { std.sys.Host } {
         let g = load("data/gamemaster.json")?
-        for cp in [500i64, 1500, 10000] {
-            let counts = compare_duels(g, cp, 7, 8, .ExactDuel)
-            assert counts[1] > 1900 && counts[0] * 10 > counts[1] * 7
-        }
+        for cp in [500i64, 1500, 10000] { check_duel_counts(compare_duels(g, cp, 7, 6, .ExactDuel)?, 1400) }
     }
 }

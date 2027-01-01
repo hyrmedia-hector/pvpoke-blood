@@ -136,104 +136,146 @@ priv fn ordered_moves(g: Game, p: Fighter, prior: Active, quick: i64, hits: [i64
         fastest: prior.fastest,
     }
     active.deps = active.fast_dps * active.eps
+    let moves = [OrderedMove {}; 3]
     for i in 0..p.count {
         let m = g.data.moves[p.charged[i]]
-        active.marked[i] = !p.marked.is_empty() && p.marked.contains(mark_key(p.charged[i], p.slot_positions[i] == 2))
-        active.debuff[i] = debuffs(m) || active.marked[i]
-        active.boost[i] = boosts(m)
-        active.attack_debuff[i] = m.self_attack_debuffing
+        let marked = !p.marked.is_empty() && p.marked.contains(mark_key(p.charged[i], p.slot_positions[i] == 2))
+        moves[i] = ordered_move(g, m, marked, hits[i])
+        active.boost[i] = moves[i].boost
+        active.attack_debuff[i] = moves[i].attack_debuff
         active.defense_debuff[i] = m.self_defense_debuffing
-        let hit = hits[i]
-        active.charged_damage[i] = hit
-        active.dps[i] = hit.to_f64() / (m.cooldown.to_f64() / 500.0)
-        if m.energy > 0 {
-            active.dpe[i] = if active.marked[i] { hit.to_f64() / m.energy.to_f64() } else { buffed_dpe(g, m, hit) }
-        }
-
-        // Insert after equal costs. Save the fastest slot before preferences.
-        let j = i
-        while j > 0 && m.energy < g.data.moves[p.charged[active.order[j - 1]]].energy {
-            active.order[j] = active.order[j - 1]
-            j -= 1
-        }
-        active.order[j] = i
+        active.charged_damage[i] = hits[i]
+        active.dps[i] = hits[i].to_f64() / (m.cooldown.to_f64() / 500.0)
     }
-    if p.count > 0 {
-        active.fastest = active.order[0]
-        for i in 1..p.count { prefer_move(g, p, mut active, i) }
-        for i in 0..p.count {
-            active.dpe[i] = active.charged_damage[i].to_f64() / g.data.moves[p.charged[i]].energy.to_f64()
-        }
-        active.best = best_move(g, p, active)
+    if p.count == 0 { return move active }
+    let order = order_moves(mut moves, p.count, g.data.pokemon[p.species].id == "aegislash_shield")
+    active.order = order.slots
+    active.fastest = order.fastest
+    active.best = order.best
+    active.dpe = order.dpe
+    for i in 0..p.count {
+        active.debuff[i] = moves[i].debuff
+        active.marked[i] = moves[i].marked
     }
     move active
 }
 
-priv fn higher_chance(a: Move, b: Move) -> bool {
-    a.has_buffs() && b.has_buffs() && a.apply_chance > b.apply_chance
+// Some order rules name one move.
+@derive(Copy, std.Eq)
+priv enum NamedMove { Other, FocusBlast, ZapCannon, SuperPower, Obstruct }
+
+// The facts that decide the place of a charged move. The turn loop and the
+// duel both use these rules. The duel prepares the facts one time.
+@derive(Copy)
+priv struct OrderedMove {
+    cost: i64 = 0,
+    hit: i64 = 0,
+    dpe: f64 = 0.0,
+    scale: f64 = 1.0,
+    chance: f64 = 0.0,
+    has_buffs: bool = false,
+    boost: bool = false,
+    debuff: bool = false,
+    attack_debuff: bool = false,
+    marked: bool = false,
+    name: NamedMove = .Other,
 }
+
+@derive(Copy)
+priv struct MoveOrder { slots: [u64; 3] = [0, 1, 2], fastest: u64 = 0, best: u64 = 0, dpe: [f64; 3] = [0.0; 3] }
+
+priv fn ordered_move(g: Game, m: Move, marked: bool, hit: i64) -> OrderedMove {
+    OrderedMove {
+        cost: m.energy, hit, scale: if marked { 1.0 } else { dpe_scale(g, m) }, chance: m.apply_chance,
+        has_buffs: m.has_buffs(), boost: boosts(m), debuff: debuffs(m) || marked,
+        attack_debuff: m.self_attack_debuffing, marked,
+        name: match m.id {
+            "FOCUS_BLAST" => .FocusBlast,
+            "ZAP_CANNON" => .ZapCannon,
+            "SUPER_POWER" => .SuperPower,
+            "OBSTRUCT" => .Obstruct,
+            _ => .Other,
+        },
+    }
+}
+
+// The rules for special moves can change the marks.
+priv fn order_moves(mut moves: [OrderedMove; 3], count: u64, marks_all: bool) -> MoveOrder {
+    let order = MoveOrder {}
+    for i in 0..count {
+        let m = moves[i]
+        // The preferences use the stat changes. The final DPE excludes them.
+        moves[i].dpe = if m.cost > 0 { m.hit.to_f64() / m.cost.to_f64() * m.scale } else { 0.0 }
+        // Insert after equal costs. Save the fastest slot before preferences.
+        let j = i
+        while j > 0 && m.cost < moves[order.slots[j - 1]].cost {
+            order.slots[j] = order.slots[j - 1]
+            j -= 1
+        }
+        order.slots[j] = i
+    }
+    order.fastest = order.slots[0]
+    for i in 1..count { prefer_move(mut moves, mut order.slots, count, i, marks_all) }
+    for i in 0..count {
+        moves[i].dpe = moves[i].hit.to_f64() / moves[i].cost.to_f64()
+        order.dpe[i] = moves[i].dpe
+    }
+    order.best = best_move(moves, order.slots, count)
+    order
+}
+
+priv fn higher_chance(a: OrderedMove, b: OrderedMove) -> bool { a.has_buffs && b.has_buffs && a.chance > b.chance }
 
 // A rule can move the first slot to the end of a list of three. Each rule
 // must read the slots again, including the rule that marks special moves.
-priv fn prefer_move(g: Game, p: Fighter, mut active: Active, i: u64) {
+priv fn prefer_move(mut moves: [OrderedMove; 3], mut slots: [u64; 3], count: u64, i: u64, marks_all: bool) {
     for rule in 0..7 {
-        let first = active.order[0]
-        let next = active.order[i]
-        let m = g.data.moves[p.charged[next]]
-        let base = g.data.moves[p.charged[first]]
-        let delta = m.energy - base.energy
+        let first = slots[0]
+        let m = moves[slots[i]]
+        let base = moves[first]
+        let delta = m.cost - base.cost
         let rotate = match rule {
-            0 => delta == 0 && !active.debuff[next] &&
-                (m.has_buffs() || active.charged_damage[next] > active.charged_damage[first]),
-            1 => delta == 0 && !active.debuff[next] && higher_chance(m, base),
+            0 => delta == 0 && !m.debuff && (m.has_buffs || m.hit > base.hit),
+            1 => delta == 0 && !m.debuff && higher_chance(m, base),
             2 => {
-                if base.id == "FOCUS_BLAST" && m.id == "ZAP_CANNON" {
-                    let close = active.dpe[next] - active.dpe[first] > -0.3
-                    active.marked[first] = close
-                    active.debuff[first] = close
+                if base.name == .FocusBlast && m.name == .ZapCannon {
+                    let close = m.dpe - base.dpe > -0.3
+                    moves[first].marked = close
+                    moves[first].debuff = close
                 }
-                if g.data.pokemon[p.species].id == "aegislash_shield" {
-                    for j in 0..p.count {
-                        active.marked[j] = true
-                        active.debuff[j] = true
+                if marks_all {
+                    for j in 0..count {
+                        moves[j].marked = true
+                        moves[j].debuff = true
                     }
                 }
                 false
             },
-            3 => delta <= 10 && !active.debuff[next] && active.boost[next] &&
-                active.dpe[first] - active.dpe[next] < 0.3,
-            4 => delta <= 10 && active.attack_debuff[first] && !active.debuff[next],
-            5 => delta <= 10 && active.debuff[first] && base.energy > 50 && !active.debuff[next],
-            _ => delta <= 5 && active.boost[next]
+            3 => delta <= 10 && !m.debuff && m.boost && base.dpe - m.dpe < 0.3,
+            4 => delta <= 10 && base.attack_debuff && !m.debuff,
+            5 => delta <= 10 && base.debuff && base.cost > 50 && !m.debuff,
+            _ => delta <= 5 && m.boost
         }
         if rotate {
-            for j in 1..p.count { active.order[j - 1] = active.order[j] }
-            active.order[p.count - 1] = first
+            for j in 1..count { slots[j - 1] = slots[j] }
+            slots[count - 1] = first
         }
     }
 }
 
-priv fn best_move(g: Game, p: Fighter, active: Active) -> u64 {
-    let first = active.order[0]
+priv fn best_move(moves: [OrderedMove; 3], slots: [u64; 3], count: u64) -> u64 {
+    let first = slots[0]
     let best = first
-    for i in 0..p.count {
-        let slot = active.order[i]
-        let m = g.data.moves[p.charged[slot]]
-        let gain = active.dpe[slot] - active.dpe[best]
-        if gain > 0.3 || (gain > 0.03 && m.id != "SUPER_POWER" && !active.boost[best]) {
-            best = slot
-        }
-        if (active.dpe[slot] - active.dpe[best]).abs() < 0.03 && !active.debuff[slot] &&
-            higher_chance(m, g.data.moves[p.charged[best]]) {
-            best = slot
-        }
-        if m.id == "OBSTRUCT" { best = slot }
+    for i in 0..count {
+        let slot = slots[i]
+        let m = moves[slot]
+        let gain = m.dpe - moves[best].dpe
+        if gain > 0.3 || (gain > 0.03 && m.name != .SuperPower && !moves[best].boost) { best = slot }
+        if (m.dpe - moves[best].dpe).abs() < 0.03 && !m.debuff && higher_chance(m, moves[best]) { best = slot }
+        if m.name == .Obstruct { best = slot }
     }
-    let lead = g.data.moves[p.charged[first]]
-    if lead.id == "OBSTRUCT" && lead.energy - g.data.moves[p.charged[best]].energy <= 5 &&
-        active.dpe[first] / active.dpe[best] > 0.2 {
-        return first
-    }
+    let lead = moves[first]
+    if lead.name == .Obstruct && lead.cost - moves[best].cost <= 5 && lead.dpe / moves[best].dpe > 0.2 { return first }
     best
 }
 

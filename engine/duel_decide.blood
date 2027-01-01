@@ -119,15 +119,12 @@ priv fn duel_protects(mut a: Duelist, d: Duelist, slot: u64, mut abandoned: bool
         fast = duel_hits(mut a, clamp_stage(a.attack + m.shield[0]), clamp_stage(d.defense + m.shield[1]), mut abandoned)[0]
     }
     let quick = fast.to_f64()
-    let needed = m.cost - std.num.max(0, a.energy - m.cost)
-    let attacks = (needed.to_f64() / a.gain.to_f64()).ceil() + 1.0
-    let cycle_hit = (attacks * quick + 1.0) * d.shields.to_f64()
+    let cycle_hit = shield_cycle_hit(m.cost, a.energy, a.gain, quick, d.shields)
     let hp = d.hp.to_f64()
     if (d.hp - hit).to_f64() <= cycle_hit { return true }
-    let heavy = quick / a.turns.to_f64() > 1.5
+    let per_turn = quick / a.turns.to_f64()
     for i in 0..a.count {
-        let threat = a.hits[i + 1].to_f64()
-        if (heavy && threat >= hp / 1.4) || threat >= hp - cycle_hit { return true }
+        if threatens(a.hits[i + 1].to_f64(), hp, per_turn, cycle_hit) { return true }
     }
     m.attack_debuff && (hp == 0.0 || hit.to_f64() / hp > 0.55)
 }
@@ -250,13 +247,15 @@ priv fn duel_cycles_choice(mut a: Duelist, d: Duelist, bait: bool, mut abandoned
     .Some(selected.to_i64() + 1)
 }
 
-priv fn duel_saves_energy(a: Duelist, first: u64) -> bool {
-    let lead = a.moves[a.order[0]]
-    for i in 1..a.count {
-        let m = a.moves[a.order[i]]
-        if a.energy < m.cost && m.dpe > a.moves[first].dpe && !(m.dpe / lead.dpe <= 1.5 && lead.boost) { return true }
+impl ChoiceSide for Duelist {
+    fn choice_move(k: Self, slot: u64) -> ChoiceMove {
+        let m = k.moves[slot]
+        ChoiceMove { cost: m.cost, hit: k.charged_damage[slot], dpe: m.dpe, debuff: m.debuff, boost: m.boost }
     }
-    false
+    fn active_slots(k: Self) -> [u64; 3] { k.order }
+    fn move_count(k: Self) -> u64 { k.count }
+    fn stored_energy(k: Self) -> i64 { k.energy }
+    fn health(k: Self) -> f64 { k.hp.to_f64() / k.max_hp.to_f64() }
 }
 
 priv fn duel_skips_bait(mut a: Duelist, d: Duelist, initial: u64, mut abandoned: bool) -> u64 {
@@ -268,47 +267,6 @@ priv fn duel_skips_bait(mut a: Duelist, d: Duelist, initial: u64, mut abandoned:
         let candidate = a.charged_damage[slot].to_f64() / cost.to_f64()
         let current = a.charged_damage[first].to_f64() / a.moves[first].cost.to_f64()
         if candidate / current > 1.5 && !duel_predicts(mut a, d, slot, mut abandoned) { first = slot }
-    }
-    first
-}
-
-// See prefer_first_move.
-priv fn duel_prefers(a: Duelist, d: Duelist, first: u64) -> u64 {
-    let active = a.order[0]
-    let lead = a.moves[active]
-    let plan = a.moves[first]
-    let better = lead.dpe > plan.dpe
-    let safe = !lead.debuff
-    if d.shields > 0 && lead.cost <= plan.cost && better && safe { return active }
-    if d.shields == 0 && plan.debuff && plan.cost > 50 && a.hp.to_f64() / a.max_hp.to_f64() > 0.5 && d.hp > 0 &&
-        a.charged_damage[first].to_f64() / d.hp.to_f64() < 0.8 { return active }
-    if better {
-        if lead.cost == plan.cost && safe { return active }
-        if lead.cost - 10 <= plan.cost && plan.debuff && safe { return active }
-        if lead.cost - plan.cost <= 5 && lead.boost { return active }
-    }
-    first
-}
-
-// See avoid_debuffing_move.
-priv fn duel_avoids(a: Duelist, d: Duelist, initial: u64, bait: bool) -> u64 {
-    let first = initial
-    if a.moves[first].debuff && (d.shields == 0 || bait) {
-        for i in 1..a.count {
-            let slot = a.order[i]
-            let m = a.moves[slot]
-            if (d.shields == 0 || (a.energy >= m.cost && a.moves[first].debuff)) &&
-                m.dpe > a.moves[first].dpe && !m.debuff { first = slot }
-        }
-    }
-    let active = a.order[0]
-    let lead = a.moves[active]
-    if d.shields > 0 && lead.debuff && (bait || d.hp - a.charged_damage[active] > 10) {
-        for i in 1..a.count {
-            let slot = a.order[i]
-            let m = a.moves[slot]
-            if !m.debuff && m.cost - lead.cost <= 10 && m.dpe / lead.dpe > 0.7 { first = slot }
-        }
     }
     first
 }
@@ -341,7 +299,7 @@ priv fn duel_select(mut a: Duelist, mut d: Duelist, path: u32, mut abandoned: bo
 priv fn duel_select_choice(mut a: Duelist, mut d: Duelist, path: u32, bait: bool, mut abandoned: bool) -> i64 {
     let first = if path == 0 { a.boosting ?? return 0 } else { (path & 3).to_u64() - 1 }
     if bait && d.shields > 0 && a.count > 1 {
-        if duel_saves_energy(a, first) { return 0 }
+        if saves_energy_to_bait(a, first) { return 0 }
         first = duel_skips_bait(mut a, d, first, mut abandoned)
     }
     let debuffing = false
@@ -360,8 +318,8 @@ priv fn duel_select_choice(mut a: Duelist, mut d: Duelist, path: u32, bait: bool
         }
     }
     if a.count > 1 {
-        first = duel_prefers(a, d, first)
-        first = duel_avoids(a, d, first, bait)
+        first = prefer_first_move(a, d.hp, d.shields, first)
+        first = avoid_debuffing_move(a, d.hp, d.shields, first, bait)
     }
     if duel_defers(a, mut d, first, mut abandoned) { return 0 }
     if a.moves[first].debuff { first = duel_stacks(mut a, d, first, bait, mut abandoned) ?? return 0 }

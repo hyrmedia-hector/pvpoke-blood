@@ -1,0 +1,26 @@
+namespace pvpoke
+
+priv struct ThreeMoves { moves: Vec<ChoiceMove>, energy: i64 }
+
+impl ChoiceSide for ThreeMoves {
+    fn choice_move(s: Self, slot: u64) -> ChoiceMove { s.moves[slot] }
+    fn active_slots(s: Self) -> [u64; 3] { [0, 1, 2] }
+    fn move_count(s: Self) -> u64 { 3 }
+    fn stored_energy(s: Self) -> i64 { s.energy }
+    fn health(s: Self) -> f64 { 1.0 }
+}
+
+test "a debuffing plan goes to the best safe move only if the target has no shields" {
+    let risky = ChoiceMove { cost: 40, hit: 40, dpe: 1.0, debuff: true, boost: false }
+    let safe = ChoiceMove { cost: 55, hit: 66, dpe: 1.2, debuff: false, boost: false }
+    let best = ChoiceMove { cost: 60, hit: 90, dpe: 1.5, debuff: false, boost: false }
+    let s = ThreeMoves { moves: [risky, safe, best], energy: 60 }
+    assert avoid_debuffing_move(s, 100, 0, 0, true) == 2
+    // The safe moves cost too much more for the last rule.
+    assert avoid_debuffing_move(s, 100, 1, 0, true) == 1
+    // A caller can set a negative count.
+    assert avoid_debuffing_move(s, 100, -1, 0, true) == 0
+    s.energy = 50
+    assert avoid_debuffing_move(s, 100, 1, 0, true) == 0
+    assert avoid_debuffing_move(s, 100, 1, 0, false) == 0
+}

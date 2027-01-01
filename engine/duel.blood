@@ -32,10 +32,6 @@ priv struct DuelMove {
     chance: f64 = 0.0,
     meter: f64 = -1.0,
     dpe: f64 = 0.0,
-    // The factor of buffed_dpe.
-    scale: f64 = 1.0,
-    super_power: bool = false,
-    obstruct: bool = false,
     own: [i64; 2] = [0, 0],
     foe: [i64; 2] = [0, 0],
     // The stages that the shield prediction adds for the fast move.
@@ -147,8 +143,7 @@ priv fn duel_move(g: Game, a: Side, i: u64, m: Move, gain: i64) -> DuelMove {
         debuff: active.debuff[i], boost: active.boost[i], attack_debuff: active.attack_debuff[i],
         defense_debuff: active.defense_debuff[i], marked, has_buffs: m.has_buffs(), certain: m.certain_buffs(),
         improves: active.boost[i] && !marked && improves_attack(m),
-        chance: m.apply_chance, meter: initial_meter(m), scale: dpe_scale(g, m),
-        super_power: m.id == "SUPER_POWER", obstruct: m.id == "OBSTRUCT",
+        chance: m.apply_chance, meter: initial_meter(m),
         debuff_delta: if active.debuff[i] { 1 } else { 0 },
         stackable: active.debuff[i] && changes && buffs[0] < 0 && m.energy * 2 <= 100,
     }
@@ -296,12 +291,16 @@ priv fn load_duelist(mut k: Duelist, a: DuelProfile, d: DuelProfile) {
     k.filled = [0, 0]
 }
 
-priv fn load_duel_order(mut k: Duelist, active: Active) {
-    k.order = active.order
-    k.best = active.best
-    k.fastest = active.fastest
-    for i in 0..k.count { k.moves[i].dpe = active.dpe[i] }
+priv fn load_duel_order(mut k: Duelist, order: MoveOrder) {
+    k.order = order.slots
+    k.best = order.best
+    k.fastest = order.fastest
+    for i in 0..k.count { k.moves[i].dpe = order.dpe[i] }
     k.cheapest = if k.count > 0 { k.moves[k.fastest].cost } else { NEVER }
+}
+
+priv fn active_order(a: Active) -> MoveOrder {
+    MoveOrder { slots: a.order, fastest: a.fastest, best: a.best, dpe: a.dpe }
 }
 
 priv fn start_duelist(mut k: Duelist, s: DuelSide) {
@@ -332,8 +331,7 @@ priv fn fill_duel_row(mut k: Duelist, cell: u64) -> bool {
     let sound = true
     for i in 0..k.count + 1 {
         let s = k.strikes[i]
-        // Keep the order of default_damage. A full charge multiplies by one.
-        let hit = (s.base * ratio * s.eff * s.mega * 0.5 * BONUS).floor().to_i64() + 1
+        let hit = scaled_damage(s.base, ratio, s.eff, 1.0, s.mega)
         if hit < 1 || hit > DUEL_HIT_LIMIT {
             hit = 1
             sound = false
@@ -461,7 +459,7 @@ priv fn prepare_duel(g: Game, mut duel: Duel, a: Side, d: Side) -> bool {
 
 priv fn load_started(mut k: Duelist, own: DuelProfile, other: DuelProfile, s: Side) {
     load_duelist(mut k, own, other)
-    load_duel_order(mut k, s.active)
+    load_duel_order(mut k, active_order(s.active))
     start_duelist(mut k, duel_side(s))
 }
 

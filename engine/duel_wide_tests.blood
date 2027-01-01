@@ -1,0 +1,33 @@
+namespace pvpoke
+
+// scripts/compare-duels.sh runs these tests in release mode. They play all
+// species against changing opponents at one CP limit.
+priv fn compare_league(cp: i64) needs { std.sys.Fs, std.sys.Stdio } fails { Invalid, JsonError, std.sys.IoError } {
+    let g = load("data/gamemaster.json")?
+    let public = compare_duels(g, cp, 1, 96, .Duel)?
+    check_duel_counts(public, 150000)
+    let staged = compare_duels(g, cp, 1, 96, .PrivateDuel)?
+    check_duel_counts(staged, 150000)
+    let asked = compare_duels(g, cp, 1, 96, .ExactDuel)?
+    check_duel_counts(asked, 150000)
+    let ranked = DuelCounts {}
+    for offset in 0..8u64 {
+        let c = compare_ranked(g, cp, 1, offset)?
+        ranked.battles += c.battles
+        ranked.duels += c.duels
+    }
+    assert ranked.battles > 12000 && ranked.duels * 10 > ranked.battles * 8
+    std.sys.Stdio.write_out("CP $cp: ${public.duels + staged.duels + asked.duels} duels of ${public.battles + staged.battles + asked.battles} battles, ${ranked.duels} ranked pairs\n")?
+}
+
+@tag("wide")
+test "duels match the turn loop at 500 CP" { provide { std.sys.Host } { compare_league(500)? } }
+
+@tag("wide")
+test "duels match the turn loop at 1500 CP" { provide { std.sys.Host } { compare_league(1500)? } }
+
+@tag("wide")
+test "duels match the turn loop at 2500 CP" { provide { std.sys.Host } { compare_league(2500)? } }
+
+@tag("wide")
+test "duels match the turn loop at 10000 CP" { provide { std.sys.Host } { compare_league(10000)? } }

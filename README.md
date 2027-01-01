@@ -11,7 +11,7 @@ A [Blood](https://github.com/anomalyco/blood) library and command-line tool for 
 Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and Clang. The [workspace](workspace.blood) selects the compiler version. Run these commands at the repository root.
 
 ```sh
-blood test
+blood test --skip-tag wide
 blood run
 ```
 
