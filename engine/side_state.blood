@@ -46,7 +46,7 @@ priv fn copy_state(mut dest: Side, source: Side) {
 priv fn flip(x: bool, y: bool) -> u8 { (if x { 1u8 } else { 0u8 }) ^ (if y { 1u8 } else { 0u8 }) }
 
 @inline(always)
-priv fn bits(x: f64, y: f64) -> u64 { x.to_bits() ^ y.to_bits() }
+priv fn flip_bits(x: f64, y: f64) -> u64 { x.to_bits() ^ y.to_bits() }
 
 @inline(always)
 priv fn same_pool(x: Vec<u64>, y: Vec<u64>) -> bool {
@@ -67,8 +67,8 @@ priv fn same_start(x: Side, y: Side) -> bool {
         (x.bait_shields ^ y.bait_shields) | (x.queued_fast_moves ^ y.queued_fast_moves) | (x.turn ^ y.turn) |
         (x.decision_damages[0] ^ y.decision_damages[0]) | (x.decision_damages[1] ^ y.decision_damages[1]) |
         (x.decision_damages[2] ^ y.decision_damages[2]) | (x.decision_damages[3] ^ y.decision_damages[3])
-    let parts = (x.index ^ y.index) | (x.active.fastest ^ y.active.fastest) | bits(x.turns_to_ko, y.turns_to_ko) | bits(x.meters[0], y.meters[0]) |
-        bits(x.meters[1], y.meters[1]) | bits(x.meters[2], y.meters[2]) | bits(x.meters[3], y.meters[3])
+    let parts = (x.index ^ y.index) | (x.active.fastest ^ y.active.fastest) | flip_bits(x.turns_to_ko, y.turns_to_ko) | flip_bits(x.meters[0], y.meters[0]) |
+        flip_bits(x.meters[1], y.meters[1]) | flip_bits(x.meters[2], y.meters[2]) | flip_bits(x.meters[3], y.meters[3])
     let flags = flip(x.farm_energy, y.farm_energy) | flip(x.optimize_move_timing, y.optimize_move_timing) |
         flip(x.real_time, y.real_time) | flip(x.charged_moves_only, y.charged_moves_only) |
         flip(x.has_acted, y.has_acted) | flip(x.fainted_by_charged, y.fainted_by_charged) | (x.asked ^ y.asked)
@@ -78,9 +78,9 @@ priv fn same_start(x: Side, y: Side) -> bool {
 priv fn same_fighter(x: Fighter, y: Fighter) -> bool {
     let parts = (x.species ^ y.species) | (x.original ^ y.original) | (x.special_form ^ y.special_form) |
         (x.fast ^ y.fast) | (x.count ^ y.count) | (x.slot_len ^ y.slot_len) |
-        bits(x.cap, y.cap) | bits(x.base_level_cap, y.base_level_cap) | bits(x.base_level_floor, y.base_level_floor) |
-        bits(x.weight, y.weight) | bits(x.overall, y.overall) |
-        bits(x.stats.level, y.stats.level) | bits(x.stats.atk, y.stats.atk) | bits(x.stats.def, y.stats.def)
+        flip_bits(x.cap, y.cap) | flip_bits(x.base_level_cap, y.base_level_cap) | flip_bits(x.base_level_floor, y.base_level_floor) |
+        flip_bits(x.weight, y.weight) | flip_bits(x.overall, y.overall) |
+        flip_bits(x.stats.level, y.stats.level) | flip_bits(x.stats.atk, y.stats.atk) | flip_bits(x.stats.def, y.stats.def)
     for i in 0..3u64 {
         parts |= (x.charged[i] ^ y.charged[i]) | (x.slot_positions[i] ^ y.slot_positions[i]) |
             (x.initial_pool_sizes[i] ^ y.initial_pool_sizes[i])
