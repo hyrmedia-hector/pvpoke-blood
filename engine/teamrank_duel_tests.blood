@@ -33,29 +33,31 @@ priv fn vary_team_settings(key: u64) -> TeamSettings {
     }
 }
 
-// Each species meets the member on both sides. Return the pairs that ran as a duel and all pairs.
-priv fn check_team_member(g: Game, id: str, cp: i64, step: u64, first: u64) -> [u64; 2] fails { Invalid } {
+// Each species meets the member on both sides. Each round changes the moves and the
+// starts. Return the pairs that ran as a duel and all pairs.
+priv fn check_team_member(g: Game, id: str, cp: i64, step: u64, first: u64, round: u64) -> [u64; 2] fails { Invalid } {
     let counts = [0u64, 0]
     let w = TeamDuel { team: [TeamSide {}] }
     let contexts: [TeamContext; 2] = [.TeamBuilder, .Matrix]
     for i in 0..g.data.pokemon.len() {
         if i % step != first { continue }
-        let .Ok(p) = try fighter(g, g.data.pokemon[i].id, cp, 50.0, i % 2 == 0) else { continue }
-        let o = fighter(g, id, cp, 50.0, i % 4 < 2)?
+        let key = i + round * 1009
+        let .Ok(p) = try fighter(g, g.data.pokemon[i].id, cp, 50.0, key % 2 == 0) else { continue }
+        let o = fighter(g, id, cp, 50.0, key % 4 < 2)?
         // All pairs of charged moves occur, and some fighters have only one.
         let pool = o.charged_pool.clone()
-        let a = pool[i % pool.len()]
-        let b = pool[(i / 3 + 1) % pool.len()]
+        let a = pool[key % pool.len()]
+        let b = pool[(key / 3 + 1) % pool.len()]
         select_move(g, mut o, .Charged, g.data.moves[a].id, 0, true)?
         if b != a { select_move(g, mut o, .Charged, g.data.moves[b].id, 1, true)? }
-        else if i % 3 == 0 { select_move(g, mut o, .Charged, "none", 1, false)? }
-        let r = TeamRanker { overrides: [vary_team_settings(i * 7 + 1), vary_team_settings(i / 3)] }
-        if i % 2 == 0 { r.shield_mode = .Average }
-        let pk: Vec<Fighter> = if i / step % 2 == 0 { [move p, move o] } else { [move o, move p] }
+        else if key % 3 == 0 { select_move(g, mut o, .Charged, "none", 1, false)? }
+        let r = TeamRanker { overrides: [vary_team_settings(key * 7 + 1), vary_team_settings(key / 3)] }
+        if key % 2 == 0 { r.shield_mode = .Average }
+        let pk: Vec<Fighter> = if key / step % 2 == 0 { [move p, move o] } else { [move o, move p] }
         for k in 0..2u64 { apply_settings_to_pokemon(g, r.overrides[1 - k], mut pk[k])? }
-        let previous = if i % 5 == 0 { (i % 9).to_i64() - 4 } else { pk[1].start_stat_buffs[1] }
+        let previous = if key % 5 == 0 { (key % 9).to_i64() - 4 } else { pk[1].start_stat_buffs[1] }
         counts[1] += 1
-        if check_team_pair(r, g, mut pk, mut w, previous, contexts[i % 2]) { counts[0] += 1 }
+        if check_team_pair(r, g, mut pk, mut w, previous, contexts[key % 2]) { counts[0] += 1 }
     }
     counts
 }
@@ -65,12 +67,32 @@ test "a team duel gives the same result and fighters as the full battle" {
         let g = load("data/gamemaster.json")?
         for id in ["mimikyu", "cramorant"] {
             for cp in [1500i64, 10000] {
-                let counts = check_team_member(g, id, cp, 3, if cp == 1500 { 0 } else { 1 })?
+                let counts = check_team_member(g, id, cp, 3, if cp == 1500 { 0 } else { 1 }, 0)?
                 assert counts[1] > 400 && counts[0] * 10 > counts[1] * 9
             }
         }
-        let plain = check_team_member(g, "melmetal", 1500, 4, 1)?
+        let plain = check_team_member(g, "melmetal", 1500, 4, 1, 0)?
         assert plain[1] > 300 && plain[0] * 10 > plain[1] * 9
+    }
+}
+
+// scripts/compare-duels.sh runs this test in release mode.
+@tag("wide")
+test "team duels match the full battle for all species at four CP limits" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        for cp in [500i64, 1500, 2500, 10000] {
+            for id in ["mimikyu", "cramorant", "melmetal"] {
+                let played = 0u64
+                let pairs = 0u64
+                for round in 0..8u64 {
+                    let counts = check_team_member(g, id, cp, 1, 0, round)?
+                    played += counts[0]
+                    pairs += counts[1]
+                }
+                assert pairs > 4000 && played * 10 > pairs * 9
+            }
+        }
     }
 }
 
