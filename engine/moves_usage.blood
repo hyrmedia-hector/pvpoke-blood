@@ -43,8 +43,8 @@ priv fn usage_power(m: MoveData) -> UsagePower {
     let turns = m.cooldown.to_f64() / 500.0
     UsagePower {
         energy: m.energy, gain: m.gain, cooldown: m.cooldown,
-        cost4: m.energy.to_f64().pow(4.0),
-        gain4: (m.gain.to_f64() / turns).pow(4.0),
+        cost4: power(m.energy.to_f64(), 4.0),
+        gain4: power(m.gain.to_f64() / turns, 4.0),
     }
 }
 
@@ -108,7 +108,7 @@ priv fn charged_weight(m: Move, hit: f64, marked: bool) -> RawUsage {
     if marked && !m.has_buffs() { return .Missing }
     let factor = if marked { 1.0 } else { buff_factor(m) }
     if m.energy == 0 { return if hit > 0.0 { .Free } else { .Missing } }
-    let cost = if m.energy == m.usage_power.energy { m.usage_power.cost4 } else { m.energy.to_f64().pow(4.0) }
+    let cost = if m.energy == m.usage_power.energy { m.usage_power.cost4 } else { power(m.energy.to_f64(), 4.0) }
     .Value((hit * hit / cost) * (factor * factor))
 }
 
@@ -126,9 +126,9 @@ priv fn fast_weight(m: Move, hit: f64, top: Move, top_damage: f64, baseline: f64
     let turns = m.cooldown.to_f64() / 500.0
     let gain = if m.gain == m.usage_power.gain && m.cooldown == m.usage_power.cooldown {
         m.usage_power.gain4
-    } else { (m.gain.to_f64() / turns).pow(4.0) }
-    let root = (hit / turns * gain).pow(0.2)
-    let speed = if exponent == 1.0 { root } else { root.pow(exponent) }
+    } else { power(m.gain.to_f64() / turns, 4.0) }
+    let root = power(hit / turns * gain, 0.2)
+    let speed = if exponent == 1.0 { root } else { power(root, exponent) }
     .Value((if benefit < 0.1 { 0.1 } else { benefit }) * speed)
 }
 

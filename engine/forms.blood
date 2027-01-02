@@ -159,6 +159,10 @@ priv fn apply_form(g: Game, mut s: Side, id: str) fails { Invalid } {
 priv fn enter_form(g: Game, mut s: Side, id: str) fails { Invalid } {
     apply_form(g, mut s, id)?
     reset_order(g, mut s)
+    // The caller resets the moves one more time, which is the second reset of a new form move.
+    if s.active.form_at.is_none() && form_place(s.fighter) is .Some(at) {
+        s.active.form_at = .Some(FormPlace { dpe: .Plain, has_damage: false, ..at })
+    }
 }
 
 pub fn change_form(g: Game, mut s: Side, id: str) fails { Invalid } {

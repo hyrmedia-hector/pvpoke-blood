@@ -95,7 +95,7 @@ pub fn consistency(g: Game, p: Fighter) -> f64 {
         if distinct {
             score *= consistency_factor(g, fast, fast_damage, mut moves, 0.625, 1.0)
             score *= consistency_factor(g, fast, fast_damage, mut moves, 1.0, 0.625)
-            score = score.pow(1.0 / 3.0)
+            score = power(score, 1.0 / 3.0)
         }
     }
 

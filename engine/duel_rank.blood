@@ -186,14 +186,14 @@ priv const ROOT_HITS: u64 = 64
 // See fast_weight.
 priv fn usage_root(mut roots: Vec<f64>, m: UsageFast, hit: i64) -> f64 {
     let column = hit.to_u64()
-    if column >= ROOT_HITS { return (hit.to_f64() / m.turns * m.gain4).pow(0.2) }
+    if column >= ROOT_HITS { return power(hit.to_f64() / m.turns * m.gain4, 0.2) }
     let at = m.place * ROOT_HITS + column
     if at >= roots.len() {
         let missing = (m.place + 1) * ROOT_HITS - roots.len()
         roots.reserve(missing)
         for _ in 0..missing { roots.push(0.0) }
     }
-    if roots[at] == 0.0 { roots[at] = (hit.to_f64() / m.turns * m.gain4).pow(0.2) }
+    if roots[at] == 0.0 { roots[at] = power(hit.to_f64() / m.turns * m.gain4, 0.2) }
     roots[at]
 }
 
@@ -258,7 +258,7 @@ priv fn append_ranked_usage(a: RankedFighter, d: RankedFighter, yawn: [f64; 2], 
             let hit = scaled_damage(m.base, ratio, types[m.kind], 1.0, m.mega)
             let benefit = (m.count * hit.to_f64() + extra + 1.0) / m.duration - baseline
             let speed = usage_root(mut work.roots, m, hit)
-            if exponent != 1.0 { speed = speed.pow(exponent) }
+            if exponent != 1.0 { speed = power(speed, exponent) }
             let weight = (if benefit < 0.1 { 0.1 } else { benefit }) * speed
             sum += weight
             out.push(weight)

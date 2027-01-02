@@ -123,14 +123,14 @@ pub fn TeamRanker.set_meta_group(mut r: TeamRanker, entries: [GroupEntry]) {
 }
 
 pub fn average_shield_rating(zero: i64, one: i64) -> i64 {
-    (zero.to_f64() * one.to_f64().pow(3.0)).pow(0.25).round().to_i64()
+    power(zero.to_f64() * power(one.to_f64(), 3.0), 0.25).round().to_i64()
 }
 
 // The primary score and the alternative score have different curves above 500.
 pub fn matchup_scores(value: f64) -> [f64; 2] {
     if value <= 500.0 { return [value / 2.0, value / 2.0] }
     let d = value - 500.0
-    [500.0 + d.pow(0.75), 500.0 + d.pow(0.85)]
+    [500.0 + power(d, 0.75), 500.0 + power(d, 0.85)]
 }
 
 pub fn meta_weight(score: f64, alternative: f64, is_meta: bool) -> [f64; 2] {

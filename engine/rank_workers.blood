@@ -337,10 +337,15 @@ priv fn keep_rank_side(mut worker: RankWorker, shape: RankShape, team: [Fighter]
 // A fighter goes back to its start form when it enters a pair. If that selects
 // a form move, the move keeps its damage against the fighter that is then in
 // the other place: a fighter of the previous pair, with its stages and form.
-priv fn enter_rank_pair(g: Game, mut worker: RankWorker, pair: [u64; 2], slot: u64) {
+priv fn enter_rank_pair(g: Game, mut worker: RankWorker, pair: [u64; 2], slot: u64) fails { Invalid } {
     let a = std.mem.replace(mut worker.battle.sides[slot], vacant_side())
-    // The battle of the pair stops with the same error.
-    if (try reset_rank_side(g, mut a)).is_ok() && form_place(a.fighter).is_some() && a.active.form_at.is_none() {
+    try {
+        check_moves(g, a.fighter)?
+        reset_rank_side(g, mut a)?
+    } catch {
+        Invalid { reason, problems } => fail Invalid { reason: "ranker: battle: $reason", problems },
+    }
+    if form_place(a.fighter).is_some() && kept_hit(a.active).is_none() {
         if worker.entered[1 - a.index] is .Some(other) {
             let d = vacant_side()
             if other == pair[slot] { copy_side(mut d, a) }
@@ -402,8 +407,16 @@ priv fn play_rank_job(g: Game, team: [Fighter], targets: [u64], shape: RankShape
                 worker.battle.slots = [.Some(i), .Some(t)]
                 if i != t { load_rank_side(mut worker, team, t, 1) }
                 if shape.ordered {
-                    enter_rank_pair(g, mut worker, [i, t], 0)
-                    if i != t { enter_rank_pair(g, mut worker, [i, t], 1) } else { worker.entered[1] = .Some(t) }
+                    try {
+                        enter_rank_pair(g, mut worker, [i, t], 0)?
+                        if i != t { enter_rank_pair(g, mut worker, [i, t], 1)? } else { worker.entered[1] = .Some(t) }
+                    } catch {
+                        Invalid { reason, problems } => {
+                            outputs[k].error = .Some(Invalid { reason, problems })
+                            active -= 1
+                            continue
+                        },
+                    }
                 }
                 if i == t {
                     let copy = std.mem.replace(mut worker.battle.sides[1], vacant_side())
@@ -442,7 +455,7 @@ priv fn commit_outputs(shape: RankShape, plans: [RankPlan], targets: [u64], scen
         if boards[k].error.is_some() { continue }
         let out = std.mem.replace(mut outputs[n], PlayedRow {})
         if out.error is .Some(e) {
-            if k == 0 { fail e.clone() }
+            if n == 0 { fail e.clone() }
             boards[k].error = .Some(e.clone())
             continue
         }
