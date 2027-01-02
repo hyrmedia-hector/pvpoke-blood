@@ -8,6 +8,8 @@ namespace pvpoke_cli.verify_training
 priv struct Trace {
     hash: u64 = 14695981039346656037,
     calls: u64 = 0,
+    // Use only the fields that the Rust engine has too. See tests/oracle/training.rs.
+    shared: bool = false,
 }
 
 @overflow(wrap)
@@ -52,10 +54,24 @@ priv fn Trace.add_scenario(mut t: Trace, s: pvpoke.TrainingScenario) {
     t.add_float(s.average)
 }
 
+priv fn Trace.add_shared_side(mut t: Trace, p: pvpoke.Side) {
+    for x in [p.hp, p.energy, p.shields, p.attack, p.defense, p.cooldown, p.starting_hp, p.start_energy,
+              p.start_cooldown, p.starting_shields, p.priority, p.shields_used, p.bait_shields, p.fighter.stats.hp] { t.add(x) }
+    for x in [p.farm_energy, p.optimize_move_timing, p.charged_moves_only, p.has_acted] { t.add_flag(x) }
+    t.add_text(p.fighter.name)
+    t.add(p.fighter.fast.to_i64())
+    for i in 0..p.fighter.count { t.add(p.fighter.charged[i].to_i64()) }
+}
+
 priv fn Trace.add_state(mut t: Trace, b: pvpoke.RealTimeBattle, ais: [pvpoke.Ai; 2]) {
-    for p in b.pk { t.add_side(p) }
-    for p in b.battle.sides { t.add_side(p) }
-    for x in [b.battle.turn, b.battle.turns, b.battle.time, b.battle.duration, b.battle.display_time, b.now()] { t.add(x) }
+    if t.shared {
+        for p in b.pk { t.add_shared_side(p) }
+        for x in [b.battle.turns, b.battle.duration] { t.add(x) }
+    } else {
+        for p in b.pk { t.add_side(p) }
+        for p in b.battle.sides { t.add_side(p) }
+        for x in [b.battle.turn, b.battle.turns, b.battle.time, b.battle.duration, b.battle.display_time, b.now()] { t.add(x) }
+    }
     for p in b.battle.players {
         t.add(p.shields)
         t.add(p.switch_timer)
@@ -143,7 +159,7 @@ priv fn pick_team(g: pvpoke.Game, mut c: Choices, n: u64, cp: i64) -> Vec<pvpoke
     move team
 }
 
-priv fn play(g: pvpoke.Game, archetypes: [pvpoke.Archetype], i: u64) -> str fails { pvpoke.Invalid } {
+priv fn play(g: pvpoke.Game, archetypes: [pvpoke.Archetype], i: u64, shared: bool) -> str fails { pvpoke.Invalid } {
     let c = Choices { rng: pvpoke.Mulberry32.new(i * 7919 + 13) }
     let cp = [1500i64, 1500, 2500, 500, 10000][c.below(5)]
     let sizes = [1 + c.below(3), 1 + c.below(3)]
@@ -158,13 +174,19 @@ priv fn play(g: pvpoke.Game, archetypes: [pvpoke.Archetype], i: u64) -> str fail
     pair.1.priority = c.below(2)
     for p in mut pair.0.pk { if c.below(8) == 0 { p.optimize_move_timing = false } }
     line.push(" ${pair.1.levels[0]}${pair.1.levels[1]}${pair.1.priority}")
-    let run = pvpoke.AiBattleRun.start(g, mut pair.0, archetypes, pair.1, Trace {})?
+    let run = pvpoke.AiBattleRun.start(g, mut pair.0, archetypes, pair.1, Trace { shared })?
     let failure = ""
     loop {
         let more = run.step(g, mut pair.0) catch { pvpoke.Invalid { reason, .. } => { failure = reason; false } }
         if !more { break }
     }
     let obs = run.ais.observer
+    if shared {
+        // The engines can stop a failed step at different places.
+        let result = if failure == "" { std.json.encode(run.result(pair.0)) } else { failure }
+        line.push(" $result ${obs.calls} ${obs.hash}")
+        return move line
+    }
     line.push(" ${std.json.encode(run.result(pair.0))} ${obs.calls} ${obs.hash} $failure")
     move line
 }
@@ -174,10 +196,11 @@ pub fn main() fails { pvpoke.Invalid, pvpoke.JsonError, std.sys.IoError } {
         let args = std.os.args()
         let first = if args.len() > 0 { std.num.parse_u64(args[0]) ?? 0 } else { 0 }
         let count = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 0 } else { 1000 }
+        let shared = args.len() > 2 && args[2] == "shared"
         let g = pvpoke.load("data/gamemaster.json")?
         let archetypes = pvpoke.standard_archetypes()
         for i in first..first + count {
-            let line = play(g, archetypes, i) catch { pvpoke.Invalid { reason, .. } => "$i error: $reason" }
+            let line = play(g, archetypes, i, shared) catch { pvpoke.Invalid { reason, .. } => "$i error: $reason" }
             std.sys.Stdio.write_out("$line\n")?
         }
     }

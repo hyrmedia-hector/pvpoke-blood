@@ -1,0 +1,37 @@
+namespace pvpoke_cli.verify_custom
+
+// Rank the lines of scripts/custom-cases.py. tests/oracle/custom.rs does the
+// same with Rust.
+
+priv fn show_rankings(g: pvpoke.Game, line: str, i: u64) -> str needs { std.tasks.Tasks } fails { pvpoke.Invalid, pvpoke.JsonError } {
+    let f = line.split("|")
+    let cup = g.cup("all")?
+    let cfg = pvpoke.Config { cp: std.num.parse_i64(f[0]) ?? 0, cup, ranking_data: .Some([]), species: .Some(f[2].split(",")) }
+    if f[3].starts_with("!") {
+        let rows = pvpoke.overrides(std.bytes.of_str(f[3].replace("!", "")))?
+        cfg.overrides = [pvpoke.OverrideSet { league: cfg.cp, cup: "all", pokemon: move rows }]
+    } else {
+        cfg.ranking_data = .Some(pvpoke.rankings(std.bytes.of_str(f[3]))?)
+    }
+    if f[1] != "*" { cfg.scenarios = .Some([g.scenario(f[1])?]) }
+    let s = ""
+    let r = pvpoke.run(g, cfg, pvpoke.RunOptions { matrix: true, workers: 1 })?
+    for x in r.scenarios { s.push("$i ${x.slug} ${std.json.encode(x.entries)}\n") }
+    move s
+}
+
+pub fn main() fails { pvpoke.Invalid, std.sys.IoError, std.Malformed, pvpoke.JsonError } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let g = pvpoke.load("data/gamemaster.json")?
+        let i: u64 = 0
+        for line in std.sys.Fs.read_text(std.os.args()[0])?.split("\n") {
+            if line.is_empty() { continue }
+            let text = show_rankings(g, line, i) catch {
+                pvpoke.Invalid { reason, .. } => "$i error: $reason\n",
+                _ => ?,
+            }
+            std.sys.Stdio.write_out(text)?
+            i += 1
+        }
+    }
+}
