@@ -335,3 +335,24 @@ test "training invalidates the lead damage when the second side resets its form"
         assert result.remaining[0] == 1 && result.remaining[1] == 0 && result.hp[0][2] == 119
     }
 }
+
+test "a training decision uses the recorded base damage from all stages" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let a = side(fighter(g, "rhyhorn", 1500, 50.0, true)?, 1, 60)
+        let d = side(fighter(g, "slowbro", 1500, 50.0, true)?, 2, 0)
+        reset_active(g, mut a, d)
+        // The start of the battle can record the damage against another opponent.
+        a.active.fast_damage += 6
+        let table = DamageTable {}
+        table.seed_base(g, 0, a, d)
+        let fast = g.data.moves[a.fighter.fast]
+        for attack in [0i64, -1] {
+            a.attack = attack
+            let copy = vacant_side()
+            decision_side(g, mut table, a, d, mut copy)
+            assert damage_at(g, copy, d, fast, 0, 0) == a.active.fast_damage
+            assert damage_at(g, copy, d, fast, -1, 0) == damage_at(g, a, d, fast, -1, 0)
+        }
+    }
+}

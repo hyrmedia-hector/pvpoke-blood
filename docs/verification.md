@@ -22,13 +22,18 @@ The first command checks the tools and the game master. The second command runs 
 | Alternate movesets, bait modes, and plays | 69,804 of 69,804 runs |
 | Move usage in pool order | 22,140 of 22,140 cases |
 | IVs for six sort keys | 116,260 spreads from 10,530 queries |
-| Seeded training battles | 150 of 150 battles |
+| Seeded training battles in the unit tests | 150 of 150 battles |
+| Training battles with varied teams, levels, and seeds, including 47 that stop with an error, and the state at each AI decision and step | 4,000 of 4,000 battles |
+| Team rankings, including 62 errors | 8,914 of 8,914 calls, [except for the last bits of some scores](#known-differences) |
+| Similarity of team members | 22,003 of 22,003 pairs, with the same exception |
+| Traits and moveset names | 28,080 of 28,080 cases |
+| Small rankings with custom moves, including 690 errors | 6,266 of 6,266 outputs |
 | JSON reads, including 8,314 error messages and 288 trimmed outputs | 10,647 of 10,647 inputs |
 | Ranking output for 42 published formats and one custom cup | 301 of 301 files, byte for byte |
 
 The [Great League input](../tests/battle-input.json) contains the first 80 species and their movesets from the [upstream ranking](https://github.com/pvpoke/pvpoke/blob/bc7de871655a087823b94f382e2967fbf2bf5c33/src/data/rankings/all/overall/rankings-1500.json). The test plays each ordered pair with zero, one, and two shields. The varied cases use all species at 500, 1500, 2500, and 10000 CP. They include initial energy, stat changes, cooldowns, and unequal shields. The extended test runs 21,060 cases for each combination of nine seed offsets, two rulesets, and two slot configurations. The slots refer to separate fighters or to the same fighter.
 
-The [training tests](../training_tests.blood) replay [144 teams](../tests/training.json) across four AI levels. They check HP, shields, switches, faint order, turns, time, and random draws. The [engine tests](../engine/training_tests.blood) cover six more battles. Run `scripts/verify-training.sh` to play [4,000 more AI battles](../verify_training.blood) with varied teams, moves, CP limits, AI levels, priorities, and seeds. It compares a [hash](../tests/training.sha256) of all results and of the state at each AI decision and each step. The hash is from the turn loop, before the scenario battles ran as duels. Pass a Blood commit to compare with that engine. The ranking runs include 75,257,285 battles.
+The [training tests](../training_tests.blood) replay [144 teams](../tests/training.json) across four AI levels. They check HP, shields, switches, faint order, turns, time, and random draws. The [engine tests](../engine/training_tests.blood) cover six more battles. Run `scripts/verify-training.sh` to play [4,000 more AI battles](../verify_training.blood) with varied teams, moves, CP limits, AI levels, priorities, and seeds. It compares a [hash](../tests/training.sha256) of all results and of the state at each AI decision and each step. Run `scripts/compare-training.sh` to compare the same battles with Rust. Do this before you replace the hash. Pass a Blood commit to compare with that engine. The ranking runs include 75,257,285 battles.
 
 Most battles run as a [duel](../engine/duel.blood), which is a compact form of the turn loop. The turn loop runs all other battles. Both use the same functions for the [damage](../engine/damage.blood), the [move order](../engine/reset.blood), the [choice between planned moves](../engine/strategy_rules.blood), and the [shield limits](../engine/shield.blood). The other rules exist two times, so a change to one of them must go into both. The [duel tests](../engine/duel_tests.blood) play varied battles both ways and compare the full state, the actions, the move queue, and the questions that a battle asked about its bait modes and plays. The [ranked duel tests](../engine/duel_rank_tests.blood) also compare the move order, ratings, and move usage. Both also use changed game data with values outside the limits of a duel, which must go to the turn loop. The training AI plays its [scenarios](../engine/scenario_duel.blood) as duels and plays equal battles one time. The [scenario tests](../engine/scenario_tests.blood) compare the results, the live state, and the random source with the turn loop. The team ranker plays its pairs as duels too. The [team duel tests](../engine/teamrank_duel_tests.blood) compare each result, both fighters, and the recommended moves with the full battle. Both can play the forms of Mimikyu, Morpeko, and Cramorant as [profiles of one side](../engine/duel_forms.blood).
 
@@ -36,9 +41,11 @@ Run `scripts/compare-duels.sh` after a change to a battle rule. It plays 2,019,8
 
 An [alternates run](../engine/alternates.blood) plays its battles as duels. It uses a result again when the questions that the battle asked have the same answers, and it keeps the start of a battle while `prepare` gives the same side. Run `scripts/verify-replays.sh` after a change to the alternates, a battle rule, or a field of `Side` or `Fighter`. The [program](../verify_replays.blood) plays 17,599,761 battles of 69,908 runs again, each one alone in the turn loop, and compares the full state of both sides. The runs vary the movesets, battle limits, start values, policies, random decisions, and the changes of `prepare`. The script does not use Rust and needs less than one minute. The [side tests](../engine/side_state_tests.blood) fail if a new field is not in the [side comparison](../engine/side_state.blood).
 
-## Known difference
+## Known differences
 
-Blood finds a selected move by its ID. If you call `remove_move` for a charged move that is still selected and then add the same move again, Rust keeps the two copies apart and Blood does not. The results can then differ. To prevent this, select another move before you call `remove_move`.
+- The scores of the team ranker use the `pow` function. Rust has its own version, and Blood uses the version of the operating system. The last bits of a score, and of a similarity that uses it, can thus differ. In the comparison on macOS, 3,813 of 227,413 output lines contain such a difference, and the maximum is two units in the last place. The comparison script permits four units. All other values must be equal.
+- Blood finds a selected move by its ID. If you call `remove_move` for a charged move that is still selected and then add the same move again, Rust keeps the two copies apart and Blood does not. The results can then differ. To prevent this, select another move before you call `remove_move`.
+- The traits of a fighter use its fastest and best charged moves. Rust keeps the two moves of the last reset. Blood keeps them only after an automatic selection. If you make a fighter without automatic moves and then select its moves, Blood uses the new moves and Rust uses the initial ones. The traits can then differ.
 
 ## Compare JSON diagnostics
 
@@ -62,11 +69,16 @@ scripts/compare-usage.sh
 scripts/compare-duels.sh
 scripts/verify-replays.sh
 scripts/compare-ivs.sh
+scripts/compare-custom.sh
+scripts/compare-teams.sh
+scripts/compare-training.sh
 ```
 
 If you have the recorded PvPoke data locally, use `scripts/compare-rankings.sh /path/to/src/data "$head"` to skip the download. Both ranking commands compare every output file with Rust when you supply the evidence directory.
 
-The `compare-varied`, `compare-alternates`, `compare-usage`, and `compare-ivs` scripts need Cargo and Rust 1.100.1. Each downloads the Rust commit and builds a test program in a temporary directory. The [battle test](../tests/oracle/varied.rs) compares all result rows, including setup errors. The [alternates test](../tests/oracle/alternates.rs) plays one matchup for each species at four CP limits. It varies the movesets, start values, shields, policies, and battle limit, and compares every rating, winner, and count. The [move test](../tests/oracle/usage.rs) checks move usage. The [IV test](../tests/oracle/ivs.rs) varies the CP and level caps, sort key, direction, filters, result count, and minimum IV. It compares floating-point values by bit pattern. The library and CLI have no Rust dependency.
+The `compare-varied`, `compare-alternates`, `compare-usage`, `compare-ivs`, `compare-custom`, `compare-teams`, and `compare-training` scripts need Cargo and Rust 1.100.1. `compare-custom` and `compare-teams` also need Python 3. Each script downloads the Rust commit and builds a test program in a temporary directory. The [battle test](../tests/oracle/varied.rs) compares all result rows, including setup errors. The [alternates test](../tests/oracle/alternates.rs) plays one matchup for each species at four CP limits. It varies the movesets, start values, shields, policies, and battle limit, and compares every rating, winner, and count. The [move test](../tests/oracle/usage.rs) checks move usage. The [IV test](../tests/oracle/ivs.rs) varies the CP and level caps, sort key, direction, filters, result count, and minimum IV. It compares floating-point values by bit pattern. The library and CLI have no Rust dependency.
+
+The [team test](../tests/oracle/teams.rs) ranks 3,000 random teams up to three times each. It varies the contexts, shield modes, directions, settings, meta groups, ranking entries, excluded species, and cups. It compares the full result with its timelines and CSV text, then the similarity and the traits of the fighters. Last, it compares the traits of each species 16 times: four times at each of four CP limits, with varied movesets. The [training test](../tests/oracle/training.rs) plays the battles of `scripts/verify-training.sh`. The [custom ranking test](../tests/oracle/custom.rs) ranks 4,002 [small groups](../scripts/custom-cases.py) with custom moves. Many of them select Focus Blast with Zap Cannon, because this pair changes the rules for a move. The test compares each output and each error message.
 
 ## Compare release performance
 

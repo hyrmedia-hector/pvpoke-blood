@@ -16,7 +16,7 @@ jobs:
           sh "$RUNNER_TEMP/install.sh" --version 0.0.25
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: scripts/verify.sh
-      - name: Compare JSON, battles, alternates, move usage, and IVs with Rust, and duels with the turn loop
+      - name: Compare the results with Rust, and duels with the turn loop
         run: |
           rustup toolchain install 1.100.1 --profile minimal
           scripts/compare-json.sh
@@ -25,6 +25,9 @@ jobs:
           scripts/compare-usage.sh
           scripts/compare-duels.sh
           scripts/compare-ivs.sh
+          scripts/compare-custom.sh
+          scripts/compare-teams.sh
+          scripts/compare-training.sh
       - run: scripts/verify-replays.sh
       - run: scripts/verify-training.sh
       - run: scripts/verify-rankings.sh

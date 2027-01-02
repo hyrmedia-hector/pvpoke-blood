@@ -331,13 +331,14 @@ priv fn rank_candidates(
         if i >= pk.len() { fail Invalid { reason: "unknown candidate index $i" } }
         let skip = for id in exclusion { if pk[i].species_id(g) == id { break true } } else { false }
         if skip { continue }
-        if r.targets.is_empty() && r.recommend_move_usage {
-            if entries is .Some(rows) {
-                if index.lookup(pk[i].species_id(g)) is .Some(row) {
-                    select_entry_moves(g, mut pk[i], rows[row])?
-                    mark_moves(g, mut pk[i], .None)
-                } else { auto_select_moves(g, mut pk[i], 2, .None)? }
-            }
+        if r.targets.is_empty() && r.recommend_move_usage && entries is .Some(rows) {
+            // The last team member stays in the battle between the rows, so these moves are against it.
+            let last = pk[team[team.len() - 1]].clone()
+            let opponent: Option<view Fighter> = if result.rankings.is_empty() { .None } else { .Some(last) }
+            if index.lookup(pk[i].species_id(g)) is .Some(row) {
+                select_entry_moves(g, mut pk[i], rows[row])?
+                mark_moves(g, mut pk[i], opponent)
+            } else { auto_select_moves(g, mut pk[i], 2, opponent)? }
         }
         duel.row.inputs = .None
         let row = team_candidate(g, pk[i], result.rankings.len(), i)?

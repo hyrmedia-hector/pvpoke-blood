@@ -175,3 +175,16 @@ test "the indexed recommendation gives the same moves as a search for each candi
         }
     }
 }
+
+test "a team member enters the battle before it gets its recommended moves" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "registeel", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["LOCK_ON", "FOCUS_BLAST", "ZAP_CANNON"])?
+        let pk = [move p, fighter(g, "azumarill", 1500, 50.0, true)?].to_vec()
+        let rows = [Entry { id: "registeel", moveset: ["LOCK_ON", "FLASH_CANNON", "HYPER_BEAM"] }]
+        let k = TeamSide {}
+        select_for_candidate(g, mut pk, 0, 1, rows, first_entries(rows), mut k)?
+        assert moveset(g, pk[0]) == rows[0].moveset && pk[0].marked.len() == 1
+    }
+}

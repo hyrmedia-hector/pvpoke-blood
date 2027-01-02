@@ -172,3 +172,20 @@ test "team settings apply to both matrix sides and retain the last matchup trait
         assert std.text.join(t.pros, "/") == "Bulky/Spammy/Flexible"
     }
 }
+
+test "the moves of a later cup row are against the last team member" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let league = TeamLeague { cp: 1500, cup: Cup { name: "custom", include: [
+            Filter { kind: "id", strings: ["abomasnow", "absol", "aerodactyl"] },
+        ] } }
+        let pk = prepare(g, ["registeel", "azumarill"], 1500, 50.0)?
+        let r = TeamRanker { rankings: .Some([]) }
+        let result = r.rank(g, mut pk, [0, 1], league, [], .TeamAlternatives)?
+        // The first row does not have an opponent.
+        for (i, want) in [(2u64, "Lf+WBI/EB"), (3, "PC+T/BrS"), (4, "Bi+RS/EP")] {
+            assert moveset_string(g, pk[i])? == want
+        }
+        assert result.rankings.len() == 3
+    }
+}

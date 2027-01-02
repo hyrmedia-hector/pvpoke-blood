@@ -1,0 +1,194 @@
+namespace pvpoke_cli.verify_teams
+
+// Rank varied teams and print each full result, then the traits and the
+// similarity of the fighters. tests/oracle/teams.rs prints the same with Rust.
+// The two engines use different pow functions. A tilde marks a score that
+// depends on pow, for scripts/compare-scores.py.
+
+priv const FORMS: [str; 6] = ["mimikyu", "morpeko_full_belly", "aegislash_shield", "minior_core", "cramorant", "melmetal"]
+priv const LIMITS: [i64; 5] = [1500, 1500, 2500, 500, 10000]
+priv const CUPS: [str; 4] = ["all", "all", "premier", "fantasy"]
+priv const CONTEXTS: [pvpoke.TeamContext; 6] = [.None, .TeamBuilder, .TeamCounters, .TeamAlternatives, .Matrix, .Battle]
+
+@derive(Copy)
+priv struct Choices { rng: pvpoke.Mulberry32 }
+
+priv fn Choices.below(mut c: Choices, n: u64) -> u64 { (c.rng.next_f64() * n.to_f64()).to_u64() }
+priv fn Choices.tenths(mut c: Choices) -> f64 { c.below(1000).to_f64() / 10.0 }
+priv fn Choices.stage(mut c: Choices) -> i64 { c.below(5).to_i64() - 2 }
+
+priv fn pick_moves(g: pvpoke.Game, mut c: Choices, p: pvpoke.Fighter) -> Vec<str> {
+    let ids: Vec<str> = [g.data.moves[p.fast_pool[c.below(p.fast_pool.len())]].id.clone()]
+    for _ in 0..1 + c.below(2) { ids.push(g.data.moves[p.charged_pool[c.below(p.charged_pool.len())]].id.clone()) }
+    if ids.len() == 3 && ids[1] == ids[2] { ids.truncate(2) }
+    move ids
+}
+
+priv fn pick(g: pvpoke.Game, mut c: Choices, id: str, cp: i64) -> pvpoke.Fighter fails { pvpoke.Invalid } {
+    let auto = c.below(3) > 0
+    let p = pvpoke.fighter(g, id, cp, 50.0, auto)?
+    if auto && c.below(2) == 0 && !p.charged_pool.is_empty() {
+        let ids = pick_moves(g, mut c, p)
+        pvpoke.select_moveset(g, mut p, ids)?
+    }
+    move p
+}
+
+priv fn settings(mut c: Choices) -> pvpoke.TeamSettings {
+    if c.below(3) == 0 { return pvpoke.TeamSettings {} }
+    let shields = c.below(3).to_i64()
+    let bait = c.below(3).to_i64()
+    let start_hp = [1.0f64, 1.0, 0.5, 0.05][c.below(4)]
+    let start_energy = c.below(14).to_i64()
+    let start_cooldown = c.below(3).to_i64() * 500
+    let optimize_move_timing = c.below(4) > 0
+    let attack = c.stage()
+    let defense = c.stage()
+    pvpoke.TeamSettings {
+        shields, bait, start_hp, start_energy, start_cooldown, optimize_move_timing, start_stat_buffs: [attack, defense],
+    }
+}
+
+priv fn show_event(mut s: str, e: pvpoke.TimelineEvent) {
+    s.push(" [${e.kind},${e.name},${e.actor},${e.time},${e.turn},${e.editable},${e.forms[0]},${e.forms[1]}")
+    for v in e.values {
+        s.push(match v {
+            .Int(n) => ",$n",
+            .Float(n) => ",f${n.to_bits()}",
+            .Text(t) => ",$t",
+        })
+    }
+    s.push("]")
+}
+
+priv fn show_result(g: pvpoke.Game, r: pvpoke.TeamRankResult) -> str {
+    let s = ""
+    for c in r.rankings {
+        s.push("\n ${c.pokemon} ${c.id} ${c.name} ${c.index} ${c.rating} ${c.op_rating} ~${c.score.to_bits()}")
+        s.push(" ~${c.alternative.to_bits()} ${c.overall.to_bits()} ${g.data.moves[c.moveset.fast_move].id} ${c.types[0]}/${c.types[1]}")
+        for m in c.moveset.charged_moves {
+            s.push("+")
+            s.push(if m is .Some(i) { g.data.moves[i].id.clone() } else { "-" })
+        }
+        for m in c.matchups {
+            s.push(" | ${m.opponent} ${m.rating} ~${m.score.to_bits()} ~${m.alternative_score.to_bits()} ${m.time}")
+            if m.matrix is .Some(x) {
+                s.push(" ${x.breakpoint} ${x.bulkpoint} ${x.atk_differential.to_bits()}")
+                for v in [x.breakpoint_cm1, x.breakpoint_cm2, x.bulkpoint_cm1, x.bulkpoint_cm2] { s.push(" ${v ?? -1}") }
+            }
+            for e in m.timeline { show_event(mut s, e) }
+        }
+    }
+    let teams: Vec<str> = []
+    for row in r.team_ratings {
+        let values: Vec<str> = []
+        for x in row { values.push("$x") }
+        teams.push("[${std.text.join(values, ", ")}]")
+    }
+    s.push("\n [${std.text.join(teams, ", ")}] ${r.csv.replace("\n", "\\n")}")
+    move s
+}
+
+priv fn show_traits(t: pvpoke.Traits) -> str { "${std.text.join(t.pros, "/")} - ${std.text.join(t.cons, "/")}" }
+
+// A later call keeps the sort order, the CSV text and the changed fighters of the earlier calls.
+priv fn team_case(g: pvpoke.Game, n: u64, mut out: str) fails { pvpoke.Invalid } {
+    let c = Choices { rng: pvpoke.Mulberry32.new(n * 7919 + 29) }
+    let cp = LIMITS[c.below(5)]
+    let team: Vec<u64> = []
+    for i in 0..1 + c.below(3) { team.push(i) }
+    let count = team.len() + 3 + c.below(6)
+    let pk: Vec<pvpoke.Fighter> = []
+    while pk.len() < count {
+        let id = if c.below(4) == 0 { FORMS[c.below(6)].clone() } else { g.data.pokemon[c.below(g.data.pokemon.len())].id.clone() }
+        let found: Result<pvpoke.Fighter, pvpoke.Invalid> = try pick(g, mut c, id, cp)
+        if move found is .Ok(p) { pk.push(move p) }
+    }
+    let entries: Vec<pvpoke.Entry> = []
+    for p in pk {
+        if c.below(3) == 0 || p.charged_pool.is_empty() { continue }
+        let moveset = pick_moves(g, mut c, p)
+        if moveset.len() == 3 && c.below(4) == 0 {
+            let extra = moveset[1 + c.below(2)].clone()
+            moveset.push(move extra)
+        }
+        let score = c.tenths()
+        let scores: Vec<f64> = []
+        for _ in 0..6 { scores.push(c.tenths()) }
+        entries.push(pvpoke.Entry { id: p.species_id(g).to_owned(), score, scores: move scores, moveset: move moveset })
+    }
+    let meta: Vec<pvpoke.GroupEntry> = []
+    for p in pk { if c.below(3) == 0 { meta.push(pvpoke.GroupEntry { id: p.species_id(g).to_owned() }) } }
+    let r = pvpoke.TeamRanker {}
+    if c.below(4) > 0 { r.rankings = .Some(entries.clone()) }
+    r.set_meta_group(meta)
+    let caps: [Option<f64>; 4] = [.Some(50.0), .Some(50.0), .None, .Some(40.0)]
+    let level_cap = caps[c.below(4)]
+    let league = pvpoke.TeamLeague { cp, level_cap, cup: g.cup(CUPS[c.below(4)])? }
+    for _ in 0..3 {
+        r.targets.clear()
+        for i in team.len()..count { r.targets.push(i) }
+        if c.below(60) == 0 { r.targets.clear() }
+        r.shield_mode = if c.below(2) == 0 { .Single } else { .Average }
+        r.matrix_direction = if c.below(2) == 0 { .Row } else { .Column }
+        r.recommend_move_usage = c.below(4) > 0
+        r.prioritize_meta = c.below(4) > 0
+        r.keep_timeline = c.below(8) == 0
+        let first = settings(mut c)
+        let second = settings(mut c)
+        r.overrides = [first, second]
+        let skip: Vec<str> = []
+        if c.below(4) == 0 { skip.push(pk[count - 1].species_id(g).to_owned()) }
+        let context = CONTEXTS[c.below(6)]
+        // A failed call can leave other states in the fighters.
+        let result = r.rank(g, mut pk, team, league, skip, context) catch {
+            pvpoke.Invalid { reason, .. } => {
+                out.push("$n $cp error: $reason\n")
+                return
+            },
+        }
+        out.push("$n $cp ${show_result(g, result)}\n")
+    }
+    let s = pvpoke.Similarity { cp, rankings: entries.clone() }
+    for i in 0..count {
+        let own = c.below(count)
+        let known = s.traits(own)
+        let found: Result<f64, pvpoke.Invalid> = try s.calculate(g, pk[own], pk, i, known, c.below(2) == 0)
+        match move found {
+            .Ok(x) => {
+                let traits = if s.traits(i) is .Some(t) { show_traits(t) } else { "-" }
+                out.push(" $i $own ~${x.to_bits()} $traits\n")
+            },
+            .Err(e) => out.push(" $i $own error: ${e.reason}\n"),
+        }
+    }
+}
+
+// Each species at the four CP limits, with other moves in each round.
+priv fn trait_case(g: pvpoke.Game, i: u64, n: u64) -> str fails { pvpoke.Invalid } {
+    let c = Choices { rng: pvpoke.Mulberry32.new(i * 31 + n * 7919) }
+    let cp = [500i64, 1500, 2500, 10000][n % 4]
+    let p = pick(g, mut c, g.data.pokemon[i].id, cp)?
+    let scores: Vec<f64> = []
+    for _ in 0..6 { scores.push(c.tenths()) }
+    let entries = [pvpoke.Entry { id: p.species_id(g).to_owned(), scores: move scores }]
+    let t = pvpoke.generate_traits(g, p, cp, entries)?
+    "${pvpoke.moveset_string(g, p)?} ${show_traits(t)}"
+}
+
+pub fn main() fails { pvpoke.Invalid, pvpoke.JsonError, std.sys.IoError } {
+    provide { std.sys.Host } {
+        let g = pvpoke.load("data/gamemaster.json")?
+        for n in 0..3000u64 {
+            let text = ""
+            team_case(g, n, mut text)?
+            std.sys.Stdio.write_out(text)?
+        }
+        for n in 0..16u64 {
+            for i in 0..g.data.pokemon.len() {
+                let line = trait_case(g, i, n) catch { pvpoke.Invalid { reason, .. } => "error: $reason" }
+                std.sys.Stdio.write_out("${g.data.pokemon[i].id} $n $line\n")?
+            }
+        }
+    }
+}
