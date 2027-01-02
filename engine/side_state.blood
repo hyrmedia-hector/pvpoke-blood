@@ -10,7 +10,6 @@ priv fn copy_state(mut dest: Side, source: Side) {
     dest.attack = source.attack
     dest.defense = source.defense
     dest.cooldown = source.cooldown
-    dest.decision_damages = source.decision_damages
     dest.starting_hp = source.starting_hp
     dest.start_form = source.start_form
     dest.start_energy = source.start_energy
@@ -64,9 +63,7 @@ priv fn same_start(x: Side, y: Side) -> bool {
         (x.start_energy ^ y.start_energy) | (x.starting_shields ^ y.starting_shields) |
         (x.start_attack ^ y.start_attack) | (x.start_defense ^ y.start_defense) |
         (x.start_cooldown ^ y.start_cooldown) | (x.shields_used ^ y.shields_used) | (x.priority ^ y.priority) |
-        (x.bait_shields ^ y.bait_shields) | (x.queued_fast_moves ^ y.queued_fast_moves) | (x.turn ^ y.turn) |
-        (x.decision_damages[0] ^ y.decision_damages[0]) | (x.decision_damages[1] ^ y.decision_damages[1]) |
-        (x.decision_damages[2] ^ y.decision_damages[2]) | (x.decision_damages[3] ^ y.decision_damages[3])
+        (x.bait_shields ^ y.bait_shields) | (x.queued_fast_moves ^ y.queued_fast_moves) | (x.turn ^ y.turn)
     let parts = (x.index ^ y.index) | (x.active.fastest ^ y.active.fastest) | flip_bits(x.turns_to_ko, y.turns_to_ko) | flip_bits(x.meters[0], y.meters[0]) |
         flip_bits(x.meters[1], y.meters[1]) | flip_bits(x.meters[2], y.meters[2]) | flip_bits(x.meters[3], y.meters[3])
     let flags = flip(x.farm_energy, y.farm_energy) | flip(x.optimize_move_timing, y.optimize_move_timing) |

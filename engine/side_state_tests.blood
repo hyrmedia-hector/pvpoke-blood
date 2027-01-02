@@ -37,14 +37,14 @@ test "the compact comparison and copy of a side have all its fields" {
 priv fn change_side(mut s: Side, field: u64) -> bool {
     match field {
         0 => s.hp += 1, 1 => s.energy += 1, 2 => s.shields += 1, 3 => s.attack -= 1, 4 => s.defense -= 1,
-        5 => s.cooldown += 500, 6 => s.decision_damages[0] = 0, 7 => s.decision_damages[3] = 0, 8 => s.starting_hp += 1,
-        9 => s.start_form = .Some(0), 10 => s.start_energy += 1, 11 => s.starting_shields += 1, 12 => s.start_attack += 1,
-        13 => s.start_defense += 1, 14 => s.start_cooldown += 1, 15 => s.shields_used += 1, 16 => s.index += 1,
-        17 => s.priority += 1, 18 => s.farm_energy = true, 19 => s.optimize_move_timing = false, 20 => s.bait_shields = 2,
-        21 => s.play = .Some(Play { shielded: 0, open: 0 }), 22 => s.real_time = true, 23 => s.queued_fast_moves += 1,
-        24 => s.turn += 1, 25 => s.turns_to_ko += 0.5, 26 => s.charged_moves_only = true, 27 => s.has_acted = true,
-        28 => s.fainted_by_charged = true, 29 => s.meters[0] = 0.5, 30 => s.meters[3] = 0.5, 31 => s.asked = 0,
-        32 => s.active.fastest += 1, _ => return false,
+        5 => s.cooldown += 500, 6 => s.starting_hp += 1,
+        7 => s.start_form = .Some(0), 8 => s.start_energy += 1, 9 => s.starting_shields += 1, 10 => s.start_attack += 1,
+        11 => s.start_defense += 1, 12 => s.start_cooldown += 1, 13 => s.shields_used += 1, 14 => s.index += 1,
+        15 => s.priority += 1, 16 => s.farm_energy = true, 17 => s.optimize_move_timing = false, 18 => s.bait_shields = 2,
+        19 => s.play = .Some(Play { shielded: 0, open: 0 }), 20 => s.real_time = true, 21 => s.queued_fast_moves += 1,
+        22 => s.turn += 1, 23 => s.turns_to_ko += 0.5, 24 => s.charged_moves_only = true, 25 => s.has_acted = true,
+        26 => s.fainted_by_charged = true, 27 => s.meters[0] = 0.5, 28 => s.meters[3] = 0.5, 29 => s.asked = 0,
+        30 => s.active.fastest += 1, _ => return false,
     }
     true
 }
@@ -82,7 +82,7 @@ test "the compact comparison sees a change of each field" {
             assert changed == original
             fields += 1
         }
-        assert fields == 33
+        assert fields == 31
         fields = 0
         while change_fighter(mut changed.fighter, fields) {
             assert !same_fighter(changed.fighter, original.fighter)

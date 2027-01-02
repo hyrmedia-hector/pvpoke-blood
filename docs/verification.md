@@ -1,6 +1,6 @@
 # Verify the experimental port
 
-Use [Rust commit f18ad40](https://github.com/HYRMedia-LLC/pvpoke-rust/tree/f18ad40f09a0f359a53e21f1a4e8be6f7ad47b17) and the [recorded game master](../data/SOURCE.json) as the reference. Use Blood 0.0.25, Clang, Bash, Git, jq, realpath, and shasum. Run the commands at the root of this repository.
+Use [Rust commit 79fd1e5](https://github.com/HYRMedia-LLC/pvpoke-rust/tree/79fd1e59cd7d548ead990c9d222c9b47a5fbd118) and the [recorded game master](../data/SOURCE.json) as the reference. Use Blood 0.0.25, Clang, Bash, Git, jq, realpath, and shasum. Run the commands at the root of this repository.
 
 ```sh
 scripts/verify.sh --doctor
@@ -23,7 +23,7 @@ The first command checks the tools and the game master. The second command runs 
 | Move usage in pool order | 22,140 of 22,140 cases |
 | IVs for six sort keys | 116,260 spreads from 10,530 queries |
 | Seeded training battles in the unit tests | 150 of 150 battles |
-| Training battles with varied teams, levels, and seeds, including 47 that stop with an error, and the state at each AI decision and step | 4,000 of 4,000 battles |
+| Training battles with varied teams, levels, and seeds, including 45 that stop with an error, and the state at each AI decision and step | 4,000 of 4,000 battles |
 | Team rankings, including 62 errors | 8,914 of 8,914 calls, [except for the last bits of some scores](#known-differences) |
 | Similarity of team members | 22,003 of 22,003 pairs, with the same exception |
 | Traits and moveset names | 28,080 of 28,080 cases |
@@ -57,7 +57,7 @@ These results apply to the listed inputs.
 
 ## Compare with a local Rust run
 
-In a separate checkout of the Rust commit, run the [Rust API driver](https://github.com/HYRMedia-LLC/pvpoke-rust/blob/f18ad40f09a0f359a53e21f1a4e8be6f7ad47b17/.agents/skills/verify/drive-api.sh). Keep the evidence directory that the driver prints. Set `head` to its `head` subdirectory. Run these commands in the Blood checkout.
+In a separate checkout of the Rust commit, run the [Rust API driver](https://github.com/HYRMedia-LLC/pvpoke-rust/blob/79fd1e59cd7d548ead990c9d222c9b47a5fbd118/.agents/skills/verify/drive-api.sh). Keep the evidence directory that the driver prints. Set `head` to its `head` subdirectory. Run these commands in the Blood checkout.
 
 ```sh
 head=/path/to/evidence/head

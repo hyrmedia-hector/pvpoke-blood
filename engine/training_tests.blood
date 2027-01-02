@@ -287,34 +287,34 @@ test "training seeded results include switches, faint order, both clocks and ran
                 turns: 136, duration: 168500, time: 221500, draws: 189,
             },
             AiBattleResult {
-                winner: .Some(0), result: .Some(.Win), remaining: [1, 0],
-                hp: [[0, 103, 0], [0, 0, 0]], max_hp: [[141, 129, 194], [191, 121, 136]],
-                shields_used: [2, 1], shields_left: [0, 1], switches: [2, 4], faints: [[0, 2], [1, 2, 0]],
-                turns: 125, duration: 153000, time: 216500, draws: 169,
+                winner: .Some(1), result: .Some(.Loss), remaining: [0, 2],
+                hp: [[0, 0, 0], [82, 0, 3]], max_hp: [[141, 129, 194], [191, 121, 136]],
+                shields_used: [2, 2], shields_left: [0, 0], switches: [2, 4], faints: [[0, 2, 1], [1]],
+                turns: 136, duration: 187000, time: 231000, draws: 109,
             },
             AiBattleResult {
                 winner: .Some(1), result: .Some(.Loss), remaining: [0, 1],
-                hp: [[0, 0, 0], [6, 0, 0]], max_hp: [[141, 129, 194], [191, 121, 136]],
+                hp: [[0, 0, 0], [9, 0, 0]], max_hp: [[141, 129, 194], [191, 121, 136]],
                 shields_used: [1, 2], shields_left: [1, 0], switches: [6, 5], faints: [[2, 1, 0], [1, 2]],
-                turns: 144, duration: 172500, time: 236500, draws: 147,
+                turns: 140, duration: 170500, time: 234500, draws: 147,
             },
             AiBattleResult {
                 winner: .Some(0), result: .Some(.Win), remaining: [1, 0],
-                hp: [[50, 0, 0], [0, 0, 0]], max_hp: [[141, 129, 194], [191, 121, 136]],
+                hp: [[48, 0, 0], [0, 0, 0]], max_hp: [[141, 129, 194], [191, 121, 136]],
                 shields_used: [2, 2], shields_left: [0, 0], switches: [6, 7], faints: [[2, 1], [0, 2, 1]],
                 turns: 147, duration: 184000, time: 250000, draws: 207,
             },
             AiBattleResult {
-                winner: .Some(0), result: .Some(.Win), remaining: [1, 0],
-                hp: [[0, 61, 0], [0, 0, 0]], max_hp: [[107, 139, 118], [191, 121, 136]],
-                shields_used: [2, 2], shields_left: [0, 0], switches: [3, 4], faints: [[0, 2], [2, 1, 0]],
-                turns: 132, duration: 204000, time: 209000, draws: 236,
+                winner: .Some(1), result: .Some(.Loss), remaining: [0, 2],
+                hp: [[0, 0, 0], [98, 0, 7]], max_hp: [[107, 139, 118], [191, 121, 136]],
+                shields_used: [2, 2], shields_left: [0, 0], switches: [2, 4], faints: [[0, 1, 2], [1]],
+                turns: 110, duration: 136500, time: 188500, draws: 244,
             },
             AiBattleResult {
-                winner: .Some(1), result: .Some(.Loss), remaining: [0, 1],
-                hp: [[0, 0, 0], [29, 0, 0]], max_hp: [[111, 126, 194], [191, 121, 136]],
-                shields_used: [2, 2], shields_left: [0, 0], switches: [5, 5], faints: [[1, 2, 0], [1, 2]],
-                turns: 126, duration: 209000, time: 196000, draws: 214,
+                winner: .Some(0), result: .Some(.Win), remaining: [2, 0],
+                hp: [[60, 0, 60], [0, 0, 0]], max_hp: [[111, 126, 194], [191, 121, 136]],
+                shields_used: [2, 2], shields_left: [0, 0], switches: [2, 4], faints: [[1], [1, 0, 2]],
+                turns: 105, duration: 161500, time: 166000, draws: 280,
             },
         ]
         for i in 0..6u64 {
@@ -325,34 +325,18 @@ test "training seeded results include switches, faint order, both clocks and ran
     }
 }
 
-test "training invalidates the lead damage when the second side resets its form" {
+test "the leads of an AI battle use the damage against each other" {
     provide { std.sys.Host } {
         let g = load("data/gamemaster.json")?
-        let left = ai_team(g, ["annihilape", "skarmory", "trevenant"])?
-        let right = ai_team(g, ["minior_core", "azumarill", "lanturn"])?
-        let result = ai_battle(g, left, right, standard_archetypes(), [1, 2], 264097, 1)?
-        assert result.turns == 109 && result.time == 175000 && result.draws == 1112
-        assert result.remaining[0] == 1 && result.remaining[1] == 0 && result.hp[0][2] == 119
-    }
-}
-
-test "a training decision uses the recorded base damage from all stages" {
-    provide { std.sys.Host } {
-        let g = load("data/gamemaster.json")?
-        let a = side(fighter(g, "rhyhorn", 1500, 50.0, true)?, 1, 60)
-        let d = side(fighter(g, "slowbro", 1500, 50.0, true)?, 2, 0)
-        reset_active(g, mut a, d)
-        // The start of the battle can record the damage against another opponent.
-        a.active.fast_damage += 6
-        let table = DamageTable {}
-        table.seed_base(g, 0, a, d)
-        let fast = g.data.moves[a.fighter.fast]
-        for attack in [0i64, -1] {
-            a.attack = attack
-            let copy = vacant_side()
-            decision_side(g, mut table, a, d, mut copy)
-            assert damage_at(g, copy, d, fast, 0, 0) == a.active.fast_damage
-            assert damage_at(g, copy, d, fast, -1, 0) == damage_at(g, a, d, fast, -1, 0)
+        let pair = training_teams(ai_team(g, ["rhyhorn"])?, ai_team(g, ["slowbro"])?)?
+        let b = move pair.0
+        let _ = AiBattleRun.start(g, mut b, standard_archetypes(), pair.1, NoAiObserver {})?
+        for k in 0..2u64 {
+            let a = b.pk[k]
+            let d = b.pk[1 - k]
+            for m in [a.fighter.fast, a.fighter.charged[0], a.fighter.charged[1]] {
+                assert damage_cached(g, mut b.battle.damage_table, k, a, d, m) == damage(g, a, d, g.data.moves[m])
+            }
         }
     }
 }
