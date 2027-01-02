@@ -5,7 +5,7 @@ namespace pvpoke_cli.verify_teams
 // The two engines use different pow functions. A tilde marks a score that
 // depends on pow, for scripts/compare-scores.py.
 
-priv const FORMS: [str; 6] = ["mimikyu", "morpeko_full_belly", "aegislash_shield", "minior_core", "cramorant", "melmetal"]
+priv const FORMS: [str; 7] = ["mimikyu", "morpeko_full_belly", "morpeko_hangry", "aegislash_shield", "minior_core", "cramorant", "melmetal"]
 priv const LIMITS: [i64; 5] = [1500, 1500, 2500, 500, 10000]
 priv const CUPS: [str; 4] = ["all", "all", "premier", "fantasy"]
 priv const CONTEXTS: [pvpoke.TeamContext; 6] = [.None, .TeamBuilder, .TeamCounters, .TeamAlternatives, .Matrix, .Battle]
@@ -100,7 +100,7 @@ priv fn team_case(g: pvpoke.Game, n: u64, mut out: str) fails { pvpoke.Invalid }
     let count = team.len() + 3 + c.below(6)
     let pk: Vec<pvpoke.Fighter> = []
     while pk.len() < count {
-        let id = if c.below(4) == 0 { FORMS[c.below(6)].clone() } else { g.data.pokemon[c.below(g.data.pokemon.len())].id.clone() }
+        let id = if c.below(4) == 0 { FORMS[c.below(7)].clone() } else { g.data.pokemon[c.below(g.data.pokemon.len())].id.clone() }
         let found: Result<pvpoke.Fighter, pvpoke.Invalid> = try pick(g, mut c, id, cp)
         if move found is .Ok(p) { pk.push(move p) }
     }

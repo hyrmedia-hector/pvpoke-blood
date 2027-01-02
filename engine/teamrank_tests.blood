@@ -189,3 +189,26 @@ test "the moves of a later cup row are against the last team member" {
         assert result.rankings.len() == 3
     }
 }
+
+// The numbers are from PvPoke. Each battle starts with the damage that Aura
+// Wheel has from the last form change, also against the next team member.
+test "a form move keeps its damage between the matchups of a team" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let pk = prepare(g, ["inkay_shadow", "phanpy", "calyrex_ice_rider", "morpeko_hangry"], 10000, 50.0)?
+        select_moveset(g, mut pk[0], ["TACKLE", "FRUSTRATION"])?
+        select_moveset(g, mut pk[1], ["ROCK_SMASH", "BODY_SLAM"])?
+        select_moveset(g, mut pk[2], ["CONFUSION", "AVALANCHE", "PSYCHIC"])?
+        select_moveset(g, mut pk[3], ["THUNDER_SHOCK", "AURA_WHEEL_DARK", "SEED_BOMB"])?
+        let r = TeamRanker { targets: [2, 3], shield_mode: .Average }
+        let league = TeamLeague { cp: 10000, cup: g.cup("all")? }
+        let result = r.rank(g, mut pk, [0, 1], league, [], .Matrix)?
+        let text = ""
+        for row in result.rankings {
+            text.push("${row.rating}:")
+            for m in row.matchups { text.push(" ${m.rating}/${m.time}") }
+            text.push("\n")
+        }
+        assert text == "903: 862/44500 945/21000\n769: 867/30500 671/56000\n"
+    }
+}

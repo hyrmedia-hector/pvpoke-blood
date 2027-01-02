@@ -91,7 +91,7 @@ priv fn same_fighter(x: Fighter, y: Fighter) -> bool {
         flip(x.auto_level, y.auto_level) | flip(x.custom, y.custom) | flip(x.optimize_move_timing, y.optimize_move_timing) |
         (x.special ^ y.special)
     whole.cast_unsigned() | parts | flags.to_u64() == 0 && x.shadow_type == y.shadow_type &&
-        x.form_source == y.form_source && x.start_hp == y.start_hp && x.play == y.play &&
+        x.form_source == y.form_source && x.start_hp == y.start_hp && x.form_damage == y.form_damage && x.play == y.play &&
         x.pre_auto_best == y.pre_auto_best && x.pre_auto_fastest == y.pre_auto_fastest &&
         same_pool(x.fast_pool, y.fast_pool) && same_pool(x.charged_pool, y.charged_pool) &&
         same_pool(x.extra_pool, y.extra_pool) && same_pool(x.form_moves, y.form_moves) &&
