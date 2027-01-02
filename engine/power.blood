@@ -78,6 +78,8 @@ priv fn wide_exp(x: Wide) -> Wide {
 
 // x^y, rounded correctly. The last digit of std.f64.pow can be different from
 // the one in Rust and JavaScript, and the scores can make that difference larger.
+// The move usage runs for each battle and rounds each result to a whole percent,
+// so it uses the standard function, which is faster.
 pub fn power(x: f64, y: f64) -> f64 {
     if y == 1.0 { return x }
     if y == 2.0 { return x * x }
