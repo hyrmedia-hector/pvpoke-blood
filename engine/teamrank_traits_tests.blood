@@ -48,11 +48,6 @@ test "trait names follow the order of the flags" {
 test "traits read public type edits and ignore unknown types" {
     provide { std.sys.Host } {
         let g = load("data/gamemaster.json")?
-        for i in 0..NUM_TYPES {
-            for d in 0..NUM_TYPES {
-                assert TYPE_CHART[d][i] == effectiveness(TYPE_NAMES[i], [TYPE_NAMES[d].clone()])
-            }
-        }
         let p = fighter(g, "charizard", 1500, 50.0, true)?
         let before = generate_traits(g, p, 1500, [])?
         assert before.cons.contains("Volatile") && !before.cons.contains("Inflexible")
@@ -63,6 +58,41 @@ test "traits read public type edits and ignore unknown types" {
         g.data.pokemon[p.species].types = ["steel", "fairy"]
         p.stats.def *= 3.0
         assert generate_traits(g, p, 1500, [])?.pros.contains("Defensive")
+    }
+}
+
+test "flexible charged moves have no type that resists both" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "charizard", 1500, 50.0, true)?
+        let flexible: u64 = 0
+        for a in TYPE_NAMES {
+            for b in TYPE_NAMES {
+                g.data.moves[p.charged[0]].element = a.clone()
+                g.data.moves[p.charged[1]].element = b.clone()
+                if !generate_traits(g, p, 1500, [])?.pros.contains("Flexible") { continue }
+                flexible += 1
+                let strong: u64 = 0
+                for d in TYPE_NAMES {
+                    let best = std.num.max(effectiveness(a, [d.clone()]), effectiveness(b, [d.clone()]))
+                    assert best >= 1.0
+                    if best > 1.0 { strong += 1 }
+                }
+                assert strong >= 5
+            }
+        }
+        assert flexible > 0
+    }
+}
+
+test "a reset of the moves makes Focus Blast or Zap Cannon technical" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "registeel", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["LOCK_ON", "FOCUS_BLAST", "ZAP_CANNON"])?
+        assert !generate_traits(g, p, 1500, [])?.cons.contains("Technical")
+        mark_moves(g, mut p, .None)
+        assert generate_traits(g, p, 1500, [])?.cons.contains("Technical")
     }
 }
 

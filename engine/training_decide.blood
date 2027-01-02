@@ -161,11 +161,10 @@ priv fn overfarm_chance(g: Game, p: Side, o: Side, future_damage: i64) -> f64 fa
 // Give the planner a private copy so the next move reset can recompute damage.
 priv fn decision_side(g: Game, mut table: DamageTable, a: Side, d: Side, mut copy: Side) {
     sync_side(mut copy, a)
-    if a.attack == 0 && d.defense == 0 {
-        copy.decision_damages[0] = damage_cached(g, mut table, a.index, a, d, a.fighter.fast)
-        for i in 0..a.fighter.count {
-            copy.decision_damages[i + 1] = damage_cached(g, mut table, a.index, a, d, a.fighter.charged[i])
-        }
+    // The plan search can get back to stages 0 and 0 from other stages.
+    copy.decision_damages[0] = damage_cached_at(g, mut table, a.index, a, d, a.fighter.fast, 0, 0)
+    for i in 0..a.fighter.count {
+        copy.decision_damages[i + 1] = damage_cached_at(g, mut table, a.index, a, d, a.fighter.charged[i], 0, 0)
     }
 }
 

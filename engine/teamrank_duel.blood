@@ -90,6 +90,11 @@ priv fn select_for_candidate(g: Game, mut pk: Vec<Fighter>, member: u64, candida
         pk[member].overall = k.overall
         return
     }
+    if marks_moves(g, pk[member]) {
+        // The member enters the battle before it gets its new moves.
+        let opponent = pk[candidate].clone()
+        mark_moves(g, mut pk[member], .Some(opponent))
+    }
     let .Some(row) = index.lookup(pk[member].species_id(g)) else {
         let opponent = pk[candidate].clone()
         auto_select_moves(g, mut pk[member], 2, .Some(opponent))?

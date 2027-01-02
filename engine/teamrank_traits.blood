@@ -155,7 +155,7 @@ priv fn typing_traits(mut t: std.Flags<Trait>, values: [f64; 18], bulk: i64) {
     if volatile { add(mut t, .Volatile) }
 }
 
-priv fn move_traits(g: Game, mut t: std.Flags<Trait>, p: Fighter, debuff: [bool; 3], driven: bool) {
+priv fn move_traits(g: Game, mut t: std.Flags<Trait>, p: Fighter, driven: bool) {
     let technical = p.form_source.is_some()
     for i in 0..(p.count + 1) {
         let index = if i == 0 { p.fast } else { p.charged[i - 1] }
@@ -165,7 +165,8 @@ priv fn move_traits(g: Game, mut t: std.Flags<Trait>, p: Fighter, debuff: [bool;
             "BUBBLE_BEAM" | "ICY_WIND" | "LUNGE" | "SAND_TOMB" | "ACID_SPRAY" => technical = true,
             _ => {}
         }
-        if i > 0 && debuff[i - 1] { technical = true }
+        // A reset marks moves. A new selection does not change the marks.
+        if i > 0 && (debuffs(g.data.moves[index]) || p.marked.contains(mark_key(index, p.slot_positions[i - 1] == 2))) { technical = true }
     }
     if technical && driven { add(mut t, .Technical) }
 }
@@ -225,7 +226,7 @@ priv fn trait_flags(g: Game, p: Fighter, cp: i64, entries: [Entry]) -> std.Flags
     } else { charged[active.best] }
     pressure_traits(mut t, id, quick * pressure.shadow * pressure.ratio / pressure.turns, best.at(1.0))
     typing_traits(mut t, if known { s.type_eff } else { effectiveness_table(s.types) }, bulk)
-    move_traits(g, mut t, p, active.debuff, driven)
+    move_traits(g, mut t, p, driven)
     t
 }
 
