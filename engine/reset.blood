@@ -19,6 +19,8 @@ pub struct Active {
     pub attack_debuff: [bool; 3] = [false, false, false],
     pub defense_debuff: [bool; 3] = [false, false, false],
     pub marked: [bool; 3] = [false, false, false],
+    // The selected form move has its damage. See set_hits.
+    pub form_hit: bool = false,
 }
 
 priv fn turns(m: Move) -> i64 { m.turns }
@@ -47,8 +49,33 @@ priv fn dpe_scale(g: Game, m: Move) -> f64 {
 // order, efficiency values and buff meters until the next move reset.
 priv fn refresh_damage(g: Game, mut a: Side, d: Side) {
     let (fast, charged) = selected_hits(g, a, d)
+    set_hits(mut a, fast, charged)
+}
+
+// The place of a selected move that only a form change can select: 0 is the
+// fast move, 1 to 3 are the charged moves.
+priv fn form_slot(p: Fighter) -> Option<u64> {
+    if p.form_moves.is_empty() { return .None }
+    if p.fast_selected && p.form_moves.contains(p.fast) && !p.fast_pool.contains(p.fast) { return .Some(0) }
+    for i in 0..p.count {
+        let m = p.charged[i]
+        if p.slot_positions[i] != 2 && p.form_moves.contains(m) && !p.charged_pool.contains(m) { return .Some(i + 1) }
+    }
+    .None
+}
+
+// A reset calculates the damage of the pool moves. A form move is not in a
+// pool, so it keeps its last damage until the next form change (PvPoke).
+priv fn set_hits(mut a: Side, fast: i64, charged: [i64; 3]) {
+    let at = form_slot(a.fighter)
+    let old = a.active.fast_damage
+    let kept = a.active.charged_damage
     a.active.fast_damage = fast
     a.active.charged_damage = charged
+    if at is .Some(n) && a.active.form_hit {
+        if n == 0 { a.active.fast_damage = old } else { a.active.charged_damage[n - 1] = kept[n - 1] }
+    }
+    a.active.form_hit = at.is_some()
 }
 
 priv fn reset_active(g: Game, mut a: Side, d: Side) {
@@ -58,10 +85,9 @@ priv fn reset_active(g: Game, mut a: Side, d: Side) {
 
 priv fn reset_neutral(g: Game, mut a: Side) {
     let s = g.data.pokemon[a.fighter.species]
-    a.active.fast_damage = neutral(s, g.data.moves[a.fighter.fast]).to_i64()
-    for i in 0..a.fighter.count {
-        a.active.charged_damage[i] = neutral(s, g.data.moves[a.fighter.charged[i]]).to_i64()
-    }
+    let charged = a.active.charged_damage
+    for i in 0..a.fighter.count { charged[i] = neutral(s, g.data.moves[a.fighter.charged[i]]).to_i64() }
+    set_hits(mut a, neutral(s, g.data.moves[a.fighter.fast]).to_i64(), charged)
     reset_order(g, mut a)
 }
 
@@ -134,6 +160,7 @@ priv fn ordered_moves(g: Game, p: Fighter, prior: Active, quick: i64, hits: [i64
         fast_dps: quick.to_f64() / duration,
         eps: fast.gain.to_f64() / duration,
         fastest: prior.fastest,
+        form_hit: prior.form_hit,
     }
     active.deps = active.fast_dps * active.eps
     let moves = [OrderedMove {}; 3]

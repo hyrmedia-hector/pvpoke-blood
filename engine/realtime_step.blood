@@ -195,7 +195,8 @@ priv fn process_switch<A: PlayerAi>(g: Game, mut b: RealTimeBattle, n: u64, p: u
         let original = original_form_id(g, b.pk[p].fighter)
         if g.data.pokemon[b.pk[p].fighter.species].id != original && reset_on_switch(g, b.pk[p]) {
             b.pk[p].start_form = g.species.lookup(original)
-            restore_original_form(g, mut b.pk[p])?
+            enter_original_form(g, mut b.pk[p])?
+            reset_member_moves(g, mut b, p)
         } else {
             let species = b.pk[p].fighter.species
             apply_stat_buffs(g, mut b.pk[p], g.data.pokemon[species].native_stat_buffs)

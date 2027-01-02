@@ -97,12 +97,12 @@ test "training observers see every step and all four decisions" {
         let pair = training_fixture(g, 9)?
         let observed = run_ai_battle_observed(g, mut pair.0, standard_archetypes(), pair.1, TrainingObserver {})?
         let obs = observed.1
-        assert obs.steps == 444 && obs.evaluations > 4 && obs.shields > 0 && obs.switches > 0
+        assert obs.steps == 440 && obs.evaluations > 4 && obs.shields > 0 && obs.switches > 0
         assert obs.calls > obs.evaluations + obs.shields + obs.switches
         let replay = training_fixture(g, 9)?
         let result = run_ai_battle(g, mut replay.0, standard_archetypes(), replay.1)?
         assert observed.0 == result
-        assert result.winner == .Some(0) && result.result == .Some(.Win)
+        assert result.winner == .Some(1) && result.result == .Some(.Loss)
         for k in 0..2u64 {
             assert result.faints[k].len() + result.remaining[k] == 3
             for n in 0..3u64 { assert result.hp[k][n] <= result.max_hp[k][n] }
@@ -281,10 +281,10 @@ test "training seeded results include switches, faint order, both clocks and ran
         let priorities: [u64; 6] = [0, 1, 0, 1, 1, 0]
         let expected: Vec<AiBattleResult> = [
             AiBattleResult {
-                winner: .Some(0), result: .Some(.Win), remaining: [2, 0],
-                hp: [[76, 19, 0], [0, 0, 0]], max_hp: [[141, 129, 194], [191, 121, 136]],
-                shields_used: [2, 2], shields_left: [0, 0], switches: [4, 4], faints: [[2], [1, 0, 2]],
-                turns: 136, duration: 168500, time: 221500, draws: 189,
+                winner: .Some(1), result: .Some(.Loss), remaining: [0, 2],
+                hp: [[0, 0, 0], [0, 53, 59]], max_hp: [[141, 129, 194], [191, 121, 136]],
+                shields_used: [1, 2], shields_left: [1, 0], switches: [4, 3], faints: [[2, 0, 1], [0]],
+                turns: 131, duration: 156500, time: 219500, draws: 195,
             },
             AiBattleResult {
                 winner: .Some(1), result: .Some(.Loss), remaining: [0, 2],
@@ -294,27 +294,27 @@ test "training seeded results include switches, faint order, both clocks and ran
             },
             AiBattleResult {
                 winner: .Some(1), result: .Some(.Loss), remaining: [0, 1],
-                hp: [[0, 0, 0], [9, 0, 0]], max_hp: [[141, 129, 194], [191, 121, 136]],
-                shields_used: [1, 2], shields_left: [1, 0], switches: [6, 5], faints: [[2, 1, 0], [1, 2]],
-                turns: 140, duration: 170500, time: 234500, draws: 147,
-            },
-            AiBattleResult {
-                winner: .Some(0), result: .Some(.Win), remaining: [1, 0],
-                hp: [[48, 0, 0], [0, 0, 0]], max_hp: [[141, 129, 194], [191, 121, 136]],
-                shields_used: [2, 2], shields_left: [0, 0], switches: [6, 7], faints: [[2, 1], [0, 2, 1]],
-                turns: 147, duration: 184000, time: 250000, draws: 207,
+                hp: [[0, 0, 0], [66, 0, 0]], max_hp: [[141, 129, 194], [191, 121, 136]],
+                shields_used: [2, 1], shields_left: [0, 1], switches: [4, 5], faints: [[1, 0, 2], [1, 2]],
+                turns: 124, duration: 152000, time: 205000, draws: 118,
             },
             AiBattleResult {
                 winner: .Some(1), result: .Some(.Loss), remaining: [0, 2],
-                hp: [[0, 0, 0], [98, 0, 7]], max_hp: [[107, 139, 118], [191, 121, 136]],
-                shields_used: [2, 2], shields_left: [0, 0], switches: [2, 4], faints: [[0, 1, 2], [1]],
-                turns: 110, duration: 136500, time: 188500, draws: 244,
+                hp: [[0, 0, 0], [6, 41, 0]], max_hp: [[141, 129, 194], [191, 121, 136]],
+                shields_used: [2, 2], shields_left: [0, 0], switches: [6, 5], faints: [[1, 2, 0], [2]],
+                turns: 130, duration: 139500, time: 228000, draws: 245,
             },
             AiBattleResult {
                 winner: .Some(0), result: .Some(.Win), remaining: [2, 0],
-                hp: [[60, 0, 60], [0, 0, 0]], max_hp: [[111, 126, 194], [191, 121, 136]],
-                shields_used: [2, 2], shields_left: [0, 0], switches: [2, 4], faints: [[1], [1, 0, 2]],
-                turns: 105, duration: 161500, time: 166000, draws: 280,
+                hp: [[0, 139, 84], [0, 0, 0]], max_hp: [[107, 139, 118], [191, 121, 136]],
+                shields_used: [2, 2], shields_left: [0, 0], switches: [1, 4], faints: [[0], [2, 1, 0]],
+                turns: 84, duration: 160000, time: 153000, draws: 211,
+            },
+            AiBattleResult {
+                winner: .Some(1), result: .Some(.Loss), remaining: [0, 1],
+                hp: [[0, 0, 0], [0, 0, 36]], max_hp: [[111, 126, 194], [191, 121, 136]],
+                shields_used: [2, 2], shields_left: [0, 0], switches: [4, 4], faints: [[1, 0, 2], [1, 0]],
+                turns: 109, duration: 156500, time: 203000, draws: 338,
             },
         ]
         for i in 0..6u64 {
@@ -338,5 +338,25 @@ test "the leads of an AI battle use the damage against each other" {
                 assert damage_cached(g, mut b.battle.damage_table, k, a, d, m) == damage(g, a, d, g.data.moves[m])
             }
         }
+    }
+}
+
+test "a Pokemon on the bench has two shields and its own potential damage" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let pair = training_teams(ai_team(g, ["rhyhorn"])?, ai_team(g, ["venusaur", "skarmory"])?)?
+        let b = move pair.0
+        let _ = AiBattleRun.start(g, mut b, standard_archetypes(), pair.1, NoAiObserver {})?
+        for p in b.pk { assert p.shields == 2 && p.starting_shields == 2 }
+        let potential: [i64; 2] = [0, 0]
+        for n in 0..2u64 {
+            let a = b.pk[0]
+            let d = b.pk[n + 1]
+            let best: i64 = 0
+            for i in 0..a.fighter.count { best = std.num.max(best, damage(g, a, d, g.data.moves[a.fighter.charged[i]])) }
+            potential[n] = potential_damage_in(g, mut b.battle.damage_table, a, d, 100, false)?
+            assert potential[n] == best
+        }
+        assert potential[0] != potential[1]
     }
 }

@@ -304,8 +304,7 @@ priv fn reset_member_moves(g: Game, mut b: RealTimeBattle, i: u64) {
     let other = if b.pk[i].index == 0 { 1u64 } else { 0u64 }
     if slots[other] is .Some(opponent) {
         let (fast, charged) = selected_hits(g, b.pk[i], b.pk[opponent])
-        b.pk[i].active.fast_damage = fast
-        b.pk[i].active.charged_damage = charged
+        set_hits(mut b.pk[i], fast, charged)
         reset_order(g, mut b.pk[i])
     } else {
         reset_neutral(g, mut b.pk[i])

@@ -38,8 +38,7 @@ priv fn reset_entry(g: Game, mut pk: Vec<Side>, index: u64, opponent: Option<u64
     let .Some(other) = opponent else { reset_neutral(g, mut pk[index]); return }
     if other >= pk.len() { fail Invalid { reason: "invalid opponent" } }
     let (fast, charged) = selected_hits(g, pk[index], pk[other])
-    pk[index].active.fast_damage = fast
-    pk[index].active.charged_damage = charged
+    set_hits(mut pk[index], fast, charged)
     reset_order(g, mut pk[index])
 }
 

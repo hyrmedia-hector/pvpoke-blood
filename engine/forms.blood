@@ -150,7 +150,15 @@ priv fn apply_form(g: Game, mut s: Side, id: str) fails { Invalid } {
         s.fighter.stats.def = stats.def
     }
     apply_stat_buffs(g, mut s, form.native_stat_buffs)
+    let old_moves = (s.fighter.fast, s.fighter.charged)
     swap_form_moves(g, mut s.fighter, id)?
+    if old_moves.0 != s.fighter.fast || old_moves.1 != s.fighter.charged { s.active.form_hit = false }
+}
+
+// The caller must calculate the damage against the opponent after this.
+priv fn enter_form(g: Game, mut s: Side, id: str) fails { Invalid } {
+    apply_form(g, mut s, id)?
+    reset_order(g, mut s)
 }
 
 pub fn change_form(g: Game, mut s: Side, id: str) fails { Invalid } {
