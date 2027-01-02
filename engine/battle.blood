@@ -10,7 +10,6 @@ pub struct Side {
     pub defense: i64 = 0,
     pub cooldown: i64 = 0,
     pub active: Active = Active {},
-    pub decision_damages: [i64; 4] = [-1, -1, -1, -1],
     pub starting_hp: i64 = 0,
     pub start_form: Option<u64> = .None,
     pub start_energy: i64 = 0,

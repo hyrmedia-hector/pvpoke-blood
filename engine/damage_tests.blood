@@ -105,19 +105,12 @@ test "live charge, shadow and percent damage apply the correct multipliers" {
     }
 }
 
-test "the AI reads seeded damage only for selected moves at zero stages" {
+test "Multi-Attack has the type of its user and a Mega move has its bonus" {
     provide { std.sys.Host } {
         let g = load("data/gamemaster.json")?
         let a = side(fighter(g, "silvally_fire", 1500, 50.0, false)?, 0, 0)
         let d = side(fighter(g, "registeel", 1500, 50.0, false)?, 0, 0)
         let multi = g.data.moves[g.move_index("MULTI_ATTACK")?]
-        let fast = g.data.moves[a.fighter.fast]
-        let charged = g.data.moves[a.fighter.charged[1]]
-        let forecast = damage_at(g, a, d, fast, 2, -1)
-        a.decision_damages = [901, 902, 903, -1]
-        assert damage(g, a, d, fast) == 901
-        assert damage(g, a, d, charged) == 903
-        assert damage_at(g, a, d, fast, 2, -1) == forecast
         let expect = default_damage(multi.power, STAB, a.fighter.stats.atk, d.fighter.stats.def, SUPER_EFFECTIVE, 1.0, 1.0)
         assert damage(g, a, d, multi) == expect
         let mega = side(fighter(g, "venusaur_mega", 1500, 50.0, false)?, 0, 0)
@@ -154,7 +147,7 @@ test "all parsed types have numeric multipliers and public type edits take effec
     }
 }
 
-test "future stages, move changes and AI overrides share no stale damage" {
+test "future stages and move changes share no stale damage" {
     provide { std.sys.Host } {
         let g = load("data/gamemaster.json")?
         let a = side(fighter(g, "venusaur", 1500, 50.0, false)?, 0, 0)
@@ -177,10 +170,6 @@ test "future stages, move changes and AI overrides share no stale damage" {
             }
         }
         assert a.attack == 0 && d.defense == 0
-        a.decision_damages = [1234, 2345, -1, -1]
-        assert damage_cached(g, mut table, 0, a, d, a.fighter.fast) == 1234
-        assert table.base_hits(g, 0, a, d).is_none()
-        a.decision_damages = [-1; 4]
         assert damage_cached(g, mut table, 0, a, d, a.fighter.fast) == fast
         a.fighter.fast_selected = false
         assert table.base_hits(g, 0, a, d).is_none()

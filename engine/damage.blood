@@ -183,11 +183,6 @@ priv fn hit_with(inputs: DamageInputs, g: Game, a: Side, d: Side, m: Move, charg
 
 priv fn selected_hits_with(inputs: DamageInputs, g: Game, a: Side, d: Side) -> (i64, [i64; 3]) {
     let charged = a.active.charged_damage
-    if a.decision_damages[0] >= 0 && a.attack == 0 && d.defense == 0 {
-        let fast = damage(g, a, d, g.data.moves[a.fighter.fast])
-        for i in 0..a.fighter.count { charged[i] = damage(g, a, d, g.data.moves[a.fighter.charged[i]]) }
-        return (fast, charged)
-    }
     let fast = hit_with(inputs, g, a, d, g.data.moves[a.fighter.fast], 1.0)
     for i in 0..a.fighter.count {
         charged[i] = hit_with(inputs, g, a, d, g.data.moves[a.fighter.charged[i]], 1.0)
@@ -205,16 +200,6 @@ priv fn move_damage_at(g: Game, a: Side, d: Side, m: Move, attack_stage: i64, de
 }
 
 pub fn damage_at(g: Game, a: Side, d: Side, m: Move, attack_stage: i64, defense_stage: i64) -> i64 {
-    // The real-time AI can copy the base damage of its scenario matchup.
-    // Stat changes and unselected moves always require a fresh calculation.
-    if attack_stage == 0 && defense_stage == 0 && a.decision_damages[0] >= 0 {
-        if g.data.moves[a.fighter.fast].id == m.id { return a.decision_damages[0] }
-        for i in 0..a.fighter.count {
-            if a.decision_damages[i + 1] >= 0 && g.data.moves[a.fighter.charged[i]].id == m.id {
-                return a.decision_damages[i + 1]
-            }
-        }
-    }
     move_damage_at(g, a, d, m, attack_stage, defense_stage, 1.0)
 }
 

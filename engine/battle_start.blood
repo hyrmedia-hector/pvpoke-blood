@@ -23,13 +23,19 @@ pub fn reset_side(g: Game, mut s: Side, is_switch: bool) fails { Invalid } {
     }
 }
 
-priv fn reset_for_opponent(g: Game, mut b: Battle, i: u64) {
-    let other = b.opposing(i)
+// A lead of a real-time battle can still have the slots of an AI scenario, in
+// which it is its own opponent.
+priv fn arena_opponent(b: Battle, i: u64) -> u64 {
     if b.slots[i] is .Some(member) {
         if b.venues.scenario_slots(member) is .Some(slots) {
-            if slots[1 - b.sides[i].index] == .Some(member) { other = i }
+            if slots[1 - b.sides[i].index] == .Some(member) { return i }
         }
     }
+    b.opposing(i)
+}
+
+priv fn reset_for_opponent(g: Game, mut b: Battle, i: u64) {
+    let other = arena_opponent(b, i)
     let (fast, charged) = selected_hits(g, b.sides[i], b.sides[other])
     b.sides[i].active.fast_damage = fast
     b.sides[i].active.charged_damage = charged
@@ -75,6 +81,8 @@ priv fn start_pair(g: Game, mut b: Battle, cached: [bool; 2]) fails { Invalid } 
         if !b.real_time { battle_start_form(g, mut b.sides[i])? }
         if original != b.sides[i].fighter.species { changed = true }
         reset_for_opponent(g, mut b, i)
+        // Record only the damage against the other side.
+        if arena_opponent(b, i) != b.opposing(i) { seed[i] = false }
         b.starting_values[i] = StartingValues { hp: b.sides[i].hp, energy: b.sides[i].energy }
     }
     if b.shared_slot() { sync_shared_side(mut b) }

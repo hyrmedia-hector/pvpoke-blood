@@ -134,7 +134,7 @@ priv fn fast_weight(m: Move, hit: f64, top: Move, top_damage: f64, baseline: f64
 
 priv fn pool_damage(g: Game, a: Side, opponent: Option<view Side>, inputs: Option<view DamageInputs>, m: Move) -> i64 {
     if opponent is .Some(d) {
-        if inputs is .Some(values) && a.decision_damages[0] < 0 { return hit_with(values, g, a, d, m, 1.0) }
+        if inputs is .Some(values) { return hit_with(values, g, a, d, m, 1.0) }
         return damage(g, a, d, m)
     }
     neutral(g.data.pokemon[a.fighter.species], m).to_i64()

@@ -30,7 +30,6 @@ priv fn Trace.add_side(mut t: Trace, p: pvpoke.Side) {
     t.add(if p.start_form is .Some(i) { i.to_i64() } else { -1 })
     for x in [p.index, p.active.fastest, p.active.best] { t.add(x.to_i64()) }
     for x in [p.farm_energy, p.optimize_move_timing, p.real_time, p.charged_moves_only, p.has_acted, p.fainted_by_charged] { t.add_flag(x) }
-    for x in p.decision_damages { t.add(x) }
     for x in [p.turns_to_ko, p.active.fast_dps, p.active.eps, p.active.deps] { t.add_float(x) }
     for i in 0..3u64 {
         t.add(p.active.order[i].to_i64())

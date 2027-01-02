@@ -23,7 +23,7 @@ The first command checks the tools and the game master. The second command runs 
 | Move usage in pool order | 22,140 of 22,140 cases |
 | IVs for six sort keys | 116,260 spreads from 10,530 queries |
 | Seeded training battles in the unit tests | 150 of 150 battles |
-| Training battles with varied teams, levels, and seeds, including 47 that stop with an error, and the state at each AI decision and step | 4,000 of 4,000 battles |
+| Training battles with varied teams, levels, and seeds, including 45 that stop with an error, and the state at each AI decision and step | 4,000 of 4,000 battles |
 | Team rankings, including 62 errors | 8,914 of 8,914 calls, [except for the last bits of some scores](#known-differences) |
 | Similarity of team members | 22,003 of 22,003 pairs, with the same exception |
 | Traits and moveset names | 28,080 of 28,080 cases |
