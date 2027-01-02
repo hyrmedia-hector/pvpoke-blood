@@ -1,6 +1,6 @@
 # Verify the experimental port
 
-Use [Rust commit f18ad40](https://github.com/HYRMedia-LLC/pvpoke-rust/tree/f18ad40f09a0f359a53e21f1a4e8be6f7ad47b17) and the [recorded game master](../data/SOURCE.json) as the reference. Use Blood 0.0.25, Clang, Bash, Git, jq, realpath, and shasum. Run the commands at the root of this repository.
+Use [Rust commit 79fd1e5](https://github.com/HYRMedia-LLC/pvpoke-rust/tree/79fd1e59cd7d548ead990c9d222c9b47a5fbd118) and the [recorded game master](../data/SOURCE.json) as the reference. Use Blood 0.0.25, Clang, Bash, Git, jq, realpath, and shasum. Run the commands at the root of this repository.
 
 ```sh
 scripts/verify.sh --doctor
@@ -57,7 +57,7 @@ These results apply to the listed inputs.
 
 ## Compare with a local Rust run
 
-In a separate checkout of the Rust commit, run the [Rust API driver](https://github.com/HYRMedia-LLC/pvpoke-rust/blob/f18ad40f09a0f359a53e21f1a4e8be6f7ad47b17/.agents/skills/verify/drive-api.sh). Keep the evidence directory that the driver prints. Set `head` to its `head` subdirectory. Run these commands in the Blood checkout.
+In a separate checkout of the Rust commit, run the [Rust API driver](https://github.com/HYRMedia-LLC/pvpoke-rust/blob/79fd1e59cd7d548ead990c9d222c9b47a5fbd118/.agents/skills/verify/drive-api.sh). Keep the evidence directory that the driver prints. Set `head` to its `head` subdirectory. Run these commands in the Blood checkout.
 
 ```sh
 head=/path/to/evidence/head

@@ -8,7 +8,7 @@ if [[ $# != 2 ]]; then
 fi
 work=$(realpath "$1")
 cd "$(dirname "$0")/.."
-base=f18ad40f09a0f359a53e21f1a4e8be6f7ad47b17
+base=79fd1e59cd7d548ead990c9d222c9b47a5fbd118
 git init --quiet "$work/rust"
 git -C "$work/rust" fetch --quiet --depth 1 https://github.com/HYRMedia-LLC/pvpoke-rust.git "$base"
 git -C "$work/rust" checkout --quiet FETCH_HEAD
