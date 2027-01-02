@@ -118,7 +118,7 @@ priv fn find_scenario_pair(duels: ScenarioDuels, pk: [Side], poke: u64, opponent
 // does not keep the old damage of a form move.
 priv fn scenario_forms(g: Game, s: Side) -> Option<Vec<DuelForm>> {
     if !within(s.priority, 0, 9) { return .None }
-    if !s.fighter.fast_selected || s.fighter.count == 0 || form_slot(s.fighter).is_some() { return .None }
+    if !s.fighter.fast_selected || s.fighter.count == 0 || form_place(s.fighter).is_some() { return .None }
     let first = s.clone()
     let seen: Vec<Fighter> = []
     let forms = duel_forms(g, mut first, mut seen) ?? return .None

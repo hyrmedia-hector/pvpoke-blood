@@ -43,8 +43,10 @@ pub fn side(p: Fighter, shields: i64, energy: i64) -> Side {
 priv fn side_from_fighter(move p: Fighter, shields: i64, energy: i64) -> Side {
     let hp = p.start_hp ?? p.stats.hp
     let e = std.num.min(energy, 100)
+    let active = Active {}
+    if p.form_hit.is_some() { keep_hit(mut active, p, p.form_hit) }
     Side {
-        hp, energy: e, shields, active: Active { form_hit: p.form_hit },
+        hp, energy: e, shields, active: move active,
         starting_hp: hp, start_energy: e, starting_shields: shields,
         attack: p.start_stat_buffs[0], defense: p.start_stat_buffs[1],
         start_attack: p.start_stat_buffs[0], start_defense: p.start_stat_buffs[1],

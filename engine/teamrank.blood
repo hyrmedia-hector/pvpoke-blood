@@ -160,13 +160,13 @@ priv fn enter_team_pair(g: Game, mut pk: Vec<Fighter>, member: u64, opponent: Op
     if pk[member].form_moves.is_empty() { return }
     let a = side(pk[member], 0, 0)
     // The battle of the pair stops with the same error.
-    if (try reset_side(g, mut a, false)).is_err() || form_slot(a.fighter).is_none() { return }
+    if (try reset_side(g, mut a, false)).is_err() || form_place(a.fighter).is_none() { return }
     if opponent is .Some(other) {
         let d = side(pk[other], 0, 0)
         apply_stat_buffs(g, mut d, g.data.pokemon[d.fighter.species].native_stat_buffs)
         reset_active(g, mut a, d)
     } else { reset_neutral(g, mut a) }
-    a.fighter.form_hit = a.active.form_hit
+    a.fighter.form_hit = kept_hit(a.active)
     std.mem.swap(mut pk[member], mut a.fighter)
 }
 
@@ -180,7 +180,7 @@ priv fn reset_team_pair(g: Game, mut b: Battle) fails { Invalid } {
             b.sides[i].fighter.pre_auto_fastest = .Some(b.sides[i].fighter.charged[active.fastest])
         }
         // The next pair of the fighter starts with the damage of its form move.
-        b.sides[i].fighter.form_hit = active.form_hit
+        b.sides[i].fighter.form_hit = kept_hit(active)
     }
 }
 

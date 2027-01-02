@@ -71,7 +71,7 @@ priv fn same_start(x: Side, y: Side) -> bool {
         flip(x.real_time, y.real_time) | flip(x.charged_moves_only, y.charged_moves_only) |
         flip(x.has_acted, y.has_acted) | flip(x.fainted_by_charged, y.fainted_by_charged) | (x.asked ^ y.asked)
     whole.cast_unsigned() | parts | flags.to_u64() == 0 && x.start_form == y.start_form &&
-        x.active.form_hit == y.active.form_hit && x.play == y.play
+        kept_hit(x.active) == kept_hit(y.active) && x.play == y.play
 }
 
 priv fn same_fighter(x: Fighter, y: Fighter) -> bool {

@@ -45,7 +45,7 @@ priv fn change_side(mut s: Side, field: u64) -> bool {
         22 => s.turn += 1, 23 => s.turns_to_ko += 0.5, 24 => s.charged_moves_only = true, 25 => s.has_acted = true,
         26 => s.fainted_by_charged = true, 27 => s.meters[0] = 0.5, 28 => s.meters[3] = 0.5, 29 => s.asked = 0,
         30 => s.active.fastest += 1,
-        31 => s.active.form_hit = .Some(FormHit { id: 9, damage: 9 }), _ => return false,
+        31 => s.active.form_at = .Some(FormPlace { id: 9, place: 0 }), _ => return false,
     }
     true
 }
