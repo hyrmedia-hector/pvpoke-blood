@@ -329,3 +329,22 @@ test "a member that enters gets the damage of a form move against the opponent o
         assert b.pk[2].active.charged_damage[0] != damage(g, b.pk[2], b.pk[0], g.data.moves[m])
     }
 }
+
+// PvPoke resets the moves one time when a member leaves. The order of its moves
+// thus includes the attack increase of Aura Wheel.
+test "a member that leaves orders its new form move with the stat changes of the move" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let ai = Script { switch_at: [3, -1] }
+        let b = scripted(g, ["morpeko_hangry", "registeel"], ["arboliva"], mut ai)?
+        b.run_until(g, 5500, mut ai)?
+        select_moveset(g, mut b.pk[0].fighter, ["CHARGE_BEAM", "AURA_WHEEL_DARK", "CROSS_CHOP"])?
+        let opponent = b.pk[2].clone()
+        change_form_against(g, mut b.pk[0], "morpeko_hangry", opponent)?
+        b.run_until(g, 7000, mut ai)?
+        assert b.battle.slot(0) == 1
+        let moves = b.pk[0].active
+        assert moves.charged_damage[0] == 59 && moves.charged_damage[1] == 76
+        assert moves.order[0] == 0
+    }
+}

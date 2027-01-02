@@ -20,6 +20,17 @@ test "power rounds correctly" {
     for c in cases { assert power(c[0], c[1]) == c[2] }
 }
 
+test "power rounds correctly next to the midpoint of two floats" {
+    // The results are 1 + 1.5 * 2^-52 + 0.375 * 2^-104 and 1 - 0.25 * 2^-53 - ...
+    assert power(1.0000000000000002, 1.5) == 1.0000000000000004
+    assert power(0.9999999999999998, 0.25) == 0.9999999999999999
+    assert power(3.999999999999971, 0.5) == 1.9999999999999927 && power(3.999999999999971, 1.5) == 7.999999999999914
+    // These cubes are midpoints, so the even float is correct.
+    for x in [208065.0f64, 208067.0, 208069.0, 208071.0] {
+        assert power(x, 3.0) == std.f64.fma(x * x, x, 0.0)
+    }
+}
+
 test "power keeps the special values of the standard function" {
     assert power(0.0, 1.65) == 0.0 && power(0.0, 0.0) == 1.0 && power(0.0, -1.0) == std.f64.INFINITY
     assert power(1.0, 0.3) == 1.0 && power(7.0, 0.0) == 1.0 && power(0.3, 1.0) == 0.3
