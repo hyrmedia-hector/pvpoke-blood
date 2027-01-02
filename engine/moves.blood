@@ -28,7 +28,7 @@ pub struct Fighter {
     pub charged_pool: Vec<u64> = [],
     pub extra_pool: Vec<u64> = [],
     pub form_moves: Vec<u64> = [],
-    // The damage of the selected form move after the last team ranker battle. See set_hits.
+    // The damage of the selected form move between two pairs of the team ranker. See set_hits.
     form_damage: Option<i64> = .None,
     pub forms: Vec<u64> = [],
     pub form_source: Option<u64> = .None,

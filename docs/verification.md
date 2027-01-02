@@ -23,9 +23,9 @@ The first command checks the tools and the game master. The second command runs 
 | Move usage in pool order | 22,140 of 22,140 cases |
 | IVs for six sort keys | 116,260 spreads from 10,530 queries |
 | Seeded training battles in the unit tests | 150 of 150 battles |
-| Training battles with varied teams, levels, and seeds, including 45 that stop with an error, and the state at each AI decision and step | 4,000 of 4,000 battles |
+| Training battles with varied teams, levels, and seeds, including 47 that stop with an error, and the state at each AI decision and step | 4,000 of 4,000 battles |
 | Team rankings, including 62 errors | 8,914 of 8,914 calls, [except for the last bits of some scores](#known-differences) |
-| Similarity of team members | 22,003 of 22,003 pairs, with the same exception |
+| Similarity of team members | 22,005 of 22,005 pairs, with the same exception |
 | Traits and moveset names | 28,080 of 28,080 cases |
 | Small rankings with custom moves, including 690 errors | 6,266 of 6,266 outputs |
 | JSON reads, including 8,314 error messages and 288 trimmed outputs | 10,647 of 10,647 inputs |
@@ -43,7 +43,8 @@ An [alternates run](../engine/alternates.blood) plays its battles as duels. It u
 
 ## Known differences
 
-- The scores of the team ranker use the `pow` function. Rust has its own version, and Blood uses the version of the operating system. The last bits of a score, and of a similarity that uses it, can thus differ. In the comparison on macOS, 3,813 of 227,413 output lines contain such a difference, and the maximum is two units in the last place. The comparison script permits four units. All other values must be equal.
+- The scores of the team ranker use the `pow` function. Rust has its own version, and Blood uses the version of the operating system. The last bits of a score, and of a similarity that uses it, can thus differ. In the comparison on macOS, 3,724 of 229,634 output lines contain such a difference, and the maximum is two units in the last place. The comparison script permits four units. All other values must be equal.
+- `replace_move` can select a move that is not in a pool. PvPoke and Rust keep the damage that this move had against the opponent of that time, also in later battles. Blood does the same for the moves of a form change. For other moves, which only a caller of `replace_move` can select, Blood calculates the damage at each reset.
 - Blood finds a selected move by its ID. If you call `remove_move` for a charged move that is still selected and then add the same move again, Rust keeps the two copies apart and Blood does not. The results can then differ. To prevent this, select another move before you call `remove_move`.
 - The traits of a fighter use its fastest and best charged moves. Rust keeps the two moves of the last reset. Blood keeps them only after an automatic selection. If you make a fighter without automatic moves and then select its moves, Blood uses the new moves and Rust uses the initial ones. The traits can then differ.
 
