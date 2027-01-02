@@ -19,7 +19,22 @@ pub struct Active {
     pub attack_debuff: [bool; 3] = [false, false, false],
     pub defense_debuff: [bool; 3] = [false, false, false],
     pub marked: [bool; 3] = [false, false, false],
+    // The selected form move since its last reset. See set_hits.
+    pub form_at: Option<FormPlace> = .None,
 }
+
+// The DPE of a form move in the next reset_order. The reset that follows a form
+// change includes its stat changes. Each later one uses the DPE that the
+// previous one wrote, which excludes them.
+@derive(Copy, Eq)
+pub enum FormDpe { Scaled, Plain, Kept }
+
+// Place 0 is the fast move, 1 to 3 are the charged moves.
+@derive(Copy, Eq)
+pub struct FormPlace { pub id: u64, pub place: u64, pub dpe: FormDpe, pub has_damage: bool = true }
+
+@derive(Copy, Eq)
+pub struct FormHit { pub id: u64, pub damage: i64, pub dpe: f64 }
 
 priv fn turns(m: Move) -> i64 { m.turns }
 priv fn debuffs(m: Move) -> bool { m.self_debuffing }
@@ -47,8 +62,50 @@ priv fn dpe_scale(g: Game, m: Move) -> f64 {
 // order, efficiency values and buff meters until the next move reset.
 priv fn refresh_damage(g: Game, mut a: Side, d: Side) {
     let (fast, charged) = selected_hits(g, a, d)
+    set_hits(mut a, fast, charged)
+}
+
+// The selected move that only a form change can select.
+priv fn form_place(p: Fighter) -> Option<FormPlace> {
+    if p.form_moves.is_empty() { return .None }
+    if p.fast_selected && p.form_moves.contains(p.fast) && !p.fast_pool.contains(p.fast) { return .Some(FormPlace { id: p.fast, place: 0, dpe: .Scaled }) }
+    for i in 0..p.count {
+        let m = p.charged[i]
+        if !p.form_moves.contains(m) { continue }
+        let found = if p.slot_positions[i] == 2 { p.extra_pool.contains(m) } else { p.charged_pool.contains(m) }
+        if !found { return .Some(FormPlace { id: m, place: i + 1, dpe: .Scaled }) }
+    }
+    .None
+}
+
+// The damage that the form move has now. The battle can change it.
+priv fn kept_hit(a: Active) -> Option<FormHit> {
+    let .Some(at) = a.form_at else { return .None }
+    if !at.has_damage { return .None }
+    if at.place == 0 { return .Some(FormHit { id: at.id, damage: a.fast_damage, dpe: 0.0 }) }
+    .Some(FormHit { id: at.id, damage: a.charged_damage[at.place - 1], dpe: a.dpe[at.place - 1] })
+}
+
+priv fn keep_hit(mut a: Active, p: Fighter, kept: Option<FormHit>) {
+    let .Some(at) = form_place(p) else { a.form_at = .None; return }
+    if kept is .Some(hit) && hit.id == at.id {
+        at.dpe = .Kept
+        if at.place == 0 { a.fast_damage = hit.damage } else {
+            a.charged_damage[at.place - 1] = hit.damage
+            a.dpe[at.place - 1] = hit.dpe
+        }
+    } else if a.form_at is .Some(new) && new.id == at.id { at.dpe = new.dpe }
+    a.form_at = .Some(at)
+}
+
+// A reset calculates the damage of the pool moves. A form move is not in a
+// pool, so it keeps its last damage until the next form change (PvPoke). The
+// move can change its slot while it is selected.
+priv fn set_hits(mut a: Side, fast: i64, charged: [i64; 3]) {
+    let kept = kept_hit(a.active)
     a.active.fast_damage = fast
     a.active.charged_damage = charged
+    keep_hit(mut a.active, a.fighter, kept)
 }
 
 priv fn reset_active(g: Game, mut a: Side, d: Side) {
@@ -58,10 +115,9 @@ priv fn reset_active(g: Game, mut a: Side, d: Side) {
 
 priv fn reset_neutral(g: Game, mut a: Side) {
     let s = g.data.pokemon[a.fighter.species]
-    a.active.fast_damage = neutral(s, g.data.moves[a.fighter.fast]).to_i64()
-    for i in 0..a.fighter.count {
-        a.active.charged_damage[i] = neutral(s, g.data.moves[a.fighter.charged[i]]).to_i64()
-    }
+    let charged = a.active.charged_damage
+    for i in 0..a.fighter.count { charged[i] = neutral(s, g.data.moves[a.fighter.charged[i]]).to_i64() }
+    set_hits(mut a, neutral(s, g.data.moves[a.fighter.fast]).to_i64(), charged)
     reset_order(g, mut a)
 }
 
@@ -134,6 +190,7 @@ priv fn ordered_moves(g: Game, p: Fighter, prior: Active, quick: i64, hits: [i64
         fast_dps: quick.to_f64() / duration,
         eps: fast.gain.to_f64() / duration,
         fastest: prior.fastest,
+        form_at: prior.form_at,
     }
     active.deps = active.fast_dps * active.eps
     let moves = [OrderedMove {}; 3]
@@ -141,6 +198,10 @@ priv fn ordered_moves(g: Game, p: Fighter, prior: Active, quick: i64, hits: [i64
         let m = g.data.moves[p.charged[i]]
         let marked = !p.marked.is_empty() && p.marked.contains(mark_key(p.charged[i], p.slot_positions[i] == 2))
         moves[i] = ordered_move(g, m, marked, hits[i])
+        if prior.form_at is .Some(at) && at.place == i + 1 && at.dpe != .Scaled {
+            moves[i].scale = 1.0
+            if at.dpe == .Kept { moves[i].kept_dpe = .Some(prior.dpe[i]) }
+        }
         active.boost[i] = moves[i].boost
         active.attack_debuff[i] = moves[i].attack_debuff
         active.defense_debuff[i] = m.self_defense_debuffing
@@ -172,6 +233,7 @@ priv struct OrderedMove {
     hit: i64 = 0,
     dpe: f64 = 0.0,
     scale: f64 = 1.0,
+    kept_dpe: Option<f64> = .None,
     chance: f64 = 0.0,
     has_buffs: bool = false,
     boost: bool = false,
@@ -205,7 +267,7 @@ priv fn order_moves(mut moves: [OrderedMove; 3], count: u64, marks_all: bool) ->
     for i in 0..count {
         let m = moves[i]
         // The preferences use the stat changes. The final DPE excludes them.
-        moves[i].dpe = if m.cost > 0 { m.hit.to_f64() / m.cost.to_f64() * m.scale } else { 0.0 }
+        moves[i].dpe = m.kept_dpe ?? (if m.cost > 0 { m.hit.to_f64() / m.cost.to_f64() * m.scale } else { 0.0 })
         // Insert after equal costs. Save the fastest slot before preferences.
         let j = i
         while j > 0 && m.cost < moves[order.slots[j - 1]].cost {

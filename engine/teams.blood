@@ -100,7 +100,7 @@ pub fn switch_weight(average: f64, locked: bool) -> f64 {
     let base = if average < 500.0 { average / 100.0 }
         else if locked { (average - 250.0) / 100.0 }
         else { (1000.0 - average) / 100.0 }
-    let power = base.pow(4.0)
+    let power = power(base, 4.0)
     std.num.max(1.0, round_half_up(if average < 500.0 { power / 20.0 } else { power }))
 }
 

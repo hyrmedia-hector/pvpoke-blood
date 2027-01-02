@@ -1,6 +1,6 @@
 # Verify the experimental port
 
-Use [Rust commit 79fd1e5](https://github.com/HYRMedia-LLC/pvpoke-rust/tree/79fd1e59cd7d548ead990c9d222c9b47a5fbd118) and the [recorded game master](../data/SOURCE.json) as the reference. Use Blood 0.0.25, Clang, Bash, Git, jq, realpath, and shasum. Run the commands at the root of this repository.
+Use [Rust commit c8476d1](https://github.com/HYRMedia-LLC/pvpoke-rust/tree/c8476d148db2dfe08c4516707fce3997245d5b9b) and the [recorded game master](../data/SOURCE.json) as the reference. Use Blood 0.0.25, Clang, Bash, Git, jq, realpath, and shasum. Run the commands at the root of this repository.
 
 ```sh
 scripts/verify.sh --doctor
@@ -23,11 +23,12 @@ The first command checks the tools and the game master. The second command runs 
 | Move usage in pool order | 22,140 of 22,140 cases |
 | IVs for six sort keys | 116,260 spreads from 10,530 queries |
 | Seeded training battles in the unit tests | 150 of 150 battles |
-| Training battles with varied teams, levels, and seeds, including 45 that stop with an error, and the state at each AI decision and step | 4,000 of 4,000 battles |
+| Training battles with varied teams, levels, and seeds, including 47 that stop with an error, and the state at each AI decision and step | 4,000 of 4,000 battles |
 | Team rankings, including 62 errors | 8,914 of 8,914 calls, [except for the last bits of some scores](#known-differences) |
-| Similarity of team members | 22,003 of 22,003 pairs, with the same exception |
+| Similarity of team members | 22,005 of 22,005 pairs, with the same exception |
 | Traits and moveset names | 28,080 of 28,080 cases |
 | Small rankings with custom moves, including 690 errors | 6,266 of 6,266 outputs |
+| Small rankings with Morpeko in Hangry Mode, including 146 errors, with one and with four workers | 7,416 of 7,416 outputs |
 | JSON reads, including 8,314 error messages and 288 trimmed outputs | 10,647 of 10,647 inputs |
 | Ranking output for 42 published formats and one custom cup | 301 of 301 files, byte for byte |
 
@@ -43,7 +44,8 @@ An [alternates run](../engine/alternates.blood) plays its battles as duels. It u
 
 ## Known differences
 
-- The scores of the team ranker use the `pow` function. Rust has its own version, and Blood uses the version of the operating system. The last bits of a score, and of a similarity that uses it, can thus differ. In the comparison on macOS, 3,813 of 227,413 output lines contain such a difference, and the maximum is two units in the last place. The comparison script permits four units. All other values must be equal.
+- Scores use a power function. Blood has [its own](../engine/power.blood), which rounds correctly on each platform. Rust and PvPoke use the function of the operating system, which can give a different last bit. In the comparison of team rankings on macOS, one of 229,634 output lines contains such a difference, which is one unit in the last place. The comparison script permits four units. The rounding of a ranking can make the difference larger: in 12,000 small rankings, two of 55,344 output lines contain a score that differs by 0.2. When the Rust program uses the function of Blood, all lines in both comparisons are equal.
+- `replace_move` can select a move that is not in a pool. PvPoke and Rust keep the damage that this move had against the opponent of that time, also in later battles. Blood does the same for the moves of a form change. For other moves, which only a caller of `replace_move` can select, Blood calculates the damage at each reset.
 - Blood finds a selected move by its ID. If you call `remove_move` for a charged move that is still selected and then add the same move again, Rust keeps the two copies apart and Blood does not. The results can then differ. To prevent this, select another move before you call `remove_move`.
 - The traits of a fighter use its fastest and best charged moves. Rust keeps the two moves of the last reset. Blood keeps them only after an automatic selection. If you make a fighter without automatic moves and then select its moves, Blood uses the new moves and Rust uses the initial ones. The traits can then differ.
 
@@ -57,7 +59,7 @@ These results apply to the listed inputs.
 
 ## Compare with a local Rust run
 
-In a separate checkout of the Rust commit, run the [Rust API driver](https://github.com/HYRMedia-LLC/pvpoke-rust/blob/79fd1e59cd7d548ead990c9d222c9b47a5fbd118/.agents/skills/verify/drive-api.sh). Keep the evidence directory that the driver prints. Set `head` to its `head` subdirectory. Run these commands in the Blood checkout.
+In a separate checkout of the Rust commit, run the [Rust API driver](https://github.com/HYRMedia-LLC/pvpoke-rust/blob/c8476d148db2dfe08c4516707fce3997245d5b9b/.agents/skills/verify/drive-api.sh). Keep the evidence directory that the driver prints. Set `head` to its `head` subdirectory. Run these commands in the Blood checkout.
 
 ```sh
 head=/path/to/evidence/head
@@ -78,7 +80,7 @@ If you have the recorded PvPoke data locally, use `scripts/compare-rankings.sh /
 
 The `compare-varied`, `compare-alternates`, `compare-usage`, `compare-ivs`, `compare-custom`, `compare-teams`, and `compare-training` scripts need Cargo and Rust 1.100.1. `compare-custom` and `compare-teams` also need Python 3. Each script downloads the Rust commit and builds a test program in a temporary directory. The [battle test](../tests/oracle/varied.rs) compares all result rows, including setup errors. The [alternates test](../tests/oracle/alternates.rs) plays one matchup for each species at four CP limits. It varies the movesets, start values, shields, policies, and battle limit, and compares every rating, winner, and count. The [move test](../tests/oracle/usage.rs) checks move usage. The [IV test](../tests/oracle/ivs.rs) varies the CP and level caps, sort key, direction, filters, result count, and minimum IV. It compares floating-point values by bit pattern. The library and CLI have no Rust dependency.
 
-The [team test](../tests/oracle/teams.rs) ranks 3,000 random teams up to three times each. It varies the contexts, shield modes, directions, settings, meta groups, ranking entries, excluded species, and cups. It compares the full result with its timelines and CSV text, then the similarity and the traits of the fighters. Last, it compares the traits of each species 16 times: four times at each of four CP limits, with varied movesets. The [training test](../tests/oracle/training.rs) plays the battles of `scripts/verify-training.sh`. The [custom ranking test](../tests/oracle/custom.rs) ranks 4,002 [small groups](../scripts/custom-cases.py) with custom moves. Many of them select Focus Blast with Zap Cannon, because this pair changes the rules for a move. The test compares each output and each error message.
+The [team test](../tests/oracle/teams.rs) ranks 3,000 random teams up to three times each. It varies the contexts, shield modes, directions, settings, meta groups, ranking entries, excluded species, and cups. It compares the full result with its timelines and CSV text, then the similarity and the traits of the fighters. Last, it compares the traits of each species 16 times: four times at each of four CP limits, with varied movesets. The [training test](../tests/oracle/training.rs) plays the battles of `scripts/verify-training.sh`. The [custom ranking test](../tests/oracle/custom.rs) ranks 4,002 [small groups](../scripts/custom-cases.py) with custom moves. Many of them select Focus Blast with Zap Cannon, because this pair changes the rules for a move. The script then ranks 1,600 [groups with Morpeko in Hangry Mode](../scripts/form-cases.py), with a changed game master that releases this form. Its form move keeps its damage from one battle to the next, so these battles run one after the other in the order of PvPoke. The test compares each output and each error message.
 
 ## Compare release performance
 

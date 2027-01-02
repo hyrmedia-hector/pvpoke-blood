@@ -12,9 +12,15 @@ pub fn reset_on_switch(g: Game, s: Side) -> bool {
 }
 
 pub fn restore_original_form(g: Game, mut s: Side) fails { Invalid } {
+    enter_original_form(g, mut s)?
+    if current_form_change(g, s.fighter).is_some() { reset_neutral(g, mut s) }
+}
+
+// See enter_form.
+priv fn enter_original_form(g: Game, mut s: Side) fails { Invalid } {
     if current_form_change(g, s.fighter).is_some() {
         let id = original_form_id(g, s.fighter)
-        change_form(g, mut s, id)?
+        enter_form(g, mut s, id)?
     } else {
         let index = s.fighter.species
         apply_stat_buffs(g, mut s, g.data.pokemon[index].native_stat_buffs)

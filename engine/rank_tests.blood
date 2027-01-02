@@ -232,3 +232,89 @@ test "rank workers keep the marked moves of a fighter for its next battle" {
         assert cells.ratings[1][0] == 495
     }
 }
+
+// Morpeko in Hangry Mode carries the damage of Aura Wheel from one battle to
+// the next. Each number of workers gives the ratings of PvPoke.
+test "a form move keeps its damage in the order of PvPoke" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let g = load("data/gamemaster.json")?
+        let moves = r#"[{"speciesId":"minior_core","moves":{"fastMoves":[{"moveId":"TAKE_DOWN"}],"chargedMoves":[{"moveId":"ACROBATICS"}]}},
+            {"speciesId":"phanpy","moves":{"fastMoves":[{"moveId":"TACKLE"}],"chargedMoves":[{"moveId":"ROCK_SLIDE"},{"moveId":"BODY_SLAM"}]}},
+            {"speciesId":"morpeko_hangry","moves":{"fastMoves":[{"moveId":"THUNDER_SHOCK"}],
+                "chargedMoves":[{"moveId":"OUTRAGE"},{"moveId":"AURA_WHEEL_DARK"}]}}]"#
+        let ids = ["minior_core", "morpeko_hangry", "phanpy"]
+        let team = prepare_ranked(g, ids, 1500, 50.0, rankings(std.bytes.of_str(moves))?, [])?
+        for workers in [1u64, 3] {
+            let result = rank_team(g, team, [0, 1, 2], g.data.scenarios, "all", false, [], RunOptions { workers }, false,
+                { => false }, { _, _, _ => () })?
+            let text: Vec<str> = []
+            for s in result.scenarios {
+                for id in ids {
+                    for e in s.entries { if e.id == id { text.push("${e.rating}") } }
+                }
+            }
+            assert std.text.join(text, " ") == "515 499 583 431 636 431 520 582 589 523 583 586 312 310 366"
+        }
+    }
+}
+
+// A reset excludes the attack increase of Aura Wheel from the order of the moves.
+test "a form move is in the order of its plain DPE after its first battle" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let g = load("data/gamemaster.json")?
+        let moves = r#"[{"speciesId":"arboliva","moves":{"fastMoves":[{"moveId":"MAGICAL_LEAF"}],"chargedMoves":[{"moveId":"TRAILBLAZE"}]}},
+            {"speciesId":"morpeko_hangry","moves":{"fastMoves":[{"moveId":"CHARGE_BEAM"}],
+                "chargedMoves":[{"moveId":"AURA_WHEEL_DARK"},{"moveId":"FLAME_CHARGE"}]}}]"#
+        let ids = ["arboliva", "morpeko_hangry"]
+        let team = prepare_ranked(g, ids, 1500, 50.0, rankings(std.bytes.of_str(moves))?, [])?
+        let result = rank_team(g, team, [0, 1], g.data.scenarios, "all", false, [], RunOptions {}, false, { => false }, { _, _, _ => () })?
+        let text: Vec<str> = []
+        for s in result.scenarios {
+            for id in ids {
+                for e in s.entries { if e.id == id { text.push("${e.rating}") } }
+            }
+        }
+        // With the increase, the rating of Arboliva is 438 for the attackers.
+        assert std.text.join(text, " ") == "461 588 528 471 721 611 732 634 461 295"
+    }
+}
+
+test "a ranking with a form move stops at its first error" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let g = load("data/gamemaster.json")?
+        for m in mut g.data.moves { if m.id == "THUNDER_SHOCK" { m.power = 10000 } }
+        let team = [fighter(g, "morpeko_hangry", 1500, 50.0, false)?]
+        select_moveset(g, mut team[0], ["THUNDER_SHOCK", "AURA_WHEEL_DARK"])?
+        for s in mut g.data.pokemon {
+            if s.id == "morpeko_full_belly" && s.form_change is .Some(change) {
+                s.form_change = .Some(FormChange { alternative_form_id: .Some("form_not_in_game_master"), ..change.clone() })
+            }
+        }
+        // The two Pokémon have the energy for a charged move only in the second scenario.
+        let scenarios = [
+            Scenario { slug: "first", shields: [0, 0], energy: [0, 0] },
+            Scenario { slug: "second", shields: [0, 0], energy: [50, 50] },
+            Scenario { slug: "third", shields: [0, 0], energy: [0, 0] },
+        ]
+        let log: Vec<str> = []
+        let result = try rank_team(g, team, [0], scenarios, "all", false, [], RunOptions { workers: 1 }, false,
+            { => false }, { slug, _, _ => log.push(slug.clone()) })
+        let .Err(e) = result else { assert false; return }
+        assert e.reason == "ranker: battle: pokemon: change to a form that is not in the gamemaster"
+        assert log == ["first"]
+    }
+}
+
+test "a ranking reports a fighter that cannot go back to its start form" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let g = load("data/gamemaster.json")?
+        for s in mut g.data.pokemon { if s.id == "mimikyu" { s.base.atk = 5000.0; s.base.def = 5000.0; s.base.hp = 5000.0 } }
+        let team: Vec<Fighter> = []
+        for id in ["mimikyu_busted", "morpeko_hangry"] { team.push(fighter(g, id, 1500, 50.0, false)?) }
+        select_moveset(g, mut team[1], ["THUNDER_SHOCK", "AURA_WHEEL_DARK"])?
+        let result = try rank_team(g, team, [0, 1], [g.scenario("closers")?], "all", false, [], RunOptions { workers: 1 }, false,
+            { => false }, { _, _, _ => () })
+        let .Err(e) = result else { assert false; return }
+        assert e.reason == "ranker: battle: pokemon: no stats for the new form at this CP"
+    }
+}

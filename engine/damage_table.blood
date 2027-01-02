@@ -104,8 +104,9 @@ priv fn seed_slot(mut h: DamageHalf, slot: u64, index: u64, hit: i64) {
 }
 
 // Call after a reset against the current defender. Keep valid stage entries.
+// A form move can have an old damage.
 pub fn DamageTable.seed_base(mut table: DamageTable, g: Game, index: u64, a: Side, d: Side) {
-    if a.attack != 0 || d.defense != 0 || is_aegislash_shield(g, a) { return }
+    if a.attack != 0 || d.defense != 0 || a.active.form_at.is_some() || is_aegislash_shield(g, a) { return }
     if !same_inputs(table.halves[index], a.fighter, d.fighter) {
         replace_inputs(mut table.halves[index], a.fighter, d.fighter)
     }

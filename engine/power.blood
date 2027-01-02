@@ -1,0 +1,120 @@
+namespace pvpoke
+
+// The sum of two floats, for a result with approximately 100 bits.
+@derive(Copy)
+priv struct Wide { hi: f64, lo: f64 }
+
+priv const LN_2: Wide = Wide { hi: 0.6931471805599453, lo: 2.3190468138462996e-17 }
+priv const ROOT_2: f64 = 1.4142135623730951
+
+// 1/3, 1/5 ... 1/15
+priv const ODD_PARTS: [Wide; 7] = [
+    Wide { hi: 0.3333333333333333, lo: 1.850371707708594e-17 }, 
+    Wide { hi: 0.2, lo: -1.1102230246251566e-17 }, 
+    Wide { hi: 0.14285714285714285, lo: 7.93016446160826e-18 }, 
+    Wide { hi: 0.1111111111111111, lo: 6.1679056923619804e-18 }, 
+    Wide { hi: 0.09090909090909091, lo: -2.523234146875356e-18 }, 
+    Wide { hi: 0.07692307692307693, lo: -4.270088556250602e-18 }, 
+    Wide { hi: 0.06666666666666667, lo: 9.251858538542971e-19 },
+]
+
+// 1/2!, 1/3! ... 1/7!
+priv const FACTORIAL_PARTS: [Wide; 6] = [
+    Wide { hi: 0.5, lo: 0.0 },
+    Wide { hi: 0.16666666666666666, lo: 9.25185853854297e-18 },
+    Wide { hi: 0.041666666666666664, lo: 2.3129646346357427e-18 },
+    Wide { hi: 0.008333333333333333, lo: 1.1564823173178714e-19 },
+    Wide { hi: 0.001388888888888889, lo: -5.300543954373577e-20 },
+    Wide { hi: 0.0001984126984126984, lo: 1.7209558293420705e-22 },
+]
+
+// The result is exact only if |hi| is not less than |lo|.
+priv fn join(hi: f64, lo: f64) -> Wide {
+    let sum = hi + lo
+    Wide { hi: sum, lo: lo - (sum - hi) }
+}
+
+priv fn add_wide(a: Wide, b: Wide) -> Wide {
+    let sum = a.hi + b.hi
+    let part = sum - a.hi
+    join(sum, (a.hi - (sum - part)) + (b.hi - part) + a.lo + b.lo)
+}
+
+priv fn multiply_wide(a: Wide, b: Wide) -> Wide {
+    let product = a.hi * b.hi
+    join(product, std.f64.fma(a.hi, b.hi, -product) + (a.hi * b.lo + a.lo * b.hi))
+}
+
+priv fn wide(x: f64) -> Wide { Wide { hi: x, lo: 0.0 } }
+
+// The series of 2 * atanh((m - 1) / (m + 1)) for 0.7 < m < 1.5.
+priv fn wide_ln(m: f64) -> Wide {
+    let over = m - 1.0
+    let under = join(std.num.max(m, 1.0), std.num.min(m, 1.0))
+    let first = over / under.hi
+    let s = join(first, (std.f64.fma(-first, under.hi, over) - first * under.lo) / under.hi)
+    let square = multiply_wide(s, s)
+    // The last terms are small. A float is sufficient for them.
+    let tail = 0.0
+    for i in 0..10 { tail = tail * square.hi + 1.0 / (35 - 2 * i).to_f64() }
+    let sum = wide(tail)
+    for i in 0..ODD_PARTS.len() { sum = add_wide(multiply_wide(sum, square), ODD_PARTS[ODD_PARTS.len() - 1 - i]) }
+    sum = multiply_wide(add_wide(multiply_wide(sum, square), wide(1.0)), s)
+    Wide { hi: 2.0 * sum.hi, lo: 2.0 * sum.lo }
+}
+
+// e^x - 1 for |x| < 0.35. The Taylor series uses x / 16. Each step of the last
+// loop then doubles the exponent. Without the 1, a small result stays exact.
+priv fn wide_exp_minus_1(x: Wide) -> Wide {
+    let r = Wide { hi: x.hi / 16.0, lo: x.lo / 16.0 }
+    let tail = 0.0
+    for i in 0..5 { tail = (tail * r.hi + 1.0) / (12 - i).to_f64() }
+    let sum = multiply_wide(wide(tail), FACTORIAL_PARTS[5])
+    for i in 0..FACTORIAL_PARTS.len() { sum = add_wide(multiply_wide(sum, r), FACTORIAL_PARTS[5 - i]) }
+    sum = multiply_wide(add_wide(multiply_wide(sum, r), wide(1.0)), r)
+    for _ in 0..4 { sum = add_wide(Wide { hi: 2.0 * sum.hi, lo: 2.0 * sum.lo }, multiply_wide(sum, sum)) }
+    sum
+}
+
+// The float nearest to 1 + x. A distance to the midpoint of two floats that is
+// not more than the error of x means that the result is the midpoint. The even
+// float is then correct.
+priv fn round_one_plus(x: Wide, error: f64) -> f64 {
+    let one = join(1.0, x.hi)
+    let small = if one.lo.abs() < x.lo.abs() { join(x.lo, one.lo) } else { join(one.lo, x.lo) }
+    let near = one.hi + small.hi
+    let rest = (one.hi - near) + small.hi
+    if rest == 0.0 { return near }
+    let bits = near.to_bits()
+    let next = std.f64.from_bits(if rest > 0.0 { bits + 1 } else { bits - 1 })
+    let past = (rest - (next - near) / 2.0) + small.lo
+    if past.abs() <= error { return if bits % 2 == 0 { near } else { next } }
+    if (past > 0.0) == (rest > 0.0) { next } else { near }
+}
+
+// x^y, rounded correctly. The last digit of std.f64.pow can be different from
+// the one in Rust and JavaScript, and the scores can make that difference larger.
+// The move usage runs for each battle and rounds each result to a whole percent,
+// so it uses the standard function, which is faster.
+pub fn power(x: f64, y: f64) -> f64 {
+    if y == 1.0 { return x }
+    if y == 2.0 { return x * x }
+    let plain = x.pow(y)
+    // Zero, one, infinity, NaN and values near the limits of a float.
+    if !(x > 1e-300 && x < 1e300 && plain > 1e-300 && plain < 1e300) || x == 1.0 || y == 0.0 { return plain }
+    let bits = x.to_bits()
+    let exponent = (bits >> 52).to_i64() - 1023
+    let m = std.f64.from_bits((bits & 0xf_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000)
+    if m > ROOT_2 { m = m / 2.0; exponent += 1 }
+    // x^y = 2^(exponent * y) * m^y. The whole part of exponent * y is exact.
+    let twos = exponent.to_f64() * y
+    let n = twos.round()
+    let part = multiply_wide(Wide { hi: twos - n, lo: std.f64.fma(exponent.to_f64(), y, -twos) }, LN_2)
+    let product = multiply_wide(wide_ln(m), wide(y))
+    let rest = add_wide(product, part)
+    let more = (rest.hi / LN_2.hi).round()
+    if more != 0.0 { rest = add_wide(rest, multiply_wide(wide(-more), LN_2)) }
+    // The error of each sum and product is approximately 2^-104 of its value.
+    let error = (product.hi.abs() + part.hi.abs()) * 1e-29
+    round_one_plus(wide_exp_minus_1(rest), error) * std.f64.from_bits(((n + more).to_i64() + 1023).to_u64() << 52)
+}

@@ -69,13 +69,15 @@ test "early passes give the same scores as the full score line" {
     for switches in [false, true] {
         let curve = ScoreCurve {}
         let bent = line.clone()
+        for c in mut bent { c.adjusted = bend(c.adjusted) }
         for pass in 0..7u64 {
             let cols = score_columns(targets, weights, prior, pass, false)
+            bend_curve(mut curve)
             let loaded = Vec.filled(columns, EMPTY_CELL)
             load_line(cells, 0, curve, mut loaded)
             for j in 0..columns { assert loaded[j].adjusted == bent[j].adjusted }
-            bend_curve(mut curve)
             assert pass_line(0, cells, cols, curve, switches) == score_line(0, mut bent, cols, switches, false)
+            for c in mut bent { c.adjusted = bend(c.adjusted) }
         }
     }
 }
@@ -113,7 +115,7 @@ test "usage totals do not depend on the order for whole weights" {
                 let worker = RankWorker {}
                 for i in 0..team.len() {
                     let outputs = play_rank_job(g, team, targets, shape, plans, i, g.data.scenarios, false, mut worker)
-                    let _ = commit_outputs(shape, plans, targets, g.data.scenarios, i, move outputs, mut boards, { _, _, _ => () })?
+                    let _ = commit_outputs(shape, plans, targets, g.data.scenarios, i, 0, move outputs, mut boards, { _, _, _ => () })?
                 }
                 runs.push(move boards)
             }

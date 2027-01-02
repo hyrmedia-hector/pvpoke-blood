@@ -164,7 +164,11 @@ pub fn RealTimeBattle.set_new_pokemon<A: PlayerAi>(mut b: RealTimeBattle, g: Gam
     check_moves(g, b.pk[i].fighter) catch {
         Invalid { reason, problems } => fail Invalid { reason: "battle: $reason", problems },
     }
-    if b.battle.turns > 1 { reset_member(g, mut b.pk[i], false)? }
+    if b.battle.turns > 1 {
+        reset_member(g, mut b.pk[i], false)?
+        // A new form move gets its damage against the opponent of the old slot.
+        reset_member_moves(g, mut b, i)
+    }
     b.pk[i].index = slot
     b.battle.slots[slot] = .Some(i)
     b.battle.damage_table.clear()
@@ -304,8 +308,7 @@ priv fn reset_member_moves(g: Game, mut b: RealTimeBattle, i: u64) {
     let other = if b.pk[i].index == 0 { 1u64 } else { 0u64 }
     if slots[other] is .Some(opponent) {
         let (fast, charged) = selected_hits(g, b.pk[i], b.pk[opponent])
-        b.pk[i].active.fast_damage = fast
-        b.pk[i].active.charged_damage = charged
+        set_hits(mut b.pk[i], fast, charged)
         reset_order(g, mut b.pk[i])
     } else {
         reset_neutral(g, mut b.pk[i])

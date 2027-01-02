@@ -123,14 +123,14 @@ pub fn TeamRanker.set_meta_group(mut r: TeamRanker, entries: [GroupEntry]) {
 }
 
 pub fn average_shield_rating(zero: i64, one: i64) -> i64 {
-    (zero.to_f64() * one.to_f64().pow(3.0)).pow(0.25).round().to_i64()
+    power(zero.to_f64() * power(one.to_f64(), 3.0), 0.25).round().to_i64()
 }
 
 // The primary score and the alternative score have different curves above 500.
 pub fn matchup_scores(value: f64) -> [f64; 2] {
     if value <= 500.0 { return [value / 2.0, value / 2.0] }
     let d = value - 500.0
-    [500.0 + d.pow(0.75), 500.0 + d.pow(0.85)]
+    [500.0 + power(d, 0.75), 500.0 + power(d, 0.85)]
 }
 
 pub fn meta_weight(score: f64, alternative: f64, is_meta: bool) -> [f64; 2] {
@@ -153,6 +153,23 @@ pub fn team_match_rating(a: Side, d: Side) -> i64 {
     ((health + loss) * 500.0).floor().to_i64()
 }
 
+// A fighter goes back to its start form when it enters a pair. If that selects
+// a form move, the move keeps its damage against the fighter that is then in
+// the other place: for a candidate, the last team member of the previous pair.
+priv fn enter_team_pair(g: Game, mut pk: Vec<Fighter>, member: u64, opponent: Option<u64>) {
+    if pk[member].form_moves.is_empty() { return }
+    let a = side(pk[member], 0, 0)
+    // The battle of the pair stops with the same error.
+    if (try reset_side(g, mut a, false)).is_err() || form_place(a.fighter).is_none() { return }
+    if opponent is .Some(other) {
+        let d = side(pk[other], 0, 0)
+        apply_stat_buffs(g, mut d, g.data.pokemon[d.fighter.species].native_stat_buffs)
+        reset_active(g, mut a, d)
+    } else { reset_neutral(g, mut a) }
+    a.fighter.form_hit = kept_hit(a.active)
+    std.mem.swap(mut pk[member], mut a.fighter)
+}
+
 priv fn reset_team_pair(g: Game, mut b: Battle) fails { Invalid } {
     for i in 0..2u64 {
         reset_side(g, mut b.sides[i], false)?
@@ -162,6 +179,8 @@ priv fn reset_team_pair(g: Game, mut b: Battle) fails { Invalid } {
             b.sides[i].fighter.pre_auto_best = .Some(b.sides[i].fighter.charged[active.best])
             b.sides[i].fighter.pre_auto_fastest = .Some(b.sides[i].fighter.charged[active.fastest])
         }
+        // The next pair of the fighter starts with the damage of its form move.
+        b.sides[i].fighter.form_hit = kept_hit(active)
     }
 }
 
@@ -327,6 +346,7 @@ priv fn rank_candidates(
     if r.recommend_move_usage && (r.targets.is_empty() || (!selected && team.len() > 1)) && entries is .Some(rows) {
         index = first_entries(rows)
     }
+    let entered: Option<u64> = .None
     for i in list {
         if i >= pk.len() { fail Invalid { reason: "unknown candidate index $i" } }
         let skip = for id in exclusion { if pk[i].species_id(g) == id { break true } } else { false }
@@ -355,6 +375,9 @@ priv fn rank_candidates(
             } catch {
                 Invalid { reason, problems } => fail Invalid { reason: "battle: $reason", problems },
             }
+            enter_team_pair(g, mut pk, i, entered)
+            enter_team_pair(g, mut pk, j, .Some(i))
+            entered = .Some(j)
             if !selected && team.len() > 1 && r.recommend_move_usage && entries is .Some(rows) {
                 select_for_candidate(g, mut pk, j, i, rows, index, mut duel.team[n])?
             }

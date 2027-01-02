@@ -20,9 +20,9 @@ pub fn overall_score(sc: [f64; 5], steady: f64) -> f64 {
     let best = if sc[2].is_nan() || sc[3].is_nan() { std.f64.NAN } else { std.num.max(sc[2], sc[3]) }
     let values: [f64; 4] = [sc[0], sc[1], best, sc[4]]
     values.sort_by { a, b => higher_first(a, b) }
-    let product = values[0].pow(12.0) * values[1].pow(6.0) * values[2].pow(4.0) * values[3].pow(2.0) * steady.pow(2.0)
-    let result = product.pow(1.0 / 26.0)
-    if sc[4] <= 75.0 && steady <= 75.0 { result = (result.pow(14.0) * sc[4] * steady).pow(1.0 / 16.0) }
+    let product = power(values[0], 12.0) * power(values[1], 6.0) * power(values[2], 4.0) * power(values[3], 2.0) * power(steady, 2.0)
+    let result = power(product, 1.0 / 26.0)
+    if sc[4] <= 75.0 && steady <= 75.0 { result = power(power(result, 14.0) * sc[4] * steady, 1.0 / 16.0) }
     result
 }
 

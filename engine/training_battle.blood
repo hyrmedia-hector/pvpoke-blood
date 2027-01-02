@@ -139,6 +139,8 @@ priv fn start_ai_run<O: AiObserver>(g: Game, mut b: RealTimeBattle, archetypes: 
     b.set_up(move players, Mulberry32.new(spec.seed))?
     for k in 0..2u64 {
         for i in spec.teams[k] {
+            // A Pokemon on the bench has 2 shields in the scenarios (setRoster of PvPoke).
+            b.pk[i].set_shields(2)
             reset_member(g, mut b.pk[i], true)?
             reset_member_moves(g, mut b, i)
         }

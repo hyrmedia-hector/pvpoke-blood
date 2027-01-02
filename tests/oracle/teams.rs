@@ -13,9 +13,10 @@ use std::{
     io::{BufWriter, Write},
 };
 
-const FORMS: [&str; 6] = [
+const FORMS: [&str; 7] = [
     "mimikyu",
     "morpeko_full_belly",
+    "morpeko_hangry",
     "aegislash_shield",
     "minior_core",
     "cramorant",
@@ -182,7 +183,7 @@ fn team_case(g: &GameMaster, n: usize, out: &mut String) -> Result<(), Box<dyn E
     let mut pk = Vec::new();
     while pk.len() < count {
         let id = if c.below(4) == 0 {
-            FORMS[c.below(6)]
+            FORMS[c.below(7)]
         } else {
             &g.pokemon[c.below(g.pokemon.len())].species_id
         };

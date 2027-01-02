@@ -15,8 +15,8 @@ pub fn reset_side(g: Game, mut s: Side, is_switch: bool) fails { Invalid } {
     restore_start_values(mut s)
     if !is_switch || reset_on_switch(g, s) {
         if s.start_form is .Some(index) {
-            change_form(g, mut s, g.data.pokemon[index].id)?
-        } else { restore_original_form(g, mut s)? }
+            enter_form(g, mut s, g.data.pokemon[index].id)?
+        } else { enter_original_form(g, mut s)? }
     } else {
         let index = s.fighter.species
         apply_stat_buffs(g, mut s, g.data.pokemon[index].native_stat_buffs)
@@ -37,8 +37,7 @@ priv fn arena_opponent(b: Battle, i: u64) -> u64 {
 priv fn reset_for_opponent(g: Game, mut b: Battle, i: u64) {
     let other = arena_opponent(b, i)
     let (fast, charged) = selected_hits(g, b.sides[i], b.sides[other])
-    b.sides[i].active.fast_damage = fast
-    b.sides[i].active.charged_damage = charged
+    set_hits(mut b.sides[i], fast, charged)
     reset_order(g, mut b.sides[i])
 }
 

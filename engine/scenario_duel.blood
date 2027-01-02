@@ -114,10 +114,11 @@ priv fn find_scenario_pair(duels: ScenarioDuels, pk: [Side], poke: u64, opponent
 }
 
 // The forms of a side after a reset. A reset from each form must give the same
-// fighter again. None means that only the turn loop can play this side.
+// fighter again. None means that only the turn loop can play this side: a duel
+// does not keep the old damage of a form move.
 priv fn scenario_forms(g: Game, s: Side) -> Option<Vec<DuelForm>> {
     if !within(s.priority, 0, 9) { return .None }
-    if !s.fighter.fast_selected || s.fighter.count == 0 { return .None }
+    if !s.fighter.fast_selected || s.fighter.count == 0 || form_place(s.fighter).is_some() { return .None }
     let first = s.clone()
     let seen: Vec<Fighter> = []
     let forms = duel_forms(g, mut first, mut seen) ?? return .None

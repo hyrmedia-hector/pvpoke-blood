@@ -1,0 +1,40 @@
+namespace pvpoke
+
+// The correct values come from a calculation with 60 digits. The last digit
+// of std.f64.pow is different for each of these inputs.
+test "power rounds correctly" {
+    let cases: Vec<[f64; 3]> = [
+        [730.12910078743, 3.0, 389223429.9317753],
+        [11.491491568953716, 0.5, 3.3899102597198225],
+        [85.0795423082279, 6.0, 379272076578.12994],
+        [41.050941218547656, 0.75, 16.217814899273154],
+        [786.7285390794741, 0.85, 289.36844403644733],
+        [59.24881063318955, 12.0, 1.8713526665545418e+21],
+        [968.0575558454204, 0.25, 5.5779587051113415],
+        [27.81423424387087, 0.2, 1.9447036152686417],
+        [35.82117405831898, 1.5, 214.39256685249396],
+        [454.1724411723085, 0.3333333333333333, 7.686705801579405],
+        [78.50119696776325, 2.0, 6162.437925371562],
+        [36.43615462585949, 0.041666666666666664, 1.1616193978422402],
+    ]
+    for c in cases { assert power(c[0], c[1]) == c[2] }
+}
+
+test "power rounds correctly next to the midpoint of two floats" {
+    // The results are 1 + 1.5 * 2^-52 + 0.375 * 2^-104 and 1 - 0.25 * 2^-53 - ...
+    assert power(1.0000000000000002, 1.5) == 1.0000000000000004
+    assert power(0.9999999999999998, 0.25) == 0.9999999999999999
+    assert power(3.999999999999971, 0.5) == 1.9999999999999927 && power(3.999999999999971, 1.5) == 7.999999999999914
+    // These cubes are midpoints, so the even float is correct.
+    for x in [208065.0f64, 208067.0, 208069.0, 208071.0] {
+        assert power(x, 3.0) == std.f64.fma(x * x, x, 0.0)
+    }
+}
+
+test "power keeps the special values of the standard function" {
+    assert power(0.0, 1.65) == 0.0 && power(0.0, 0.0) == 1.0 && power(0.0, -1.0) == std.f64.INFINITY
+    assert power(1.0, 0.3) == 1.0 && power(7.0, 0.0) == 1.0 && power(0.3, 1.0) == 0.3
+    assert power(2.0, 10.0) == 1024.0 && power(-3.0, 3.0) == -27.0
+    assert power(-3.0, 0.5).is_nan() && power(std.f64.NAN, 2.0).is_nan()
+    assert power(1e200, 2.0) == std.f64.INFINITY && power(1e-200, 3.0) == 0.0
+}

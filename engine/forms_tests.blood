@@ -140,3 +140,59 @@ test "standalone form changes reset neutral and opponent move values" {
         }
     }
 }
+
+// Aura Wheel of the other form is not in a pool (PvPoke).
+test "a reset keeps the damage of a form move until the next form change" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let p = fighter(g, "morpeko_full_belly", 1500, 50.0, false)?
+        select_moveset(g, mut p, ["THUNDER_SHOCK", "AURA_WHEEL_ELECTRIC", "PSYCHIC_FANGS"])?
+        let s = side(p, 1, 0)
+        let d = side(fighter(g, "medicham", 1500, 50.0, false)?, 0, 0)
+        change_form_against(g, mut s, "morpeko_hangry", d)?
+        let base = s.active.charged_damage
+        change_form_against(g, mut s, "morpeko_full_belly", d)?
+        s.attack = 4
+        change_form_against(g, mut s, "morpeko_hangry", d)?
+        let raised = s.active.charged_damage
+        assert raised[0] > base[0] && raised[1] > base[1]
+
+        s.start_form = .Some(s.fighter.species)
+        for _ in 0..2u64 {
+            s.reset(g, false, .Some(d))?
+            assert s.attack == 0 && s.active.charged_damage[0] == raised[0] && s.active.charged_damage[1] == base[1]
+        }
+        let table = DamageTable {}
+        table.seed_base(g, 1, s, d)
+        assert damage_cached(g, mut table, 1, s, d, s.fighter.charged[0]) == base[0]
+
+        change_form_against(g, mut s, "morpeko_full_belly", d)?
+        change_form_against(g, mut s, "morpeko_hangry", d)?
+        assert s.active.charged_damage[0] == base[0]
+    }
+}
+
+test "a form move keeps its damage in each slot and after a change of its slot" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let d = side(fighter(g, "medicham", 1500, 50.0, false)?, 0, 0)
+        let sets: [Vec<str>; 2] = [["THUNDER_SHOCK", "PSYCHIC_FANGS", "SEED_BOMB", "AURA_WHEEL_ELECTRIC"],
+            ["THUNDER_SHOCK", "SEED_BOMB", "AURA_WHEEL_ELECTRIC"]]
+        for n in 0..2u64 {
+            let p = fighter(g, "morpeko_full_belly", 1500, 50.0, false)?
+            select_moveset(g, mut p, sets[n])?
+            let s = side(p, 0, 0)
+            s.attack = 4
+            change_form_against(g, mut s, "morpeko_hangry", d)?
+            let at = s.fighter.count - 1
+            assert g.data.moves[s.fighter.charged[at]].id == "AURA_WHEEL_DARK" && s.active.charged_damage[at] == 158
+            s.attack = 0
+            if n == 1 {
+                select_move(g, mut s.fighter, .Charged, "none", 0, false)?
+                at = 0
+            }
+            reset_moves(g, mut s, .Some(d))
+            assert g.data.moves[s.fighter.charged[at]].id == "AURA_WHEEL_DARK" && s.active.charged_damage[at] == 158
+        }
+    }
+}

@@ -30,7 +30,7 @@ priv fn collect_rows(shape: RankShape, plans: [RankPlan], targets: [u64], scenar
             inbox[row.index] = .Some(move row.outputs)
         }
         let .Some(outputs) = std.mem.take(mut inbox[i]) else { fail Invalid { reason: "ranker: run canceled" } }
-        played += commit_outputs(shape, plans, targets, scenarios, i, move outputs, mut boards, progress)?
+        played += commit_outputs(shape, plans, targets, scenarios, i, 0, move outputs, mut boards, progress)?
     }
     played
 }

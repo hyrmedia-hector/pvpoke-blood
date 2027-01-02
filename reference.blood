@@ -98,6 +98,7 @@ priv fn varied(g: pvpoke.Game, cp: i64, mode: u64, i: u64, offset: u64, mirror: 
         let j = (i * 53 + mode * 119 + 17 + offset * 197) % g.data.pokemon.len()
         let d = pvpoke.fighter(g, g.data.pokemon[j].id, cp, 50.0, false)?
         pk.push(pvpoke.side(d, 0, 0))
+        pk[1].index = 1
     }
     let b = pvpoke.Battle.new()
     b.cp = cp

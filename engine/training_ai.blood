@@ -149,7 +149,7 @@ priv fn Ai.switch_farm_factor(ai: Ai, g: Game, b: RealTimeBattle, m: TrainingMat
     let fast = g.data.moves[o.fighter.fast]
     let duration = fast.cooldown.to_f64() / 500.0
     let percent = o.active.fast_damage.to_f64() / duration / p.fighter.stats.hp.to_f64() * 100.0
-    let factor = round_half_up(std.num.max(0.0, 3.0 - percent)).pow(2.0)
+    let factor = power(round_half_up(std.num.max(0.0, 3.0 - percent)), 2.0)
     if ai.previous == .Some(.SwitchFarm) || percent > 3.0 || fast.gain.to_f64() / duration < 3.0 { factor = 0.0 }
     if counter || (ai_hp_ratio(p) < 0.5 && b.battle.players[1 - ai.side].remaining_pokemon(b.pk) > 1) { factor = 0.1 }
     if ai_hp_ratio(p) < 0.25 { return 0.0 }
