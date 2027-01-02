@@ -85,7 +85,7 @@ priv fn show_result(g: pvpoke.Game, r: pvpoke.TeamRankResult) -> str {
         for x in row { values.push("$x") }
         teams.push("[${std.text.join(values, ", ")}]")
     }
-    s.push("\n [${std.text.join(teams, ", ")}] ${r.csv.replace("\n", ";")}")
+    s.push("\n [${std.text.join(teams, ", ")}] ${r.csv.replace("\n", "\\n")}")
     move s
 }
 

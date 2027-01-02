@@ -164,7 +164,7 @@ fn show_result(r: &RankResult, pk: &[Pokemon]) -> String {
             }
         }
     }
-    write!(s, "\n {:?} {}", r.team_ratings, r.csv.replace('\n', ";")).unwrap();
+    write!(s, "\n {:?} {}", r.team_ratings, r.csv.replace('\n', "\\n")).unwrap();
     s
 }
 

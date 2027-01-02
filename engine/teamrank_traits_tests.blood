@@ -48,6 +48,11 @@ test "trait names follow the order of the flags" {
 test "traits read public type edits and ignore unknown types" {
     provide { std.sys.Host } {
         let g = load("data/gamemaster.json")?
+        for i in 0..NUM_TYPES {
+            for d in 0..NUM_TYPES {
+                assert TYPE_CHART[d][i] == effectiveness(TYPE_NAMES[i], [TYPE_NAMES[d].clone()])
+            }
+        }
         let p = fighter(g, "charizard", 1500, 50.0, true)?
         let before = generate_traits(g, p, 1500, [])?
         assert before.cons.contains("Volatile") && !before.cons.contains("Inflexible")

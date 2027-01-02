@@ -23,7 +23,7 @@ The first command checks the tools and the game master. The second command runs 
 | Move usage in pool order | 22,140 of 22,140 cases |
 | IVs for six sort keys | 116,260 spreads from 10,530 queries |
 | Seeded training battles in the unit tests | 150 of 150 battles |
-| Training battles with varied teams, levels, and seeds, and the state at each AI decision and step | 4,000 of 4,000 battles |
+| Training battles with varied teams, levels, and seeds, including 47 that stop with an error, and the state at each AI decision and step | 4,000 of 4,000 battles |
 | Team rankings, including 62 errors | 8,914 of 8,914 calls, [except for the last bits of some scores](#known-differences) |
 | Similarity of team members | 22,003 of 22,003 pairs, with the same exception |
 | Traits and moveset names | 28,080 of 28,080 cases |
@@ -78,7 +78,7 @@ If you have the recorded PvPoke data locally, use `scripts/compare-rankings.sh /
 
 The `compare-varied`, `compare-alternates`, `compare-usage`, `compare-ivs`, `compare-custom`, `compare-teams`, and `compare-training` scripts need Cargo and Rust 1.100.1. `compare-custom` and `compare-teams` also need Python 3. Each script downloads the Rust commit and builds a test program in a temporary directory. The [battle test](../tests/oracle/varied.rs) compares all result rows, including setup errors. The [alternates test](../tests/oracle/alternates.rs) plays one matchup for each species at four CP limits. It varies the movesets, start values, shields, policies, and battle limit, and compares every rating, winner, and count. The [move test](../tests/oracle/usage.rs) checks move usage. The [IV test](../tests/oracle/ivs.rs) varies the CP and level caps, sort key, direction, filters, result count, and minimum IV. It compares floating-point values by bit pattern. The library and CLI have no Rust dependency.
 
-The [team test](../tests/oracle/teams.rs) ranks 3,000 random teams up to three times each. It varies the contexts, shield modes, directions, settings, meta groups, ranking entries, excluded species, and cups. It compares the full result with its timelines and CSV text, then the similarity and the traits of the fighters. Last, it compares the traits of each species with 16 movesets. The [training test](../tests/oracle/training.rs) plays the battles of `scripts/verify-training.sh`. The [custom ranking test](../tests/oracle/custom.rs) ranks 4,002 [small groups](../scripts/custom-cases.py) with custom moves. Many of them select Focus Blast with Zap Cannon, because this pair changes the rules for a move. The test compares each output and each error message.
+The [team test](../tests/oracle/teams.rs) ranks 3,000 random teams up to three times each. It varies the contexts, shield modes, directions, settings, meta groups, ranking entries, excluded species, and cups. It compares the full result with its timelines and CSV text, then the similarity and the traits of the fighters. Last, it compares the traits of each species 16 times: four times at each of four CP limits, with varied movesets. The [training test](../tests/oracle/training.rs) plays the battles of `scripts/verify-training.sh`. The [custom ranking test](../tests/oracle/custom.rs) ranks 4,002 [small groups](../scripts/custom-cases.py) with custom moves. Many of them select Focus Blast with Zap Cannon, because this pair changes the rules for a move. The test compares each output and each error message.
 
 ## Compare release performance
 
