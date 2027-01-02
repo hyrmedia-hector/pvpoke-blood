@@ -14,6 +14,16 @@ priv struct RankShape {
     yawn: [f64; 2] = [0.0, 0.0],
     order: Vec<u64> = [],
     whole: bool = true,
+    // A fighter starts its battles with a form move (Morpeko in Hangry Mode).
+    // The damage of this move passes from one battle to the next, so the
+    // battles must run one after the other in the order of PvPoke.
+    ordered: bool = false,
+}
+
+priv fn starts_with_form_move(g: Game, p: Fighter) -> bool {
+    if p.form_moves.is_empty() { return false }
+    let s = side(p, 0, 0)
+    (try reset_side(g, mut s, false)).is_ok() && form_slot(s.fighter).is_some()
 }
 
 priv fn rank_shape(g: Game, team: [Fighter], targets: [u64]) -> RankShape fails { Invalid } {
@@ -36,6 +46,7 @@ priv fn rank_shape(g: Game, team: [Fighter], targets: [u64]) -> RankShape fails 
         }
         shape.reusable.push(no_form && !(blast && cannon))
         shape.positions.push(targets.len())
+        if starts_with_form_move(g, p) { shape.ordered = true }
     }
     for j in 0..targets.len() {
         let t = targets[j]
@@ -309,6 +320,8 @@ priv struct RankWorker {
     mine: RankCache = RankCache {},
     theirs: RankCache = RankCache {},
     ranked: RankDuel = RankDuel {},
+    // The fighters that entered a pair last. Only an ordered ranking has them.
+    entered: [Option<u64>; 2] = [.None, .None],
 }
 
 priv fn load_rank_side(mut worker: RankWorker, team: [Fighter], index: u64, slot: u64) {
@@ -317,8 +330,28 @@ priv fn load_rank_side(mut worker: RankWorker, team: [Fighter], index: u64, slot
 }
 
 priv fn keep_rank_side(mut worker: RankWorker, shape: RankShape, team: [Fighter], index: u64, slot: u64) {
-    if shape.reusable[index] && worker.battle.sides[slot].fighter.marked == team[index].marked { return }
+    if !shape.ordered && shape.reusable[index] && worker.battle.sides[slot].fighter.marked == team[index].marked { return }
     let _ = worker.kept.insert(index, std.mem.replace(mut worker.battle.sides[slot], vacant_side()))
+}
+
+// A fighter goes back to its start form when it enters a pair. If that selects
+// a form move, the move keeps its damage against the fighter that is then in
+// the other place: a fighter of the previous pair, with its stages and form.
+priv fn enter_rank_pair(g: Game, mut worker: RankWorker, pair: [u64; 2], slot: u64) {
+    let a = std.mem.replace(mut worker.battle.sides[slot], vacant_side())
+    // The battle of the pair stops with the same error.
+    if (try reset_rank_side(g, mut a)).is_ok() && form_slot(a.fighter).is_some() && !a.active.form_hit {
+        if worker.entered[1 - a.index] is .Some(other) {
+            let d = vacant_side()
+            if other == pair[slot] { copy_side(mut d, a) }
+            else if other == pair[1 - slot] { copy_side(mut d, worker.battle.sides[1 - slot]) }
+            else if (try worker.kept.get(other)) is .Ok(s) { copy_side(mut d, s) }
+            reset_active(g, mut a, d)
+        } else { reset_neutral(g, mut a) }
+    }
+    a.index = slot
+    worker.entered[slot] = .Some(pair[slot])
+    worker.battle.sides[slot] = move a
 }
 
 priv fn row_buffers(targets: [u64], shape: RankShape, symmetric: bool, i: u64) -> PlayedRow {
@@ -350,7 +383,7 @@ priv fn play_rank_job(g: Game, team: [Fighter], targets: [u64], shape: RankShape
         worker.mine.valid = false
         worker.theirs.valid = false
         let loaded = false
-        let duels = !auto && i != t && shape.duels[i].is_some() && shape.duels[t].is_some()
+        let duels = !auto && !shape.ordered && i != t && shape.duels[i].is_some() && shape.duels[t].is_some()
         let prepared = false
         let cached = [false, false]
         for k in 0..plans.len() {
@@ -367,11 +400,16 @@ priv fn play_rank_job(g: Game, team: [Fighter], targets: [u64], shape: RankShape
             }
             if !loaded {
                 worker.battle.slots = [.Some(i), .Some(t)]
+                if i != t { load_rank_side(mut worker, team, t, 1) }
+                if shape.ordered {
+                    enter_rank_pair(g, mut worker, [i, t], 0)
+                    if i != t { enter_rank_pair(g, mut worker, [i, t], 1) } else { worker.entered[1] = .Some(t) }
+                }
                 if i == t {
                     let copy = std.mem.replace(mut worker.battle.sides[1], vacant_side())
                     copy_side(mut copy, worker.battle.sides[0])
                     worker.battle.sides[1] = move copy
-                } else { load_rank_side(mut worker, team, t, 1) }
+                }
                 loaded = true
             }
             play_full_cell(g, shape, plans[k], i, j, t, scenarios[k], auto, plans.len() > 1,
@@ -394,13 +432,15 @@ priv fn play_rank_job(g: Game, team: [Fighter], targets: [u64], shape: RankShape
     move outputs
 }
 
+// The outputs belong to the scenarios from `first`.
 priv fn commit_outputs(shape: RankShape, plans: [RankPlan], targets: [u64], scenarios: [Scenario],
-                       i: u64, move outputs: Vec<PlayedRow>, mut boards: Vec<RankBoard>,
+                       i: u64, first: u64, move outputs: Vec<PlayedRow>, mut boards: Vec<RankBoard>,
                        progress: |str, u64, u64| -> ()) -> u64 fails { Invalid } {
     let played = 0u64
-    for k in 0..plans.len() {
+    for n in 0..outputs.len() {
+        let k = first + n
         if boards[k].error.is_some() { continue }
-        let out = std.mem.replace(mut outputs[k], PlayedRow {})
+        let out = std.mem.replace(mut outputs[n], PlayedRow {})
         if out.error is .Some(e) {
             if k == 0 { fail e.clone() }
             boards[k].error = .Some(e.clone())
@@ -441,20 +481,28 @@ priv fn rank_with_observer<O: ?Discard + RunObserver + std.Shareable>(obs: O, g:
             workers = std.num.min(std.num.min(cpus, 32), std.num.max(1, targets.len() / 4))
         }
     }
-    if workers <= 1 || std.tasks.Tasks.width() <= 1 {
+    if workers <= 1 || shape.ordered || std.tasks.Tasks.width() <= 1 {
         // A fork can execute inline on a single-thread executor. Run locally
         // and preserve the dispatch and receive checks of an observed pool.
         let worker = RankWorker {}
-        let next = 0u64
-        let window = std.num.min(n, workers)
-        for i in 0..n {
-            while workers > 1 && next < n && next - i < window {
+        let pool = if shape.ordered { 1 } else { workers }
+        let window = std.num.min(n, pool)
+        // An ordered ranking plays each scenario separately.
+        let count = if shape.ordered { 1 } else { plans.len() }
+        let first = 0u64
+        while first < plans.len() {
+            let next = 0u64
+            for i in 0..n {
+                while pool > 1 && next < n && next - i < window {
+                    if canceled() { fail Invalid { reason: "ranker: run canceled" } }
+                    next += 1
+                }
                 if canceled() { fail Invalid { reason: "ranker: run canceled" } }
-                next += 1
+                let outputs = play_rank_job(g, team, targets, shape, plans[first..first + count], i,
+                                            scenarios[first..first + count], auto, mut worker)
+                result.real_cells += commit_outputs(shape, plans, targets, scenarios, i, first, move outputs, mut boards, progress)?
             }
-            if canceled() { fail Invalid { reason: "ranker: run canceled" } }
-            let outputs = play_rank_job(g, team, targets, shape, plans, i, scenarios, auto, mut worker)
-            result.real_cells += commit_outputs(shape, plans, targets, scenarios, i, move outputs, mut boards, progress)?
+            first += count
         }
     } else {
         result.real_cells = parallel_rows(obs, g, team, targets, shape, plans, scenarios, auto, std.num.min(n, workers), observed,

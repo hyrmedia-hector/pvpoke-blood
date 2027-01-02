@@ -28,6 +28,14 @@ priv fn rank_battle(g: Game, a: Fighter, d: Fighter, sc: Scenario, shared: bool)
     move b
 }
 
+// Only a fighter with a form change needs the full reset before the battle.
+priv fn reset_rank_side(g: Game, mut s: Side) fails { Invalid } {
+    if current_form_change(g, s.fighter).is_some() { return reset_side(g, mut s, false)? }
+    s.attack = s.start_attack
+    s.defense = s.start_defense
+    apply_stat_buffs(g, mut s, g.data.pokemon[s.fighter.species].native_stat_buffs)
+}
+
 priv fn play_scenario(g: Game, mut b: Battle, sc: Scenario, shared: bool, cached: [bool; 2]) fails { Invalid } {
     // The selected fast move can change when a fighter returns to its
     // starting form. Scenario energy uses the move after this reset.
@@ -37,14 +45,8 @@ priv fn play_scenario(g: Game, mut b: Battle, sc: Scenario, shared: bool, cached
         }
         b.sides[i].starting_shields = sc.shields[i]
         b.sides[i].shields = sc.shields[i]
-        b.sides[i].attack = b.sides[i].start_attack
-        b.sides[i].defense = b.sides[i].start_defense
-        if current_form_change(g, b.sides[i].fighter).is_some() {
-            reset_side(g, mut b.sides[i], false) catch {
-                Invalid { reason, problems } => fail Invalid { reason: "battle: $reason", problems },
-            }
-        } else {
-            apply_stat_buffs(g, mut b.sides[i], g.data.pokemon[b.sides[i].fighter.species].native_stat_buffs)
+        reset_rank_side(g, mut b.sides[i]) catch {
+            Invalid { reason, problems } => fail Invalid { reason: "battle: $reason", problems },
         }
     }
     if !b.sides[0].fighter.fast_selected || !b.sides[1].fighter.fast_selected {

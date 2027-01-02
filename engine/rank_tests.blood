@@ -232,3 +232,28 @@ test "rank workers keep the marked moves of a fighter for its next battle" {
         assert cells.ratings[1][0] == 495
     }
 }
+
+// Morpeko in Hangry Mode carries the damage of Aura Wheel from one battle to
+// the next. Each number of workers gives the ratings of PvPoke.
+test "a form move keeps its damage in the order of PvPoke" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let g = load("data/gamemaster.json")?
+        let moves = r#"[{"speciesId":"minior_core","moves":{"fastMoves":[{"moveId":"TAKE_DOWN"}],"chargedMoves":[{"moveId":"ACROBATICS"}]}},
+            {"speciesId":"phanpy","moves":{"fastMoves":[{"moveId":"TACKLE"}],"chargedMoves":[{"moveId":"ROCK_SLIDE"},{"moveId":"BODY_SLAM"}]}},
+            {"speciesId":"morpeko_hangry","moves":{"fastMoves":[{"moveId":"THUNDER_SHOCK"}],
+                "chargedMoves":[{"moveId":"OUTRAGE"},{"moveId":"AURA_WHEEL_DARK"}]}}]"#
+        let ids = ["minior_core", "morpeko_hangry", "phanpy"]
+        let team = prepare_ranked(g, ids, 1500, 50.0, rankings(std.bytes.of_str(moves))?, [])?
+        for workers in [1u64, 3] {
+            let result = rank_team(g, team, [0, 1, 2], g.data.scenarios, "all", false, [], RunOptions { workers }, false,
+                { => false }, { _, _, _ => () })?
+            let text: Vec<str> = []
+            for s in result.scenarios {
+                for id in ids {
+                    for e in s.entries { if e.id == id { text.push("${e.rating}") } }
+                }
+            }
+            assert std.text.join(text, " ") == "515 499 583 431 636 431 520 582 589 523 583 586 312 310 366"
+        }
+    }
+}

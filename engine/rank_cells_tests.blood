@@ -113,7 +113,7 @@ test "usage totals do not depend on the order for whole weights" {
                 let worker = RankWorker {}
                 for i in 0..team.len() {
                     let outputs = play_rank_job(g, team, targets, shape, plans, i, g.data.scenarios, false, mut worker)
-                    let _ = commit_outputs(shape, plans, targets, g.data.scenarios, i, move outputs, mut boards, { _, _, _ => () })?
+                    let _ = commit_outputs(shape, plans, targets, g.data.scenarios, i, 0, move outputs, mut boards, { _, _, _ => () })?
                 }
                 runs.push(move boards)
             }
