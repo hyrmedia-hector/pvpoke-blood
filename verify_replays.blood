@@ -4,6 +4,13 @@ namespace pvpoke_cli.verify_replays
 // Play each battle of the runs alone in the turn loop, and compare both sides
 // at the end. The sides include all values that `rate` can read.
 
+// The game data and the varied moves give these errors. All others stop the check.
+priv const KNOWN_ERRORS: [str; 3] = [
+    "battle: pokemon: the fast slot needs a move that gains energy",
+    "battle: pokemon: change to a form that is not in the gamemaster",
+    "battle: charged action refers to a missing move",
+]
+
 priv fn prepared(g: pvpoke.Game, i: u64, key: u64, cp: i64) -> pvpoke.Side fails { pvpoke.Invalid } {
     let p = pvpoke.fighter(g, g.data.pokemon[i].id, cp, 50.0, false)?
     let sets = pvpoke.movesets(g, p)
@@ -93,10 +100,19 @@ pub fn main() fails { pvpoke.Invalid, pvpoke.JsonError, std.sys.IoError, std.Mal
         let runs: u64 = 0
         let battles: u64 = 0
         let wrong: u64 = 0
+        let errors: u64 = 0
         for round in offset..offset + rounds {
             for i in 0..g.data.pokemon.len() {
-                // Some species have no level below the CP limit.
-                let .Ok(count) = try replay_run(g, i, cp, round, mut battles) else { continue }
+                let count = replay_run(g, i, cp, round, mut battles) catch {
+                    pvpoke.Invalid { reason, .. } => {
+                        if !KNOWN_ERRORS.to_vec().contains(reason) {
+                            std.sys.Stdio.write_out("${g.data.pokemon[i].id} $cp $round: $reason\n")?
+                            fail pvpoke.Invalid { reason }
+                        }
+                        errors += 1
+                        continue
+                    },
+                }
                 runs += 1
                 if count > 0 {
                     wrong += count
@@ -105,6 +121,7 @@ pub fn main() fails { pvpoke.Invalid, pvpoke.JsonError, std.sys.IoError, std.Mal
             }
         }
         std.sys.Stdio.write_out("$runs runs, $battles battles\n")?
+        if errors * 100 > runs { fail pvpoke.Invalid { reason: "$errors runs stop with an error" } }
         if wrong > 0 { fail pvpoke.Invalid { reason: "$wrong battles differ from the battle alone" } }
     }
 }
