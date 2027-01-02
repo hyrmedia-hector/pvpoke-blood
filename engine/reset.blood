@@ -19,9 +19,12 @@ pub struct Active {
     pub attack_debuff: [bool; 3] = [false, false, false],
     pub defense_debuff: [bool; 3] = [false, false, false],
     pub marked: [bool; 3] = [false, false, false],
-    // The selected form move has its damage. See set_hits.
-    pub form_hit: bool = false,
+    // The damage that the selected form move keeps. See set_hits.
+    pub form_hit: Option<FormHit> = .None,
 }
+
+@derive(Copy, Eq)
+pub struct FormHit { pub id: u64, pub damage: i64 }
 
 priv fn turns(m: Move) -> i64 { m.turns }
 priv fn debuffs(m: Move) -> bool { m.self_debuffing }
@@ -59,23 +62,26 @@ priv fn form_slot(p: Fighter) -> Option<u64> {
     if p.fast_selected && p.form_moves.contains(p.fast) && !p.fast_pool.contains(p.fast) { return .Some(0) }
     for i in 0..p.count {
         let m = p.charged[i]
-        if p.slot_positions[i] != 2 && p.form_moves.contains(m) && !p.charged_pool.contains(m) { return .Some(i + 1) }
+        if !p.form_moves.contains(m) { continue }
+        let found = if p.slot_positions[i] == 2 { p.extra_pool.contains(m) } else { p.charged_pool.contains(m) }
+        if !found { return .Some(i + 1) }
     }
     .None
 }
 
 // A reset calculates the damage of the pool moves. A form move is not in a
-// pool, so it keeps its last damage until the next form change (PvPoke).
+// pool, so it keeps its last damage until the next form change (PvPoke). The
+// move can change its slot while it is selected.
 priv fn set_hits(mut a: Side, fast: i64, charged: [i64; 3]) {
-    let at = form_slot(a.fighter)
-    let old = a.active.fast_damage
-    let kept = a.active.charged_damage
     a.active.fast_damage = fast
     a.active.charged_damage = charged
-    if at is .Some(n) && a.active.form_hit {
-        if n == 0 { a.active.fast_damage = old } else { a.active.charged_damage[n - 1] = kept[n - 1] }
+    let .Some(n) = form_slot(a.fighter) else { a.active.form_hit = .None; return }
+    let id = if n == 0 { a.fighter.fast } else { a.fighter.charged[n - 1] }
+    if a.active.form_hit is .Some(kept) && kept.id == id {
+        if n == 0 { a.active.fast_damage = kept.damage } else { a.active.charged_damage[n - 1] = kept.damage }
+    } else {
+        a.active.form_hit = .Some(FormHit { id, damage: if n == 0 { fast } else { charged[n - 1] } })
     }
-    a.active.form_hit = at.is_some()
 }
 
 priv fn reset_active(g: Game, mut a: Side, d: Side) {

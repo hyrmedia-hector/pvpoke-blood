@@ -310,3 +310,22 @@ test "realtime uses the selected move even if its slot changes during the animat
         assert b.pk[0].energy == 100 - cost
     }
 }
+
+// The reset of the member comes before its new slot (PvPoke).
+test "a member that enters gets the damage of a form move against the opponent of its old slot" {
+    provide { std.sys.Host } {
+        let g = load("data/gamemaster.json")?
+        let ai = Script {}
+        let b = scripted(g, ["medicham"], ["lanturn", "morpeko_hangry"], mut ai)?
+        select_moveset(g, mut b.pk[2].fighter, ["THUNDER_SHOCK", "AURA_WHEEL_DARK", "PSYCHIC_FANGS"])?
+        change_form(g, mut b.pk[2], "morpeko_hangry")?
+        b.run_until(g, 5500, mut ai)?
+        assert b.battle.turns > 1
+        b.pk[2].index = 0
+        b.set_new_pokemon(g, 2, 1, mut ai)?
+        let m = b.pk[2].fighter.charged[0]
+        assert g.data.moves[m].id == "AURA_WHEEL_ELECTRIC"
+        assert b.pk[2].active.charged_damage[0] == damage(g, b.pk[2], b.pk[1], g.data.moves[m])
+        assert b.pk[2].active.charged_damage[0] != damage(g, b.pk[2], b.pk[0], g.data.moves[m])
+    }
+}

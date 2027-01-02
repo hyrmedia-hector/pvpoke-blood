@@ -55,7 +55,8 @@ priv fn same_pool(x: Vec<u64>, y: Vec<u64>) -> bool {
 }
 
 // This does not compare the fighters. The start of a battle replaces all active
-// moves, but `fastest` stays when a fighter has no charged move.
+// moves, but `fastest` stays when a fighter has no charged move, and a form
+// move keeps its damage.
 @inline(always)
 priv fn same_start(x: Side, y: Side) -> bool {
     let whole = (x.hp ^ y.hp) | (x.energy ^ y.energy) | (x.shields ^ y.shields) | (x.attack ^ y.attack) |
@@ -69,7 +70,8 @@ priv fn same_start(x: Side, y: Side) -> bool {
     let flags = flip(x.farm_energy, y.farm_energy) | flip(x.optimize_move_timing, y.optimize_move_timing) |
         flip(x.real_time, y.real_time) | flip(x.charged_moves_only, y.charged_moves_only) |
         flip(x.has_acted, y.has_acted) | flip(x.fainted_by_charged, y.fainted_by_charged) | (x.asked ^ y.asked)
-    whole.cast_unsigned() | parts | flags.to_u64() == 0 && x.start_form == y.start_form && x.play == y.play
+    whole.cast_unsigned() | parts | flags.to_u64() == 0 && x.start_form == y.start_form &&
+        x.active.form_hit == y.active.form_hit && x.play == y.play
 }
 
 priv fn same_fighter(x: Fighter, y: Fighter) -> bool {
@@ -91,7 +93,7 @@ priv fn same_fighter(x: Fighter, y: Fighter) -> bool {
         flip(x.auto_level, y.auto_level) | flip(x.custom, y.custom) | flip(x.optimize_move_timing, y.optimize_move_timing) |
         (x.special ^ y.special)
     whole.cast_unsigned() | parts | flags.to_u64() == 0 && x.shadow_type == y.shadow_type &&
-        x.form_source == y.form_source && x.start_hp == y.start_hp && x.form_damage == y.form_damage && x.play == y.play &&
+        x.form_source == y.form_source && x.start_hp == y.start_hp && x.form_hit == y.form_hit && x.play == y.play &&
         x.pre_auto_best == y.pre_auto_best && x.pre_auto_fastest == y.pre_auto_fastest &&
         same_pool(x.fast_pool, y.fast_pool) && same_pool(x.charged_pool, y.charged_pool) &&
         same_pool(x.extra_pool, y.extra_pool) && same_pool(x.form_moves, y.form_moves) &&

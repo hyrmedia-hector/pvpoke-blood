@@ -153,15 +153,6 @@ pub fn team_match_rating(a: Side, d: Side) -> i64 {
     ((health + loss) * 500.0).floor().to_i64()
 }
 
-// The next pair of the fighter starts with the damage of its form move.
-priv fn keep_form_damage(mut p: Fighter, active: Active) {
-    p.form_damage = match form_slot(p) {
-        .Some(0) => .Some(active.fast_damage),
-        .Some(n) => .Some(active.charged_damage[n - 1]),
-        .None => .None,
-    }
-}
-
 // A fighter goes back to its start form when it enters a pair. If that selects
 // a form move, the move keeps its damage against the fighter that is then in
 // the other place: for a candidate, the last team member of the previous pair.
@@ -175,8 +166,7 @@ priv fn enter_team_pair(g: Game, mut pk: Vec<Fighter>, member: u64, opponent: Op
         apply_stat_buffs(g, mut d, g.data.pokemon[d.fighter.species].native_stat_buffs)
         reset_active(g, mut a, d)
     } else { reset_neutral(g, mut a) }
-    let active = a.active
-    keep_form_damage(mut a.fighter, active)
+    a.fighter.form_hit = a.active.form_hit
     std.mem.swap(mut pk[member], mut a.fighter)
 }
 
@@ -189,7 +179,8 @@ priv fn reset_team_pair(g: Game, mut b: Battle) fails { Invalid } {
             b.sides[i].fighter.pre_auto_best = .Some(b.sides[i].fighter.charged[active.best])
             b.sides[i].fighter.pre_auto_fastest = .Some(b.sides[i].fighter.charged[active.fastest])
         }
-        keep_form_damage(mut b.sides[i].fighter, active)
+        // The next pair of the fighter starts with the damage of its form move.
+        b.sides[i].fighter.form_hit = active.form_hit
     }
 }
 

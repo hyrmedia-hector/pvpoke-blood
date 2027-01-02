@@ -340,7 +340,7 @@ priv fn keep_rank_side(mut worker: RankWorker, shape: RankShape, team: [Fighter]
 priv fn enter_rank_pair(g: Game, mut worker: RankWorker, pair: [u64; 2], slot: u64) {
     let a = std.mem.replace(mut worker.battle.sides[slot], vacant_side())
     // The battle of the pair stops with the same error.
-    if (try reset_rank_side(g, mut a)).is_ok() && form_slot(a.fighter).is_some() && !a.active.form_hit {
+    if (try reset_rank_side(g, mut a)).is_ok() && form_slot(a.fighter).is_some() && a.active.form_hit.is_none() {
         if worker.entered[1 - a.index] is .Some(other) {
             let d = vacant_side()
             if other == pair[slot] { copy_side(mut d, a) }
